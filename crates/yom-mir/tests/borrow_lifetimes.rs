@@ -2231,9 +2231,20 @@ fn returning_an_expired_view_is_an_offending_use() {
                 .any(|d| d.message.contains("live borrowed view")),
         "live view returned before owner drop: {live:?}"
     );
-    expect_lifetime_invalid(
-        &module_with(build(true), Vec::new()),
-        "expired view returned after owner drop",
+    let expired = verify_module(&module_with(build(true), Vec::new()))
+        .err()
+        .unwrap_or_else(|| panic!("expired view return must not verify"));
+    assert!(
+        expired
+            .iter()
+            .all(|d| d.code == DiagnosticCode::INVALID_MIR)
+            && expired
+                .iter()
+                .any(|d| d.message.contains("expired borrowed projection"))
+            && expired
+                .iter()
+                .any(|d| d.message.contains("cannot return borrowed local")),
+        "expired view returned after owner drop: {expired:?}"
     );
 }
 

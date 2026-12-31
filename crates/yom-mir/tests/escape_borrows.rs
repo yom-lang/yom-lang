@@ -499,9 +499,9 @@ fn branch_early_return_of_live_view_rejected_owned_branch_valid() {
 }
 
 #[test]
-fn unreachable_live_return_is_outside_the_reachable_escape_check() {
-    // Block 1 has no predecessor; its live-view return is not
-    // reachable-checked, and the view is not a parameter local.
+fn unreachable_borrowed_local_return_is_rejected_structurally() {
+    // Block 1 has no predecessor, but the structural borrowed-local return
+    // check applies to every block (like the borrowed-parameter check).
     let module = module_of(func(
         "get_text",
         Vec::new(),
@@ -519,7 +519,11 @@ fn unreachable_live_return_is_outside_the_reachable_escape_check() {
         ],
         string_ty(),
     ));
-    expect_valid(&module);
+    expect_escape(
+        &module,
+        "unreachable borrowed local return",
+        "cannot return borrowed local",
+    );
 }
 
 fn param_return(name: &str, ty: Type, blocks: Vec<BasicBlock>, locals: Vec<MirLocal>) -> MirModule {

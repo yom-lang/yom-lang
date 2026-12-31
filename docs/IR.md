@@ -96,9 +96,12 @@ point initializing `IterNext` `dest`/`slot`. The verifier also runs a
 function-wide structural active-binding/writeback pass (each writeback must
 match the active Mut `IterNext` binding/root/slot/source, follow a mutation
 and precede the next mutation, iteration advance or terminator; `Call` and
-`EnumUnpack` destinations count as mutations and active slots are read-only);
-rejection is `E9000`. Ownership/verifier keep rejecting moves, takes, returns,
-stores, drops, destination replacement, in-place stores, and enum unpacking of
-borrowed loop locals including `MutReceiver` calls on Read loop bindings,
-while allowing `mut` arguments and `mut self` receivers on mutable loop
-bindings. No new runtime descriptor kind or user-type ABI is introduced.
+`EnumUnpack` destinations count as mutations, active slots are read-only, and
+active status ends on the found-false exit and outside-loop control flow);
+rejection is `E9000`. Ownership/verifier keep rejecting moves, takes, returns
+(including Copy aggregate borrowed views), stores, drops, destination
+replacement, in-place stores, `buffer_push`, and enum unpacking of borrowed
+loop locals and transitive `FieldLoad`/`IndexLoad` Read-derived views,
+including `MutReceiver`/`mut` calls on Read-derived receivers, while allowing
+those mutations through Mut loop bindings. No new runtime descriptor kind or
+user-type ABI is introduced.

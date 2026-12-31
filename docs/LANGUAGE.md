@@ -899,6 +899,8 @@ for mut task in tasks:      # exclusive borrow of each element
 
 for task in move tasks:     # own and consume each element
     process(move task)
+    # A read loop binding and its projections are read-only: field/method
+    # mutation and buffer_push through them are rejected.
 
 for i in 0..n:              # owned Copy integer scalar
     total += i

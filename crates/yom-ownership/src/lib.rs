@@ -370,6 +370,7 @@ fn check_function(
         return;
     }
     let read_bindings = function.read_loop_bindings();
+    let read_views = function.read_loop_views();
     let initial = initial_state(function);
     let mut in_states: Vec<Option<FuncState>> = vec![None; function.blocks.len()];
     in_states[0] = Some(initial);
@@ -388,6 +389,7 @@ fn check_function(
                 param_modes,
                 function,
                 &read_bindings,
+                &read_views,
                 &mut state,
                 instruction,
                 None,
@@ -426,6 +428,7 @@ fn check_function(
                 param_modes,
                 function,
                 &read_bindings,
+                &read_views,
                 &mut state,
                 instruction,
                 Some(diagnostics),
@@ -788,6 +791,7 @@ fn apply_instruction(
     param_modes: &HashMap<SymbolId, Vec<ParamMode>>,
     function: &MirFunction,
     read_bindings: &HashSet<LocalId>,
+    read_views: &HashSet<LocalId>,
     state: &mut FuncState,
     instruction: &Instruction,
     mut diagnostics: Option<&mut Vec<Diagnostic>>,
@@ -1048,12 +1052,12 @@ fn apply_instruction(
             value,
             ..
         } => {
-            if read_bindings.contains(object) {
+            if read_views.contains(object) {
                 diag(
                     diagnostics.as_deref_mut(),
                     DiagnosticCode::IMMUTABLE_ASSIGNMENT,
                     format!(
-                        "cannot mutate enum payload of read-only iteration binding `{}`",
+                        "cannot mutate enum payload of read-only iteration view `{}`",
                         local_name(function, *object)
                     ),
                     span,
@@ -1206,12 +1210,12 @@ fn apply_instruction(
             value,
             ..
         } => {
-            if read_bindings.contains(object) {
+            if read_views.contains(object) {
                 diag(
                     diagnostics.as_deref_mut(),
                     DiagnosticCode::IMMUTABLE_ASSIGNMENT,
                     format!(
-                        "cannot mutate field of read-only iteration binding `{}`",
+                        "cannot mutate field of read-only iteration view `{}`",
                         local_name(function, *object)
                     ),
                     span,
@@ -1302,12 +1306,12 @@ fn apply_instruction(
             length,
             value,
         } => {
-            if read_bindings.contains(object) {
+            if read_views.contains(object) {
                 diag(
                     diagnostics.as_deref_mut(),
                     DiagnosticCode::IMMUTABLE_ASSIGNMENT,
                     format!(
-                        "cannot mutate element of read-only iteration binding `{}`",
+                        "cannot mutate element of read-only iteration view `{}`",
                         local_name(function, *object)
                     ),
                     span,
@@ -1538,6 +1542,20 @@ fn apply_instruction(
             }
         }
         InstructionKind::Call { dest, target, args } => {
+            if matches!(target, CallTarget::BufferPush)
+                && let Some(Operand::Local(buffer_local)) = args.first()
+                && read_views.contains(buffer_local)
+            {
+                diag(
+                    diagnostics.as_deref_mut(),
+                    DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                    format!(
+                        "cannot mutate a buffer through read-only iteration view `{}`",
+                        local_name(function, *buffer_local)
+                    ),
+                    span,
+                );
+            }
             for arg in args {
                 read_operand(
                     function,
@@ -1676,7 +1694,17 @@ fn apply_instruction(
                             // plain mutable slots only — never a
                             // receiver, read/`take` parameter, borrowed
                             // view, or immutable local.
-                            if meta.is_param && meta.param_mode == ParamMode::MutReceiver {
+                            if read_views.contains(local) {
+                                diag(
+                                    diagnostics.as_deref_mut(),
+                                    DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                                    format!(
+                                        "cannot use read-only iteration view `{}` as a mut argument",
+                                        meta.name
+                                    ),
+                                    span,
+                                );
+                            } else if meta.is_param && meta.param_mode == ParamMode::MutReceiver {
                                 diag(
                                     diagnostics.as_deref_mut(),
                                     DiagnosticCode::IMMUTABLE_ASSIGNMENT,
@@ -1726,12 +1754,12 @@ fn apply_instruction(
                             }
                         }
                         ParamMode::MutReceiver => {
-                            if read_bindings.contains(local) {
+                            if read_views.contains(local) {
                                 diag(
                                     diagnostics.as_deref_mut(),
                                     DiagnosticCode::IMMUTABLE_ASSIGNMENT,
                                     format!(
-                                        "cannot call a mutating method on read-only iteration binding `{}`",
+                                        "cannot call a mutating method on read-only iteration view `{}`",
                                         meta.name
                                     ),
                                     span,
@@ -1867,7 +1895,7 @@ fn check_terminator(
     terminator: &Terminator,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    let _ = structs;
+    let _ = (structs, enums);
     let span = terminator.span;
     match &terminator.kind {
         TerminatorKind::Goto { .. } => {}
@@ -1930,9 +1958,7 @@ fn check_terminator(
                     );
                     if let Some(meta) = function.locals.get(local.index()) {
                         let return_ty = function.return_type;
-                        let non_copy =
-                            needs_drop_type(return_ty) && !is_copy_type(return_ty, structs, enums);
-                        if non_copy
+                        if needs_drop_type(return_ty)
                             && (meta.is_borrowed
                                 || (meta.is_param && meta.param_mode != ParamMode::Take))
                         {

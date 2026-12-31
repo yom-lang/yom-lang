@@ -325,7 +325,8 @@ instructions and scoped-borrow metadata (wrong source/type/mode/root,
 uninitialized array root, live Take destination, found-false-edge or forged
 output use, bad/out-of-order/reused writeback pairing or missing writeback,
 active slot mutation, aliasing operands, destination replacement or
-borrowed-local moves/stores/returns/drops/takes and Read-binding mutations)
+borrowed-local moves/stores/returns/drops/takes, Read-binding and read-derived
+view mutations, `buffer_push` through a Read view and post-loop writebacks)
 are `E9000` invalid MIR at the offending instruction/span, before execution
 or codegen. Array writeback additionally bounds-checks its verified length
 at runtime.

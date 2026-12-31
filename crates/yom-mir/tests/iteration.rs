@@ -1006,6 +1006,7 @@ fn iter_next_found_false_edge_rejects_outputs_and_split_slot_writes() {
         ),
     );
     expect_invalid(&slot_false, "use of uninitialized local");
+    expect_invalid(&slot_false, "does not match a `for mut` iteration binding");
 }
 
 #[test]
@@ -1151,7 +1152,7 @@ fn read_iteration_binding_rejects_mutation_escape_and_replacement() {
         function(list_iter_locals(), call_instructions),
     );
     module_call.functions.push(helper);
-    expect_invalid(&module_call, "read-only iteration binding");
+    expect_invalid(&module_call, "read-only iteration view");
 
     // Collection `MutReceiver` call on a Read binding holding a List.
     let mut collection_setup = vec![
@@ -1185,7 +1186,7 @@ fn read_iteration_binding_rejects_mutation_escape_and_replacement() {
             collection_setup,
         ),
     );
-    expect_invalid(&nested_list, "read-only iteration binding");
+    expect_invalid(&nested_list, "read-only iteration view");
 
     // FieldStore on a Read struct binding.
     let mut field_instructions = list_iter_setup(IterSourceKind::List, IterMode::Read);
@@ -1208,7 +1209,7 @@ fn read_iteration_binding_rejects_mutation_escape_and_replacement() {
             field_instructions,
         ),
     );
-    expect_invalid(&field_store, "read-only iteration binding");
+    expect_invalid(&field_store, "read-only iteration view");
 
     // EnumFieldStore on a Read enum binding.
     let mut enum_instructions = vec![
@@ -1237,7 +1238,7 @@ fn read_iteration_binding_rejects_mutation_escape_and_replacement() {
         )],
         tests: Vec::new(),
     };
-    expect_invalid(&enum_store, "read-only iteration binding");
+    expect_invalid(&enum_store, "read-only iteration view");
 
     // IndexStore on a Read array binding.
     let array_ty = Type::Array {
@@ -1264,7 +1265,7 @@ fn read_iteration_binding_rejects_mutation_escape_and_replacement() {
             index_instructions,
         ),
     );
-    expect_invalid(&index_store, "read-only iteration binding");
+    expect_invalid(&index_store, "read-only iteration view");
 
     // Destination replacement through Const and Call.
     let const_replace = module(
@@ -1359,7 +1360,7 @@ fn read_iteration_binding_rejects_mutation_escape_and_replacement() {
             Type::primitive(Primitive::String),
         ),
     );
-    expect_invalid(&return_read, "cannot return read-only iteration binding");
+    expect_invalid(&return_read, "cannot return borrowed local");
 }
 
 #[test]
@@ -1479,4 +1480,603 @@ fn writeback_structure_requires_active_metadata_and_blocks_advance_and_enum_unpa
         tests: Vec::new(),
     };
     expect_invalid(&enum_dest_module, "mutated without a following writeback");
+
+    // A break/exit path from the loop body keeps flowing state, but the
+    // active iteration status ends outside the loop region.
+    let post_loop = MirModule {
+        structs: vec![list_struct(0, Type::int())],
+        enums: Vec::new(),
+        functions: vec![function_blocks(
+            "main",
+            0,
+            Vec::new(),
+            vec![
+                local(Type::Struct(SymbolId::from_index(0)), true),
+                borrowed(Type::int(), true),
+                local(Type::int(), true),
+                local(Type::int(), true),
+                local(Type::bool(), true),
+            ],
+            vec![
+                block(
+                    vec![
+                        new_list(0),
+                        const_int(2, 0),
+                        const_int(3, 0),
+                        const_bool(4, false),
+                        iter_next(1, 0, 2, 3, 4, IterSourceKind::List, IterMode::Mut),
+                    ],
+                    TerminatorKind::Branch {
+                        condition: yom_mir::Operand::Local(lid(4)),
+                        then_block: yom_mir::BlockId::from_index(1),
+                        else_block: yom_mir::BlockId::from_index(2),
+                    },
+                ),
+                block(
+                    vec![
+                        const_int(1, 5),
+                        iter_write_back(1, 0, 3, IterSourceKind::List),
+                    ],
+                    TerminatorKind::Goto {
+                        target: yom_mir::BlockId::from_index(3),
+                    },
+                ),
+                block(
+                    Vec::new(),
+                    TerminatorKind::Trap {
+                        kind: yom_mir::TrapKind::Unreachable,
+                    },
+                ),
+                block(
+                    vec![
+                        const_int(1, 7),
+                        iter_write_back(1, 0, 3, IterSourceKind::List),
+                    ],
+                    TerminatorKind::Return { value: None },
+                ),
+            ],
+            Type::void(),
+        )],
+        tests: Vec::new(),
+    };
+    expect_invalid(
+        &post_loop,
+        "mut iteration binding %1 is mutated while its iteration is not active",
+    );
+}
+
+fn string_holder_struct(symbol: usize) -> MirStruct {
+    MirStruct {
+        symbol: SymbolId::from_index(symbol),
+        name: "StringHolder".to_owned(),
+        fields: vec![MirField {
+            name: "text".to_owned(),
+            ty: Type::primitive(Primitive::String),
+            offset: 0,
+        }],
+        destruction_hook: None,
+        copyable: false,
+        collection: None,
+        layout: Layout { size: 8, align: 8 },
+    }
+}
+
+#[test]
+fn returning_borrowed_loop_bindings_is_rejected_for_copy_and_non_copy_values() {
+    // Copy struct.
+    for mode in [IterMode::Read, IterMode::Mut] {
+        let mut locals = vec![
+            local(Type::Struct(SymbolId::from_index(0)), true),
+            borrowed(Type::Struct(SymbolId::from_index(1)), mode == IterMode::Mut),
+            local(Type::int(), true),
+            local(Type::int(), true),
+            local(Type::bool(), true),
+        ];
+        let blocks = vec![
+            block(
+                vec![
+                    new_list(0),
+                    const_int(2, 0),
+                    const_int(3, 0),
+                    const_bool(4, false),
+                    iter_next(1, 0, 2, 3, 4, IterSourceKind::List, mode),
+                ],
+                TerminatorKind::Branch {
+                    condition: yom_mir::Operand::Local(lid(4)),
+                    then_block: yom_mir::BlockId::from_index(1),
+                    else_block: yom_mir::BlockId::from_index(2),
+                },
+            ),
+            block(
+                Vec::new(),
+                TerminatorKind::Return {
+                    value: Some(yom_mir::Operand::Local(lid(1))),
+                },
+            ),
+            block(
+                Vec::new(),
+                TerminatorKind::Return {
+                    value: Some(yom_mir::Operand::Local(lid(1))),
+                },
+            ),
+        ];
+        let copy_struct = module(
+            vec![
+                list_struct(0, Type::Struct(SymbolId::from_index(1))),
+                holder_struct(1),
+            ],
+            function_blocks(
+                "main",
+                0,
+                Vec::new(),
+                locals.clone(),
+                blocks.clone(),
+                Type::Struct(SymbolId::from_index(1)),
+            ),
+        );
+        expect_invalid(&copy_struct, "cannot return borrowed local");
+
+        let array_ty = Type::Array {
+            element: yom_types::ArrayElement::Primitive(Primitive::Int),
+            length: 2,
+        };
+        locals[1] = borrowed(array_ty, mode == IterMode::Mut);
+        let copy_array = module(
+            vec![list_struct(0, array_ty)],
+            function_blocks("main", 0, Vec::new(), locals, blocks, array_ty),
+        );
+        expect_invalid(&copy_array, "cannot return borrowed local");
+    }
+
+    // Non-Copy struct and string.
+    for (element_ty, root_struct) in [
+        (
+            Type::Struct(SymbolId::from_index(1)),
+            vec![
+                list_struct(0, Type::Struct(SymbolId::from_index(1))),
+                string_holder_struct(1),
+            ],
+        ),
+        (
+            Type::primitive(Primitive::String),
+            vec![list_struct(0, Type::primitive(Primitive::String))],
+        ),
+    ] {
+        for mode in [IterMode::Read, IterMode::Mut] {
+            let non_copy = module(
+                root_struct.clone(),
+                function_blocks(
+                    "main",
+                    0,
+                    Vec::new(),
+                    vec![
+                        local(Type::Struct(SymbolId::from_index(0)), true),
+                        borrowed(element_ty, mode == IterMode::Mut),
+                        local(Type::int(), true),
+                        local(Type::int(), true),
+                        local(Type::bool(), true),
+                    ],
+                    vec![
+                        block(
+                            vec![
+                                new_list(0),
+                                const_int(2, 0),
+                                const_int(3, 0),
+                                const_bool(4, false),
+                                iter_next(1, 0, 2, 3, 4, IterSourceKind::List, mode),
+                            ],
+                            TerminatorKind::Branch {
+                                condition: yom_mir::Operand::Local(lid(4)),
+                                then_block: yom_mir::BlockId::from_index(1),
+                                else_block: yom_mir::BlockId::from_index(2),
+                            },
+                        ),
+                        block(
+                            Vec::new(),
+                            TerminatorKind::Return {
+                                value: Some(yom_mir::Operand::Local(lid(1))),
+                            },
+                        ),
+                        block(
+                            Vec::new(),
+                            TerminatorKind::Return {
+                                value: Some(yom_mir::Operand::Local(lid(1))),
+                            },
+                        ),
+                    ],
+                    element_ty,
+                ),
+            );
+            expect_invalid(&non_copy, "cannot return borrowed local");
+        }
+    }
+}
+
+fn single_field_holder(symbol: usize, field_ty: Type, copyable: bool) -> MirStruct {
+    MirStruct {
+        symbol: SymbolId::from_index(symbol),
+        name: "Holder".to_owned(),
+        fields: vec![MirField {
+            name: "field".to_owned(),
+            ty: field_ty,
+            offset: 0,
+        }],
+        destruction_hook: None,
+        copyable,
+        collection: None,
+        layout: Layout { size: 8, align: 8 },
+    }
+}
+
+fn read_view_mutation_module(
+    field_ty: Type,
+    holder_copyable: bool,
+    extra_structs: Vec<MirStruct>,
+    extra_enums: Vec<MirEnum>,
+    action: impl FnOnce(usize) -> Vec<Instruction>,
+    mut extra_functions: Vec<MirFunction>,
+) -> MirModule {
+    let mut instructions = vec![
+        new_list(0),
+        const_int(2, 0),
+        const_int(3, 0),
+        const_bool(4, false),
+        iter_next(1, 0, 2, 3, 4, IterSourceKind::List, IterMode::Read),
+        instruction(InstructionKind::FieldLoad {
+            dest: lid(5),
+            object: yom_mir::Operand::Local(lid(1)),
+            struct_symbol: SymbolId::from_index(1),
+            field_index: 0,
+        }),
+    ];
+    instructions.extend(action(5));
+    let mut structs = vec![
+        list_struct(0, Type::Struct(SymbolId::from_index(1))),
+        single_field_holder(1, field_ty, holder_copyable),
+    ];
+    structs.extend(extra_structs);
+    let main = function(
+        vec![
+            local(Type::Struct(SymbolId::from_index(0)), true),
+            borrowed(Type::Struct(SymbolId::from_index(1)), false),
+            local(Type::int(), true),
+            local(Type::int(), true),
+            local(Type::bool(), true),
+            borrowed(field_ty, false),
+        ],
+        instructions,
+    );
+    let mut functions = vec![main];
+    functions.append(&mut extra_functions);
+    MirModule {
+        enums: extra_enums,
+        structs,
+        functions,
+        tests: Vec::new(),
+    }
+}
+
+#[test]
+fn read_iteration_derived_views_and_buffer_push_are_rejected() {
+    let inner_ty = Type::Struct(SymbolId::from_index(2));
+    let inner = holder_struct(2);
+
+    // Derived user MutReceiver call.
+    let helper = function_blocks(
+        "bump",
+        20,
+        vec![lid(0)],
+        vec![param(inner_ty, ParamMode::MutReceiver)],
+        vec![block(Vec::new(), TerminatorKind::Return { value: None })],
+        Type::void(),
+    );
+    let user_call = read_view_mutation_module(
+        inner_ty,
+        true,
+        vec![inner.clone()],
+        Vec::new(),
+        |temp| {
+            vec![instruction(InstructionKind::Call {
+                dest: None,
+                target: CallTarget::Function(SymbolId::from_index(20)),
+                args: vec![yom_mir::Operand::Local(lid(temp))],
+            })]
+        },
+        vec![helper],
+    );
+    expect_invalid(&user_call, "read-only iteration view");
+
+    // Derived collection MutReceiver call.
+    let inner_list_symbol = 4;
+    let inner_list_ty = Type::Struct(SymbolId::from_index(inner_list_symbol));
+    let collection_call = read_view_mutation_module(
+        inner_list_ty,
+        false,
+        vec![list_struct(inner_list_symbol, Type::int())],
+        Vec::new(),
+        |temp| {
+            vec![instruction(InstructionKind::Call {
+                dest: None,
+                target: CallTarget::Collection {
+                    op: CollectionOp::Clear,
+                    hash: None,
+                    equals: None,
+                    copy_a: true,
+                    copy_b: false,
+                },
+                args: vec![yom_mir::Operand::Local(lid(temp))],
+            })]
+        },
+        Vec::new(),
+    );
+    expect_invalid(&collection_call, "read-only iteration view");
+
+    // Derived env mut operation.
+    let env_call = read_view_mutation_module(
+        inner_list_ty,
+        false,
+        vec![list_struct(inner_list_symbol, Type::int())],
+        Vec::new(),
+        |temp| {
+            vec![instruction(InstructionKind::Call {
+                dest: None,
+                target: CallTarget::Env(yom_types::EnvOp::Append),
+                args: vec![yom_mir::Operand::Local(lid(temp))],
+            })]
+        },
+        Vec::new(),
+    );
+    expect_invalid(&env_call, "read-only iteration view");
+
+    // Derived FieldStore.
+    let field_store = read_view_mutation_module(
+        inner_ty,
+        true,
+        vec![inner.clone()],
+        Vec::new(),
+        |temp| {
+            vec![instruction(InstructionKind::FieldStore {
+                object: lid(temp),
+                struct_symbol: SymbolId::from_index(2),
+                field_index: 0,
+                value: yom_mir::Operand::Const(yom_types::ConstValue::Int(7)),
+            })]
+        },
+        Vec::new(),
+    );
+    expect_invalid(&field_store, "read-only iteration view");
+
+    // Derived EnumFieldStore.
+    let enum_ty = Type::Enum(SymbolId::from_index(3));
+    let enum_store = read_view_mutation_module(
+        enum_ty,
+        true,
+        Vec::new(),
+        vec![choice_enum(3)],
+        |temp| {
+            vec![instruction(InstructionKind::EnumFieldStore {
+                object: lid(temp),
+                enum_symbol: SymbolId::from_index(3),
+                variant_index: 0,
+                field_index: 0,
+                value: yom_mir::Operand::Const(yom_types::ConstValue::Int(7)),
+            })]
+        },
+        Vec::new(),
+    );
+    expect_invalid(&enum_store, "read-only iteration view");
+
+    // Derived IndexStore.
+    let array_ty = Type::Array {
+        element: yom_types::ArrayElement::Primitive(Primitive::Int),
+        length: 2,
+    };
+    let index_store = read_view_mutation_module(
+        array_ty,
+        true,
+        Vec::new(),
+        Vec::new(),
+        |temp| {
+            vec![instruction(InstructionKind::IndexStore {
+                object: lid(temp),
+                index: yom_mir::Operand::Const(yom_types::ConstValue::Int(0)),
+                length: 2,
+                value: yom_mir::Operand::Const(yom_types::ConstValue::Int(1)),
+            })]
+        },
+        Vec::new(),
+    );
+    expect_invalid(&index_store, "read-only iteration view");
+
+    // Derived and direct BufferPush.
+    let buffer_ty = Type::primitive(Primitive::Buffer);
+    let derived_buffer_push = read_view_mutation_module(
+        buffer_ty,
+        false,
+        Vec::new(),
+        Vec::new(),
+        |temp| {
+            vec![instruction(InstructionKind::Call {
+                dest: None,
+                target: CallTarget::BufferPush,
+                args: vec![
+                    yom_mir::Operand::Local(lid(temp)),
+                    yom_mir::Operand::Const(yom_types::ConstValue::Uint(1)),
+                ],
+            })]
+        },
+        Vec::new(),
+    );
+    expect_invalid(&derived_buffer_push, "read-only iteration view");
+
+    let direct_buffer_push = module(
+        vec![list_struct(0, buffer_ty)],
+        function(
+            vec![
+                local(Type::Struct(SymbolId::from_index(0)), true),
+                borrowed(buffer_ty, false),
+                local(Type::int(), true),
+                local(Type::int(), true),
+                local(Type::bool(), true),
+            ],
+            vec![
+                new_list(0),
+                const_int(2, 0),
+                const_int(3, 0),
+                const_bool(4, false),
+                iter_next(1, 0, 2, 3, 4, IterSourceKind::List, IterMode::Read),
+                instruction(InstructionKind::Call {
+                    dest: None,
+                    target: CallTarget::BufferPush,
+                    args: vec![
+                        yom_mir::Operand::Local(lid(1)),
+                        yom_mir::Operand::Const(yom_types::ConstValue::Uint(1)),
+                    ],
+                }),
+            ],
+        ),
+    );
+    expect_invalid(&direct_buffer_push, "read-only iteration view");
+
+    // Derived mutable receiver on a Mut loop binding remains accepted.
+    let mut_mutation = module(
+        vec![
+            list_struct(0, Type::Struct(SymbolId::from_index(1))),
+            single_field_holder(1, inner_ty, true),
+            holder_struct(2),
+        ],
+        function_blocks(
+            "main",
+            0,
+            Vec::new(),
+            vec![
+                local(Type::Struct(SymbolId::from_index(0)), true),
+                borrowed(Type::Struct(SymbolId::from_index(1)), true),
+                local(Type::int(), true),
+                local(Type::int(), true),
+                local(Type::bool(), true),
+                borrowed(inner_ty, false),
+            ],
+            vec![
+                block(
+                    vec![
+                        new_list(0),
+                        const_int(2, 0),
+                        const_int(3, 0),
+                        const_bool(4, false),
+                        iter_next(1, 0, 2, 3, 4, IterSourceKind::List, IterMode::Mut),
+                    ],
+                    TerminatorKind::Branch {
+                        condition: yom_mir::Operand::Local(lid(4)),
+                        then_block: yom_mir::BlockId::from_index(1),
+                        else_block: yom_mir::BlockId::from_index(2),
+                    },
+                ),
+                block(
+                    vec![
+                        instruction(InstructionKind::FieldLoad {
+                            dest: lid(5),
+                            object: yom_mir::Operand::Local(lid(1)),
+                            struct_symbol: SymbolId::from_index(1),
+                            field_index: 0,
+                        }),
+                        instruction(InstructionKind::FieldStore {
+                            object: lid(5),
+                            struct_symbol: SymbolId::from_index(2),
+                            field_index: 0,
+                            value: yom_mir::Operand::Const(yom_types::ConstValue::Int(7)),
+                        }),
+                    ],
+                    TerminatorKind::Return { value: None },
+                ),
+                block(Vec::new(), TerminatorKind::Return { value: None }),
+            ],
+            Type::void(),
+        ),
+    );
+    verify_module(&mut_mutation).expect("Mut loop binding derived mutation verifies");
+
+    // IndexLoad-derived view from a Read array binding.
+    let struct_array_ty = Type::Array {
+        element: yom_types::ArrayElement::Struct(SymbolId::from_index(2)),
+        length: 2,
+    };
+    let index_load_view = MirModule {
+        enums: Vec::new(),
+        structs: vec![list_struct(0, struct_array_ty), holder_struct(2)],
+        functions: vec![function(
+            vec![
+                local(Type::Struct(SymbolId::from_index(0)), true),
+                borrowed(struct_array_ty, false),
+                local(Type::int(), true),
+                local(Type::int(), true),
+                local(Type::bool(), true),
+                borrowed(inner_ty, false),
+            ],
+            vec![
+                new_list(0),
+                const_int(2, 0),
+                const_int(3, 0),
+                const_bool(4, false),
+                iter_next(1, 0, 2, 3, 4, IterSourceKind::List, IterMode::Read),
+                instruction(InstructionKind::IndexLoad {
+                    dest: lid(5),
+                    object: yom_mir::Operand::Local(lid(1)),
+                    index: yom_mir::Operand::Const(yom_types::ConstValue::Int(0)),
+                    length: 2,
+                }),
+                instruction(InstructionKind::FieldStore {
+                    object: lid(5),
+                    struct_symbol: SymbolId::from_index(2),
+                    field_index: 0,
+                    value: yom_mir::Operand::Const(yom_types::ConstValue::Int(7)),
+                }),
+            ],
+        )],
+        tests: Vec::new(),
+    };
+    expect_invalid(&index_load_view, "read-only iteration view");
+}
+
+#[test]
+fn array_alloc_forged_lengths_are_rejected_without_panicking() {
+    for length in [yom_types::MAX_ARRAY_LENGTH + 1, usize::MAX] {
+        let forged = module(
+            Vec::new(),
+            function(
+                vec![local(
+                    Type::Array {
+                        element: yom_types::ArrayElement::Primitive(Primitive::Int),
+                        length: 0,
+                    },
+                    true,
+                )],
+                vec![instruction(InstructionKind::ArrayAlloc {
+                    dest: lid(0),
+                    element: yom_types::ArrayElement::Primitive(Primitive::Int),
+                    length,
+                })],
+            ),
+        );
+        expect_invalid(&forged, "array length");
+    }
+
+    let mismatched = module(
+        Vec::new(),
+        function(
+            vec![local(
+                Type::Array {
+                    element: yom_types::ArrayElement::Primitive(Primitive::Int),
+                    length: 4,
+                },
+                true,
+            )],
+            vec![instruction(InstructionKind::ArrayAlloc {
+                dest: lid(0),
+                element: yom_types::ArrayElement::Primitive(Primitive::Int),
+                length: 3,
+            })],
+        ),
+    );
+    expect_invalid(&mismatched, "destination has type");
 }

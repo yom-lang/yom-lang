@@ -6678,12 +6678,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     }
 
     /// Returns the root binding name when `path` is rooted in a read-only
-    /// borrowed parameter: an ordinary parameter or a read-only `self`
-    /// receiver (INV-BORROW-1). Since P3.01 the classification is by
-    /// parameter mode, not by the symbol's `mutable` flag alone: a
-    /// `mut` parameter (like `mut self`) and an owned `take` parameter
-    /// may be pushed to, while a read parameter may not. Owned locals
-    /// resolve to `Local` symbols regardless of `let`/`var`, because
+    /// borrowed parameter (INV-BORROW-1) or a read-only `for` loop binding
+    /// (ADR-041). Parameter classification is by parameter mode: a `mut`
+    /// parameter (like `mut self`) and an owned `take` parameter may be
+    /// pushed to, while a read parameter may not. Loop bindings follow the
+    /// same split: `Read` bindings and their projections are immutable,
+    /// while `Mut` and owned consuming bindings may be mutated. Owned
+    /// locals resolve to `Local` symbols regardless of `let`/`var`, because
     /// `buffer_push` mutates a buffer's contents rather than rebinding
     /// it (so `let b = buffer_new()` may be pushed to).
     /// Projections and indexed paths share their root's binding; reads
@@ -6696,9 +6697,14 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             ExprKind::Name(ident) => {
                 let symbol_id = self.resolution.symbol_at(ident.span)?;
                 let symbol = self.resolution.symbols().get(symbol_id)?;
-                if symbol.kind == SymbolKind::Parameter
-                    && self.param_mode_of(symbol_id) == ParamMode::Read
-                {
+                let read_parameter = symbol.kind == SymbolKind::Parameter
+                    && self.param_mode_of(symbol_id) == ParamMode::Read;
+                let read_loop_binding = symbol.kind == SymbolKind::Local
+                    && self
+                        .loop_bindings
+                        .get(&symbol_id)
+                        .is_some_and(|binding| binding.access == LoopBindingAccess::Read);
+                if read_parameter || read_loop_binding {
                     Some(symbol.name.clone())
                 } else {
                     None

@@ -136,6 +136,10 @@ struct Verifier {
     /// borrowed-local representation with mutable projections, so the
     /// verifier tracks this distinct identity explicitly.
     read_loop_bindings: HashSet<LocalId>,
+    /// Read loop bindings plus transitive handle views derived from them
+    /// through `FieldLoad`/`IndexLoad`; mutation through any of these views
+    /// is rejected.
+    read_derived_views: HashSet<LocalId>,
 }
 
 /// The module's nominal metadata maps, passed together to the flow and
@@ -156,6 +160,7 @@ impl Verifier {
             resource_hooks: HashSet::new(),
             env_grants,
             read_loop_bindings: HashSet::new(),
+            read_derived_views: HashSet::new(),
         }
     }
 
@@ -1443,6 +1448,7 @@ impl Verifier {
             return;
         }
         self.read_loop_bindings = function.read_loop_bindings();
+        self.read_derived_views = function.read_loop_views();
         self.verify_resource_constructions(function);
         self.verify_iteration_structure(function);
         let param_init: Vec<bool> = (0..function.locals.len())
@@ -2120,10 +2126,10 @@ impl Verifier {
                 field_index,
                 value,
             } => {
-                if self.read_loop_bindings.contains(object) {
+                if self.read_derived_views.contains(object) {
                     self.error(
                         span,
-                        format!("cannot mutate field of read-only iteration binding {object}"),
+                        format!("cannot mutate field of read-only iteration view {object}"),
                     );
                 }
                 let Some(field_ty) = self
@@ -2198,12 +2204,10 @@ impl Verifier {
                 field_index,
                 value,
             } => {
-                if self.read_loop_bindings.contains(object) {
+                if self.read_derived_views.contains(object) {
                     self.error(
                         span,
-                        format!(
-                            "cannot mutate enum payload of read-only iteration binding {object}"
-                        ),
+                        format!("cannot mutate enum payload of read-only iteration view {object}"),
                     );
                 }
                 let Some(field_ty) = self
@@ -2479,10 +2483,10 @@ impl Verifier {
                 length,
                 value,
             } => {
-                if self.read_loop_bindings.contains(object) {
+                if self.read_derived_views.contains(object) {
                     self.error(
                         span,
-                        format!("cannot mutate element of read-only iteration binding {object}"),
+                        format!("cannot mutate element of read-only iteration view {object}"),
                     );
                 }
                 let object_ty = function.locals.get(object.index()).map(|l| l.ty);
@@ -2852,7 +2856,15 @@ impl Verifier {
                                         // never a receiver (ADR-009),
                                         // read/`take` parameter, borrowed
                                         // view, or immutable local.
-                                        if entry.is_param
+                                        if self.read_derived_views.contains(local) {
+                                            self.error(
+                                                span,
+                                                format!(
+                                                    "call to `{}`: cannot use read-only iteration view {local} as a mut argument",
+                                                    signature.name
+                                                ),
+                                            );
+                                        } else if entry.is_param
                                             && entry.param_mode == ParamMode::MutReceiver
                                         {
                                             self.error(
@@ -2900,11 +2912,11 @@ impl Verifier {
                                         // parameters, read-only iteration
                                         // bindings and immutable plain
                                         // locals are not.
-                                        if self.read_loop_bindings.contains(local) {
+                                        if self.read_derived_views.contains(local) {
                                             self.error(
                                                 span,
                                                 format!(
-                                                    "call to `{}`: cannot call mutating method on read-only iteration binding {local}",
+                                                    "call to `{}`: cannot call mutating method on read-only iteration view {local}",
                                                     signature.name
                                                 ),
                                             );
@@ -3146,6 +3158,16 @@ impl Verifier {
                         );
                     }
                     if let Some(arg) = args.first() {
+                        if let Operand::Local(local) = arg
+                            && self.read_derived_views.contains(local)
+                        {
+                            self.error(
+                                span,
+                                format!(
+                                    "cannot mutate buffer through read-only iteration view {local}"
+                                ),
+                            );
+                        }
                         self.check_operand(
                             function,
                             arg,
@@ -3834,7 +3856,15 @@ impl Verifier {
                 if let Some(entry) = function.locals.get(local.index()) {
                     match mode {
                         ParamMode::Mut => {
-                            if entry.is_param && entry.param_mode == ParamMode::MutReceiver {
+                            if self.read_derived_views.contains(local) {
+                                self.error(
+                                    span,
+                                    format!(
+                                        "env operation `{spelling}`: cannot use \
+                                         read-only iteration view {local} as a mut argument"
+                                    ),
+                                );
+                            } else if entry.is_param && entry.param_mode == ParamMode::MutReceiver {
                                 self.error(
                                     span,
                                     format!(
@@ -3869,13 +3899,13 @@ impl Verifier {
                             }
                         }
                         ParamMode::MutReceiver => {
-                            if self.read_loop_bindings.contains(local) {
+                            if self.read_derived_views.contains(local) {
                                 self.error(
                                     span,
                                     format!(
                                         "env operation `{spelling}`: cannot call \
                                          mutating method on read-only iteration \
-                                         binding {local}"
+                                         view {local}"
                                     ),
                                 );
                             } else if entry.is_param && !entry.param_mode.is_exclusive() {
@@ -4333,19 +4363,18 @@ impl Verifier {
                     );
                 }
                 if let Some(Operand::Local(local)) = value
-                    && self.read_loop_bindings.contains(local)
-                    && needs_drop_type(function.return_type)
+                    && let Some(entry) = function.locals.get(local.index())
+                    && !entry.is_param
+                    && entry.is_borrowed
+                    && needs_drop_type(entry.ty)
                 {
-                    let mut visiting = HashSet::new();
-                    if !self.mir_copyable(function.return_type, &mut visiting) {
-                        self.error(
-                            span,
-                            format!(
-                                "cannot return read-only iteration binding {local}; \
-                                 returning a borrowed handle would escape its loop"
-                            ),
-                        );
-                    }
+                    self.error(
+                        span,
+                        format!(
+                            "cannot return borrowed local {local}; \
+                             returning a borrowed handle would escape its owner's payload"
+                        ),
+                    );
                 }
                 if function.return_type.is_void() {
                     if let Some(value) = value {
@@ -5510,7 +5539,7 @@ fn apply_flow_transition(
                             .get(source.index())
                             .and_then(|slot| slot.array_stored.clone()),
                     ),
-                    InstructionKind::ArrayAlloc { length, .. } => {
+                    InstructionKind::ArrayAlloc { length, .. } if *length <= MAX_ARRAY_LENGTH => {
                         (None, None, Some(vec![false; *length]))
                     }
                     _ => (None, None, None),

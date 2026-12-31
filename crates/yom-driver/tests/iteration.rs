@@ -1534,3 +1534,65 @@ fn mutable_loop_binding_allows_field_store_and_projected_receiver() {
     );
     assert_eq!(run_parity("mut_loop_field", source), "2\n2\n");
 }
+
+#[test]
+fn read_loop_buffer_push_is_rejected_while_mut_and_owned_buffers_execute() {
+    let direct = pipeline_codes(
+        "read_loop_buffer_push",
+        concat!(
+            "fn main():\n",
+            "    var buffers: [buffer; 1] = [buffer_new()]\n",
+            "    for b in buffers:\n",
+            "        buffer_push(b, 1)\n",
+        ),
+    );
+    assert!(direct.iter().any(|code| code == "E2004"), "{direct:?}");
+
+    let projected = pipeline_codes(
+        "read_loop_projected_buffer_push",
+        concat!(
+            "struct Holder:\n",
+            "    buf: buffer\n",
+            "fn main():\n",
+            "    var holders: [Holder; 1] = [Holder { buf: buffer_new() }]\n",
+            "    for h in holders:\n",
+            "        buffer_push(h.buf, 1)\n",
+        ),
+    );
+    assert!(
+        projected.iter().any(|code| code == "E2004"),
+        "{projected:?}"
+    );
+
+    let positive = concat!(
+        "fn main():\n",
+        "    var buffers: [buffer; 1] = [buffer_new()]\n",
+        "    for mut b in buffers:\n",
+        "        buffer_push(b, 1)\n",
+        "    print(buffer_len(buffers[0]))\n",
+        "    let owned = buffer_new()\n",
+        "    buffer_push(owned, 65)\n",
+        "    print(buffer_len(owned))\n",
+    );
+    assert_eq!(run_parity("mut_owned_buffer_push", positive), "1\n1\n");
+}
+
+#[test]
+fn returning_a_copy_aggregate_from_a_read_loop_snapshots_an_owned_value() {
+    let source = concat!(
+        "struct Pair:\n",
+        "    a: int\n",
+        "    b: int\n",
+        "fn first(xs: List[Pair]) -> Pair:\n",
+        "    for x in xs:\n",
+        "        return x\n",
+        "    return Pair { a: 0, b: 0 }\n",
+        "fn main():\n",
+        "    var xs: List[Pair] = List[Pair]()\n",
+        "    xs.push(Pair { a: 4, b: 5 })\n",
+        "    let picked = first(xs)\n",
+        "    print(picked.a)\n",
+        "    print(picked.b)\n",
+    );
+    assert_eq!(run_parity("copy_aggregate_return", source), "4\n5\n");
+}

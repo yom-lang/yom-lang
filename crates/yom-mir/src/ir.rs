@@ -6,7 +6,7 @@ use std::fmt;
 pub use yom_hir::{CallTarget, ParamMode, UnaryOp};
 use yom_resolve::SymbolId;
 use yom_source::SourceSpan;
-use yom_types::{ArrayElement, CollectionInfo, ConstValue, Layout, Type};
+use yom_types::{ArrayElement, CollectionInfo, ConstValue, Layout, Primitive, Type};
 
 /// A dense index into a [`MirFunction`]'s locals.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -736,6 +736,61 @@ impl MirFunction {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Returns the read-only loop bindings and every handle-valued view
+    /// transitively derived from them through `FieldLoad`/`IndexLoad`
+    /// (ADR-041). Such views are immutable for receiver calls, in-place
+    /// stores and `buffer_push`; views derived from `for mut` bindings are
+    /// deliberately not included.
+    pub fn read_loop_views(&self) -> std::collections::HashSet<LocalId> {
+        fn is_handle(ty: Type) -> bool {
+            matches!(
+                ty,
+                Type::Struct(_)
+                    | Type::Enum(_)
+                    | Type::Array { .. }
+                    | Type::Arguments
+                    | Type::ProcessOutput
+                    | Type::JsonValue
+                    | Type::Child
+                    | Type::Primitive(Primitive::String | Primitive::Buffer)
+            )
+        }
+        let mut views = self.read_loop_bindings();
+        loop {
+            let mut changed = false;
+            for block in &self.blocks {
+                for instruction in &block.instructions {
+                    let (dest, object) = match &instruction.kind {
+                        InstructionKind::FieldLoad {
+                            dest,
+                            object: Operand::Local(object),
+                            ..
+                        }
+                        | InstructionKind::IndexLoad {
+                            dest,
+                            object: Operand::Local(object),
+                            ..
+                        } => (*dest, *object),
+                        _ => continue,
+                    };
+                    if views.contains(&object)
+                        && self
+                            .locals
+                            .get(dest.index())
+                            .is_some_and(|entry| is_handle(entry.ty))
+                        && views.insert(dest)
+                    {
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        views
     }
 }
 
