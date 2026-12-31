@@ -1,6 +1,7 @@
 {
   "id":"F05-03B","phase":4,"required_phase_gate":"P3","status":"testing","owner":"Lead","review_required":true,
   "candidate":"cf5e536f1136290e748f3432ab329e8c2705f4dc cherry-picked as da69ec2 on ni/f03-f05-join. Four private tests only. Await joined validation; no result yet.",
+  "preflight":"Clean f670685a3375e553d84983f911ce278ee05f2f8d YomYNI01 rbuild passed 20261231T150425Z-3a7cb2570412. --no-sync inherited_area_provenance 4 passed 20261231T150548Z-7e6237c02b76, confirming arithmetic.Point.area line 7 column 9. --no-sync --profile fmt failed 20261231T150527Z-5a57bac37153; returned three modules.rs hunks to builder.",
   "dispatch":"contracts-builder in ../Yom-yni-f05-03b. Lead owns joined remote validation.",
   "review":"Independent ACCEPT f81d07d. P3 and predecessors confirmed. Joined validation requires CLI build before SDK.",
   "title":"Trace inherited Shape postcondition failure to dependency source",
