@@ -14,8 +14,10 @@ passed independent interface review at `c3d4fc7` and entered delivery review:
 type merging; `git merge-tree` with `62c56ff` conflicts in `pipeline.rs`.
 Repeat simulation `2d0743d` (Alpha) × `4d6cc12` (native) still conflicts only
 in `pipeline.rs` (tree `ffbee51d71d3f8691da5a02459682b7a3a6aa766`).
-The [pending Alpha delta](native/F02-01A.json) covers newer private-type rejection, dependency
-test checking, predicate restrictions and proof limits with the pinned design.
+`859ec98` × `1903a0e` still conflicts only in `pipeline.rs` (tree
+`9326e109accbba45921f1bb8aca0242dc83c832f`). The [Alpha delta](native/F02-01A.json)
+covers private-type rejection, dependency tests, predicate restrictions,
+proof limits and visible concrete/generic trait method ambiguity (`E2031`).
 The 31-case CLI/SDK runner [passed Linux and Windows](https://github.com/yom-lang/yom-lang/actions/runs/52913890423)
 at `97cf097` and passed independent review. [Editor baseline](native/F01-01E.json)
 passed implementation review and [both hosts](https://github.com/yom-lang/yom-lang/actions/runs/52917584782)
