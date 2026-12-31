@@ -1323,7 +1323,8 @@ pub fn check_module_with_external(
             )
         })
         .collect();
-    checker.check_module(module);
+    let methods = module.generic_impl_methods();
+    checker.check_module(module, &methods);
     TypeCheckResult {
         info: checker.info,
         diagnostics: checker.diagnostics,
@@ -1366,7 +1367,8 @@ pub fn check_module_with_external_canonical(
             },
         );
     }
-    checker.check_module(module);
+    let methods = module.generic_impl_methods();
+    checker.check_module(module, &methods);
     TypeCheckResult {
         info: checker.info,
         diagnostics: checker.diagnostics,
@@ -1468,6 +1470,8 @@ struct TypeChecker<'a, 'm> {
     ambiguous_methods: HashSet<(SymbolId, String)>,
     /// Checked trait implementation headers for generic bound satisfaction.
     trait_implementations: Vec<TraitImplementationRecord>,
+    generic_impls: Vec<generics::ImplHeader<'m>>,
+    impl_proof: generics::ImplProof,
     /// Concrete trait implementation methods for bound-driven dispatch.
     trait_method_symbols: HashMap<TraitMethodKey, SymbolId>,
     /// First source span for each nominal specialization (for deferred bounds).
@@ -1612,6 +1616,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             trait_declarations: HashMap::new(),
             ambiguous_methods: HashSet::new(),
             trait_implementations: Vec::new(),
+            generic_impls: Vec::new(),
+            impl_proof: generics::ImplProof::default(),
             trait_method_symbols: HashMap::new(),
             nominal_instance_spans: HashMap::new(),
             template_method_receivers: HashMap::new(),
@@ -1863,7 +1869,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         }
     }
 
-    fn check_module(&mut self, module: &'m Module) {
+    fn check_module(&mut self, module: &'m Module, methods: &'m [Function]) {
         for structure in &module.structs {
             self.reject_builtin_type_name(&structure.name);
             if let Some(symbol) = self.resolution.symbol_at(structure.name.span) {
@@ -1928,7 +1934,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         for (name, symbol) in &self.enum_symbols {
             self.nominal_names.insert(*symbol, name.clone());
         }
-        self.check_nominal_layouts_and_bodies(module);
+        self.check_nominal_layouts_and_bodies(module, methods);
     }
 
     fn resolve_fields(&mut self, module: &Module) -> HashMap<SymbolId, Vec<Type>> {
@@ -1971,7 +1977,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         field_types_by_symbol
     }
 
-    fn check_nominal_layouts_and_bodies(&mut self, module: &'m Module) {
+    fn check_nominal_layouts_and_bodies(&mut self, module: &'m Module, methods: &'m [Function]) {
         // Enum payload types per symbol (per variant, in declaration
         // order) plus discriminant resolution (ADR-012): implicit values
         // start at 0 and increment by one; explicit values must fit the
@@ -2340,7 +2346,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         // was still unresolved) become exact before bodies are checked.
         self.finalize_synthetic_enums();
 
-        for function in &module.functions {
+        for function in module.functions.iter().chain(methods) {
             if function.type_params.is_empty() {
                 self.declare_function_signature(function);
             } else {
@@ -2390,7 +2396,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 );
             }
         }
+        self.collect_impl_patterns(module);
         self.validate_trait_implementations(module);
+        self.validate_impl_patterns();
         self.validate_trait_declarations(module);
         self.validate_type_parameter_bounds(module);
 
@@ -2403,7 +2411,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
 
         self.validate_default_expansion(module);
 
-        for function in &module.functions {
+        for function in module.functions.iter().chain(methods) {
             if !function.type_params.is_empty() {
                 self.check_generic_body(function);
             }
@@ -2452,10 +2460,10 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             }
         }
         for implementation in &module.impls {
-            let Some(target_symbol) = self
-                .struct_symbols
-                .get(&implementation.target.name.name)
-                .copied()
+            if !implementation.type_params.is_empty() {
+                continue;
+            }
+            let Type::Struct(target_symbol) = self.resolve_type(&implementation.target, false)
             else {
                 continue;
             };
@@ -2478,7 +2486,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         self.finalize_synthetic_enums();
         self.info.synthetic_symbols = self.next_synthetic - self.synthetic_base;
         // Never lower an unchecked template, including an unused one.
-        for function in &module.functions {
+        for function in module.functions.iter().chain(methods) {
             if let Some(first) = function.type_params.first()
                 && self
                     .resolution
@@ -9417,6 +9425,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 let object_ty = self.infer_expr(object, None);
                 match object_ty {
                     Type::Struct(struct_symbol) => {
+                        self.attach_impl_method(struct_symbol, &field.name, span);
                         if self
                             .ambiguous_methods
                             .contains(&(struct_symbol, field.name.clone()))

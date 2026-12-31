@@ -242,6 +242,57 @@ pub struct ImplDecl {
     pub span: SourceSpan,
 }
 
+impl Module {
+    /// View generic implementation methods as templates with an explicit
+    /// receiver. Keep the resolved receiver span and its ownership mode.
+    pub fn generic_impl_methods(&self) -> Vec<Function> {
+        fn expand_self(ty: &mut TypeExpr, target: &TypeExpr) {
+            if let Some(array) = &mut ty.array {
+                expand_self(&mut array.element, target);
+            } else if ty.name.name == "Self" && ty.type_args.is_none() {
+                let span = ty.span;
+                *ty = target.clone();
+                ty.span = span;
+            } else if let Some(args) = &mut ty.type_args {
+                for arg in args {
+                    expand_self(arg, target);
+                }
+            }
+        }
+        let mut templates = Vec::new();
+        for decl in self.impls.iter().filter(|d| !d.type_params.is_empty()) {
+            for method in &decl.methods {
+                let Some(receiver) = method.receiver else {
+                    continue;
+                };
+                let mut f = method.clone();
+                f.type_params.clone_from(&decl.type_params);
+                f.type_param_bounds.clone_from(&decl.type_param_bounds);
+                for param in &mut f.params {
+                    expand_self(&mut param.ty, &decl.target);
+                }
+                if let Some(ty) = &mut f.return_type {
+                    expand_self(ty, &decl.target);
+                }
+                f.params.insert(
+                    0,
+                    Param {
+                        name: Ident::new("self", receiver.span),
+                        mode: match receiver.mode {
+                            ReceiverMode::Mut => ParamMode::MutReceiver,
+                            ReceiverMode::Value => ParamMode::Read,
+                        },
+                        ty: decl.target.clone(),
+                        span: receiver.span,
+                    },
+                );
+                templates.push(f);
+            }
+        }
+        templates
+    }
+}
+
 /// A struct field declaration.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Field {

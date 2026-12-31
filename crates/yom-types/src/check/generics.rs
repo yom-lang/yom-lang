@@ -1,6 +1,9 @@
 //! Signature patterns never enter the concrete type/layout tables.
 
 use super::*;
+mod implementations;
+pub(super) use implementations::ImplHeader;
+pub(super) use implementations::ImplProof;
 
 /// Maximum number of distinct specializations per merged program.
 pub const MAX_GENERIC_INSTANCES: usize = 4096;
@@ -125,6 +128,8 @@ pub struct GenericParameter {
 /// A checked template request awaiting substitution after module relocation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GenericInstance {
+    /// Method receivers retain their invariant boundaries after specialization.
+    pub receiver: Option<yom_ast::ReceiverMode>,
     /// Resolved declaration identity.
     pub template: SymbolId,
     /// Reserved direct call destination.
@@ -1084,7 +1089,13 @@ impl<'m> TypeChecker<'_, 'm> {
                     if *op != AssignOp::Assign {
                         return None;
                     }
-                    if !binding.mutable {
+                    if self.param_mode_of(id) == ParamMode::MutReceiver {
+                        self.error(
+                            DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                            "cannot reassign the receiver `self`; assign to a field instead",
+                            target.span,
+                        );
+                    } else if !binding.mutable {
                         self.error(
                             DiagnosticCode::IMMUTABLE_ASSIGNMENT,
                             if binding.kind == SymbolKind::Parameter {
@@ -1995,7 +2006,7 @@ impl<'m> TypeChecker<'_, 'm> {
             body.literals.insert(value.span, slot);
             slot
         } else if let ExprKind::Member { object, field } = &value.kind {
-            let GenericSlot::Layout(i) = self.binding_slot(body, object)? else {
+            let GenericSlot::Layout(i) = self.template_operand(f, body, object, None)? else {
                 return None;
             };
             let Pattern::Nominal(template, args) = body.layouts[i].clone() else {
@@ -2283,6 +2294,13 @@ impl<'m> TypeChecker<'_, 'm> {
             return caller_bounds
                 .get(index)
                 .is_some_and(|keys| keys.contains(required));
+        }
+        if let BoundKind::Trait(symbol) = required.kind
+            && self
+                .match_impl(caller, actual, symbol, &required.args, span)
+                .is_some()
+        {
+            return true;
         }
         if !actual.is_concrete() {
             return false;
@@ -2755,6 +2773,10 @@ impl<'m> TypeChecker<'_, 'm> {
                     target: self_ty,
                     method: call.method.clone(),
                 };
+                if let Some((template, types)) = self.impl_method_instance(&lookup, call.span) {
+                    work.push(((template, types), call.span, Some(index), depth + 1));
+                    continue;
+                }
                 match self.trait_method_symbols.get(&lookup).copied() {
                     Some(method_target) => {
                         self.info.instances[index]
@@ -2867,6 +2889,7 @@ impl<'m> TypeChecker<'_, 'm> {
             })
             .collect();
         self.info.instances.push(GenericInstance {
+            receiver: f.receiver.map(|r| r.mode),
             locals,
             template: sig.symbol,
             target,

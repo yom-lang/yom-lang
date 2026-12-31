@@ -1,0 +1,612 @@
+//! Generic implementation headers are patterns, never placeholder layouts.
+use super::*;
+
+#[derive(Clone)]
+pub(in crate::check) struct ImplHeader<'m> {
+    decl: &'m yom_ast::ImplDecl,
+    trait_id: SymbolId,
+    target: Pattern,
+    args: Vec<Pattern>,
+}
+
+// Variables on opposite sides have independent identities. Keep substitutions
+// as links into the input trees: expanding repeated variables can be exponential.
+type Term<'a> = (bool, &'a Pattern);
+type Links<'a> = HashMap<(bool, usize), Term<'a>>;
+
+fn follow<'a>(mut term: Term<'a>, links: &Links<'a>) -> Term<'a> {
+    while let (side, Pattern::Parameter(i)) = term
+        && let Some(next) = links.get(&(side, *i))
+    {
+        term = *next;
+    }
+    term
+}
+
+fn occurs(var: (bool, usize), term: Term<'_>, links: &Links<'_>) -> bool {
+    let mut seen = HashSet::new();
+    let mut pending = vec![term];
+    while let Some((side, pattern)) = pending.pop() {
+        pattern.visit_parameters(&mut |i| {
+            if seen.insert((side, i))
+                && let Some(next) = links.get(&(side, i))
+            {
+                pending.push(*next);
+            }
+        });
+        if seen.contains(&var) {
+            return true;
+        }
+    }
+    false
+}
+
+fn overlaps(a: &ImplHeader<'_>, b: &ImplHeader<'_>) -> bool {
+    if a.trait_id != b.trait_id || a.args.len() != b.args.len() {
+        return false;
+    }
+    let mut links = Links::new();
+    let mut pending = vec![((false, &a.target), (true, &b.target))];
+    pending.extend(
+        a.args
+            .iter()
+            .zip(&b.args)
+            .map(|(x, y)| ((false, x), (true, y))),
+    );
+    let mut seen = HashSet::new();
+    while let Some((left, right)) = pending.pop() {
+        let (l, x) = follow(left, &links);
+        let (r, y) = follow(right, &links);
+        if !seen.insert(((l, x), (r, y))) {
+            continue;
+        }
+        match (x, y) {
+            (Pattern::Parameter(i), Pattern::Parameter(j)) if l == r && i == j => {}
+            (Pattern::Parameter(i), _) => {
+                if occurs((l, *i), (r, y), &links) {
+                    return false;
+                }
+                links.insert((l, *i), (r, y));
+            }
+            (_, Pattern::Parameter(i)) => {
+                if occurs((r, *i), (l, x), &links) {
+                    return false;
+                }
+                links.insert((r, *i), (l, x));
+            }
+            (Pattern::Known(a), Pattern::Known(b)) if a == b => {}
+            (Pattern::Nominal(a, xs), Pattern::Nominal(b, ys))
+                if a == b && xs.len() == ys.len() =>
+            {
+                pending.extend(xs.iter().zip(ys).map(|(x, y)| ((l, x), (r, y))));
+            }
+            (Pattern::Option(x), Pattern::Option(y)) => pending.push(((l, x), (r, y))),
+            (Pattern::Array(x, n), Pattern::Array(y, m)) if n == m => {
+                pending.push(((l, x), (r, y)))
+            }
+            (Pattern::Result(x, e), Pattern::Result(y, f)) => {
+                pending.push(((l, x), (r, y)));
+                pending.push(((l, e), (r, f)));
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+const EMPTY: BoundContext<'static> = BoundContext {
+    type_params: &[],
+    type_param_bounds: &[],
+};
+
+// A proof can revisit identical subgoals through both fields of Pair[T,T].
+// Cache only inside one proof: caller bounds and available concrete records
+// may change before the next declaration is checked.
+#[derive(Default)]
+pub(in crate::check) struct ImplProof {
+    depth: usize,
+    proven: HashSet<(Pattern, BoundKey)>,
+}
+
+impl<'m> TypeChecker<'_, 'm> {
+    pub(in crate::check) fn collect_impl_patterns(&mut self, module: &'m Module) {
+        let mut headers = Vec::<ImplHeader>::new();
+        for decl in &module.impls {
+            let params = &decl.type_params;
+            if params.is_empty() && decl.target.type_args.is_none() {
+                continue;
+            }
+            let Some(&trait_id) = self.trait_symbols.get(&decl.trait_ref.name.name) else {
+                self.error(
+                    DiagnosticCode::INVALID_TRAIT_IMPL,
+                    "expected a user-defined trait",
+                    decl.trait_ref.span,
+                );
+                continue;
+            };
+            let target = self.pattern(&decl.target, params, false);
+            if !matches!(&target, Pattern::Nominal(id, _) if self.struct_templates.contains_key(id))
+            {
+                self.error(
+                    DiagnosticCode::INVALID_TRAIT_IMPL,
+                    "generic implementation requires a named generic struct target",
+                    decl.target.span,
+                );
+                continue;
+            }
+            let mut used = HashSet::new();
+            target.visit_parameters(&mut |i| {
+                used.insert(i);
+            });
+            if let Some((_, p)) = params.iter().enumerate().find(|(i, _)| !used.contains(i)) {
+                self.error(
+                    DiagnosticCode::INVALID_GENERIC,
+                    "implementation parameter must occur in the target",
+                    p.span,
+                );
+                continue;
+            }
+            let identity = (0..params.len())
+                .map(Pattern::Parameter)
+                .collect::<Vec<_>>();
+            let args = decl
+                .trait_ref
+                .type_args
+                .iter()
+                .flatten()
+                .map(|arg| self.trait_pattern(arg, params, &identity, &target, false))
+                .collect::<Vec<_>>();
+            if args.len() != self.trait_declarations[&trait_id].type_params.len() {
+                self.error(
+                    DiagnosticCode::INVALID_GENERIC,
+                    "wrong number of trait arguments",
+                    decl.trait_ref.span,
+                );
+                continue;
+            }
+            let header = ImplHeader {
+                decl,
+                trait_id,
+                target,
+                args,
+            };
+            if let Some(prior) = headers.iter().find(|p| {
+                (!params.is_empty() || !p.decl.type_params.is_empty()) && overlaps(p, &header)
+            }) {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        DiagnosticCode::INVALID_TRAIT_IMPL,
+                        format!(
+                            "overlapping implementations of trait `{}`",
+                            decl.trait_ref.name.name
+                        ),
+                    )
+                    .with_span(decl.span)
+                    .with_related(RelatedDiagnostic::new(
+                        "first implementation here",
+                        Some(prior.decl.span),
+                    )),
+                );
+            }
+            headers.push(header);
+        }
+        self.generic_impls = headers
+            .into_iter()
+            .filter(|h| !h.decl.type_params.is_empty())
+            .collect();
+    }
+
+    pub(in crate::check) fn validate_impl_patterns(&mut self) {
+        for h in self.generic_impls.clone() {
+            let d = h.decl;
+            let tr = self.trait_declarations[&h.trait_id];
+            let context = BoundContext {
+                type_params: &d.type_params,
+                type_param_bounds: &d.type_param_bounds,
+            };
+            self.validate_type_expr_bounds(
+                &d.trait_ref,
+                context,
+                Some(&h.target),
+                d.trait_ref.span,
+            );
+            self.validate_type_expr_bounds(&d.target, context, None, d.target.span);
+            for (i, bounds) in tr.type_param_bounds.iter().enumerate() {
+                for bound in bounds.iter().filter(|b| type_expr_contains_self(b)) {
+                    self.require_impl_bound(&h, context, &h.args[i], bound);
+                }
+            }
+            for base in &tr.supertraits {
+                self.require_impl_bound(&h, context, &h.target, base);
+            }
+            let mut provided = HashSet::new();
+            for method in &d.methods {
+                let name = &method.name.name;
+                let Some(expected) = tr.methods.iter().find(|m| m.name.name == *name) else {
+                    self.error(
+                        DiagnosticCode::INVALID_TRAIT_IMPL,
+                        format!("trait has no method `{name}`"),
+                        method.name.span,
+                    );
+                    continue;
+                };
+                let Some(sig) = self
+                    .resolution
+                    .symbol_at(method.name.span)
+                    .and_then(|id| self.generics.get(&id))
+                    .cloned()
+                else {
+                    self.error(
+                        DiagnosticCode::INVALID_TRAIT_IMPL,
+                        "implementation requires a receiver",
+                        method.name.span,
+                    );
+                    continue;
+                };
+                let result = expected
+                    .return_type
+                    .as_ref()
+                    .map_or(Pattern::Known(Type::void()), |ty| {
+                        self.trait_pattern(ty, &tr.type_params, &h.args, &h.target, true)
+                    });
+                if !provided.insert(name)
+                    || expected.receiver.map(|r| r.mode) != method.receiver.map(|r| r.mode)
+                    || expected.params.len() != method.params.len()
+                    || result != sig.output
+                    || expected
+                        .params
+                        .iter()
+                        .zip(&method.params)
+                        .zip(sig.inputs.iter().skip(1))
+                        .any(|((p, q), actual)| {
+                            p.mode != q.mode
+                                || self.trait_pattern(
+                                    &p.ty,
+                                    &tr.type_params,
+                                    &h.args,
+                                    &h.target,
+                                    false,
+                                ) != *actual
+                        })
+                {
+                    self.error(
+                        DiagnosticCode::INVALID_TRAIT_IMPL,
+                        format!("duplicate method or signature mismatch for `{name}`"),
+                        method.name.span,
+                    );
+                }
+            }
+            for m in &tr.methods {
+                if !provided.contains(&m.name.name) {
+                    self.error(
+                        DiagnosticCode::INVALID_TRAIT_IMPL,
+                        format!("missing method `{}`", m.name.name),
+                        d.span,
+                    );
+                }
+            }
+        }
+    }
+
+    fn require_impl_bound(
+        &mut self,
+        h: &ImplHeader<'_>,
+        context: BoundContext<'_>,
+        actual: &Pattern,
+        bound: &TypeExpr,
+    ) {
+        let tr = self.trait_declarations[&h.trait_id];
+        let args = bound
+            .type_args
+            .iter()
+            .flatten()
+            .map(|arg| self.trait_pattern(arg, &tr.type_params, &h.args, &h.target, false))
+            .collect();
+        if let Some(&id) = self.trait_symbols.get(&bound.name.name)
+            && self.bound_is_proven(
+                context,
+                actual,
+                &BoundKey {
+                    kind: BoundKind::Trait(id),
+                    args,
+                },
+                &mut HashMap::new(),
+                h.decl.span,
+            )
+        {
+            return;
+        }
+        self.error(
+            DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED,
+            format!("implementation requires `{}`", bound.name.name),
+            h.decl.trait_ref.span,
+        );
+    }
+
+    // Unfold only the layers demanded by the header, not the whole concrete DAG.
+    fn bind_target(
+        &self,
+        pattern: &Pattern,
+        value: &Pattern,
+        slots: &mut [Option<Pattern>],
+    ) -> bool {
+        if let Pattern::Parameter(i) = pattern {
+            return slots[*i].get_or_insert_with(|| value.clone()) == value;
+        }
+        if let Pattern::Known(ty) = value {
+            let expanded = match ty {
+                Type::Struct(id) | Type::Enum(id) if self.nominal_arguments.contains_key(id) => {
+                    let (template, args) = &self.nominal_arguments[id];
+                    Pattern::Nominal(
+                        *template,
+                        args.iter().copied().map(Pattern::Known).collect(),
+                    )
+                }
+                Type::Array { element, length } => {
+                    Pattern::Array(Box::new(Pattern::Known(element.to_type())), *length)
+                }
+                _ => {
+                    if let Some(inner) = self.option_spec_payload(*ty) {
+                        Pattern::Option(Box::new(Pattern::Known(inner)))
+                    } else if let Some((ok, err)) = self.result_spec_pair(*ty) {
+                        Pattern::Result(Box::new(Pattern::Known(ok)), Box::new(Pattern::Known(err)))
+                    } else {
+                        return pattern == value;
+                    }
+                }
+            };
+            return self.bind_target(pattern, &expanded, slots);
+        }
+        match (pattern, value) {
+            (Pattern::Nominal(a, xs), Pattern::Nominal(b, ys)) => {
+                a == b
+                    && xs.len() == ys.len()
+                    && xs
+                        .iter()
+                        .zip(ys)
+                        .all(|(x, y)| self.bind_target(x, y, slots))
+            }
+            (Pattern::Option(x), Pattern::Option(y)) => self.bind_target(x, y, slots),
+            (Pattern::Array(x, n), Pattern::Array(y, m)) => n == m && self.bind_target(x, y, slots),
+            (Pattern::Result(x, e), Pattern::Result(y, f)) => {
+                self.bind_target(x, y, slots) && self.bind_target(e, f, slots)
+            }
+            _ => false,
+        }
+    }
+
+    fn applies(
+        &mut self,
+        h: &ImplHeader<'_>,
+        caller: BoundContext<'_>,
+        target: &Pattern,
+        args: Option<&[Pattern]>,
+        span: SourceSpan,
+    ) -> Option<Vec<Pattern>> {
+        let d = h.decl;
+        let mut slots = vec![None; d.type_params.len()];
+        if !self.bind_target(&h.target, target, &mut slots) {
+            return None;
+        }
+        if let Some(args) = args
+            && (h.args.len() != args.len()
+                || !h
+                    .args
+                    .iter()
+                    .zip(args)
+                    .all(|(x, y)| self.bind_target(x, y, &mut slots)))
+        {
+            return None;
+        }
+        let values = slots.into_iter().collect::<Option<Vec<_>>>()?;
+        let mut known = HashMap::new();
+        // Every parameter occurs strictly below the target constructor, so
+        // nested bound checks descend to a strictly smaller receiver.
+        for (index, bounds) in d.type_param_bounds.iter().enumerate() {
+            for bound in bounds {
+                let mut key = self.template_bound_key(bound, &d.type_params)?;
+                key.args = key
+                    .args
+                    .iter()
+                    .map(|arg| arg.substitute(&values))
+                    .collect::<Option<_>>()?;
+                let goal = (values[index].clone(), key);
+                if self.impl_proof.proven.contains(&goal) {
+                    continue;
+                }
+                if !self.bound_is_proven(caller, &goal.0, &goal.1, &mut known, span) {
+                    return None;
+                }
+                self.impl_proof.proven.insert(goal);
+            }
+        }
+        Some(values)
+    }
+
+    fn prove_impl(
+        &mut self,
+        h: &ImplHeader<'_>,
+        caller: BoundContext<'_>,
+        target: &Pattern,
+        args: Option<&[Pattern]>,
+        span: SourceSpan,
+    ) -> Option<Vec<Pattern>> {
+        if self.impl_proof.depth == MAX_EXPANSION_DEPTH {
+            self.error(
+                DiagnosticCode::INVALID_GENERIC,
+                "generic implementation proof exceeds 64 levels",
+                span,
+            );
+            return None;
+        }
+        self.impl_proof.depth += 1;
+        let result = self.applies(h, caller, target, args, span);
+        self.impl_proof.depth -= 1;
+        if self.impl_proof.depth == 0 {
+            self.impl_proof.proven.clear();
+        }
+        result
+    }
+
+    pub(super) fn match_impl(
+        &mut self,
+        caller: BoundContext<'_>,
+        target: &Pattern,
+        id: SymbolId,
+        args: &[Pattern],
+        span: SourceSpan,
+    ) -> Option<(&'m yom_ast::ImplDecl, Vec<Pattern>)> {
+        for i in 0..self.generic_impls.len() {
+            let h = &self.generic_impls[i];
+            if h.trait_id != id
+                || !matches!(
+                    target,
+                    Pattern::Nominal(..) | Pattern::Known(Type::Struct(_))
+                )
+            {
+                continue;
+            }
+            let h = h.clone();
+            if let Some(values) = self.prove_impl(&h, caller, target, Some(args), span) {
+                return Some((h.decl, values));
+            }
+        }
+        None
+    }
+
+    pub(in crate::check) fn generic_implements(
+        &mut self,
+        target: Type,
+        id: SymbolId,
+        args: &[Type],
+        span: SourceSpan,
+    ) -> bool {
+        let args = args.iter().copied().map(Pattern::Known).collect::<Vec<_>>();
+        self.match_impl(EMPTY, &Pattern::Known(target), id, &args, span)
+            .is_some()
+    }
+
+    pub(super) fn impl_method_instance(
+        &mut self,
+        key: &TraitMethodKey,
+        span: SourceSpan,
+    ) -> Option<(SymbolId, Vec<Type>)> {
+        let args = key
+            .trait_args
+            .iter()
+            .copied()
+            .map(Pattern::Known)
+            .collect::<Vec<_>>();
+        let (d, values) = self.match_impl(
+            EMPTY,
+            &Pattern::Known(key.target),
+            key.trait_symbol,
+            &args,
+            span,
+        )?;
+        let method = d.methods.iter().find(|m| m.name.name == key.method)?;
+        Some((
+            self.resolution.symbol_at(method.name.span)?,
+            concrete(values)?,
+        ))
+    }
+
+    pub(in crate::check) fn attach_impl_method(
+        &mut self,
+        id: SymbolId,
+        name: &str,
+        span: SourceSpan,
+    ) {
+        if !self.nominal_arguments.contains_key(&id) {
+            return;
+        }
+        let mut candidate = None;
+        let mut missing_bound = false;
+        for i in 0..self.generic_impls.len() {
+            let h = &self.generic_impls[i];
+            let Some(method) = h.decl.methods.iter().find(|m| m.name.name == name) else {
+                continue;
+            };
+            let h = h.clone();
+            let target = Pattern::Known(Type::Struct(id));
+            let Some(values) = self
+                .prove_impl(&h, EMPTY, &target, None, span)
+                .and_then(concrete)
+            else {
+                missing_bound |= self.bind_target(
+                    &h.target,
+                    &target,
+                    &mut vec![None; h.decl.type_params.len()],
+                );
+                continue;
+            };
+            if candidate.replace((method, values)).is_some() {
+                self.ambiguous_methods.insert((id, name.to_owned()));
+                return;
+            }
+        }
+        let existing = self
+            .info
+            .struct_by_symbol(id)
+            .and_then(|s| s.methods.get(name));
+        let Some((method, types)) = candidate else {
+            if missing_bound && existing.is_none() {
+                self.error(
+                    DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED,
+                    format!("implementation bounds for `{name}` are not satisfied"),
+                    span,
+                );
+            }
+            return;
+        };
+        let Some(template) = self.resolution.symbol_at(method.name.span) else {
+            return;
+        };
+        let key = (template, types);
+        if let Some(existing) = existing {
+            if self.instance_symbols.get(&key) != Some(&existing.symbol) {
+                self.ambiguous_methods.insert((id, name.to_owned()));
+            }
+            return;
+        }
+        self.request_instance(template, &key.1, span);
+        let Some(&symbol) = self.instance_symbols.get(&key) else {
+            return;
+        };
+        let Some(instance) = self.info.instances.iter().find(|req| req.target == symbol) else {
+            return;
+        };
+        let params = instance
+            .params
+            .iter()
+            .skip(1)
+            .map(|p| instance.resolve(p.slot))
+            .collect::<Option<Vec<_>>>();
+        let (Some(params), Some(return_type)) = (params, instance.resolve(instance.result)) else {
+            return;
+        };
+        if let Some(info) = self.info.structs.iter_mut().find(|s| s.symbol == id) {
+            info.methods.insert(
+                name.to_owned(),
+                MethodInfo {
+                    symbol,
+                    receiver: method.receiver.map(|r| r.mode),
+                    params,
+                    param_modes: method.params.iter().map(|p| p.mode).collect(),
+                    param_names: method.params.iter().map(|p| p.name.name.clone()).collect(),
+                    return_type,
+                },
+            );
+        }
+    }
+}
+
+fn concrete(values: Vec<Pattern>) -> Option<Vec<Type>> {
+    values
+        .into_iter()
+        .map(|p| match p {
+            Pattern::Known(ty) => Some(ty),
+            _ => None,
+        })
+        .collect()
+}

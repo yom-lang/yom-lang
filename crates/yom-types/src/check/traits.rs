@@ -682,11 +682,12 @@ impl<'m> TypeChecker<'_, 'm> {
                 if !seen_traits.insert((trait_symbol, bound_args.clone())) {
                     continue;
                 }
-                let implemented = self.trait_implementations.iter().any(|record| {
-                    record.trait_symbol == trait_symbol
-                        && record.trait_args == bound_args
-                        && record.target == target
-                });
+                let implemented =
+                    self.trait_implementations.iter().any(|record| {
+                        record.trait_symbol == trait_symbol
+                            && record.trait_args == bound_args
+                            && record.target == target
+                    }) || self.generic_implements(target, trait_symbol, &bound_args, span);
                 if !implemented {
                     let required = if bound_args.is_empty() {
                         name.to_owned()
@@ -867,12 +868,7 @@ impl<'m> TypeChecker<'_, 'm> {
         let mut headers: Vec<Option<ImplementationHeader>> = Vec::with_capacity(module.impls.len());
         let mut declared_impls: HashSet<(SymbolId, Vec<Type>, SymbolId)> = HashSet::new();
         for implementation in &module.impls {
-            if let Some(first) = implementation.type_params.first() {
-                self.error(
-                    DiagnosticCode::INVALID_GENERIC,
-                    "generic trait implementations are not supported yet",
-                    first.span,
-                );
+            if !implementation.type_params.is_empty() {
                 headers.push(None);
                 continue;
             }
@@ -918,17 +914,11 @@ impl<'m> TypeChecker<'_, 'm> {
                 headers.push(None);
                 continue;
             }
-            if self.struct_templates.contains_key(&target_symbol)
-                || implementation.target.type_args.is_some()
-            {
-                self.error(
-                    DiagnosticCode::INVALID_TRAIT_IMPL,
-                    "generic or specialized trait implementation targets are not supported yet",
-                    implementation.target.span,
-                );
+            let Type::Struct(target_symbol) = self.resolve_type(&implementation.target, false)
+            else {
                 headers.push(None);
                 continue;
-            }
+            };
             let target_type = Type::Struct(target_symbol);
             let args = implementation
                 .trait_ref
@@ -1061,10 +1051,15 @@ impl<'m> TypeChecker<'_, 'm> {
                     RequiredSupertrait::Protocol(name, args) => (name, args, None),
                 };
                 if let Some(super_symbol) = user_symbol
-                    && declared_impls.contains(&(
+                    && (declared_impls.contains(&(
                         super_symbol,
                         super_args.clone(),
                         header.target_symbol,
+                    )) || self.generic_implements(
+                        header.target_type,
+                        super_symbol,
+                        &super_args,
+                        implementation.span,
                     ))
                 {
                     continue;

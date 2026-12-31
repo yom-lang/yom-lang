@@ -131,10 +131,18 @@ pub fn lower_module(
         }
     }
     for implementation in &module.impls {
-        let target_symbol =
-            lowerer.symbol_at(&implementation.target.name, "trait implementation type")?;
+        if !implementation.type_params.is_empty() {
+            continue;
+        }
         let target_name = implementation.target.name.name.clone();
         for method in &implementation.methods {
+            let Some(Type::Struct(target_symbol)) = method
+                .receiver
+                .and_then(|r| resolution.symbol_at(r.span))
+                .and_then(|id| type_info.symbol_type(id))
+            else {
+                return Err(lowerer.internal(method.span, "missing implementation receiver"));
+            };
             let mut lowered =
                 lowerer.lower_function(method, Some(target_symbol), Some(&target_name))?;
             // Two traits may provide the same method name for one type; the
@@ -150,7 +158,8 @@ pub fn lower_module(
     }
     let mut instances = Vec::new();
     let mut templates = std::collections::HashMap::new();
-    for function in &module.functions {
+    let methods = module.generic_impl_methods();
+    for function in module.functions.iter().chain(&methods) {
         if !function.type_params.is_empty() {
             templates.insert(lowerer.symbol_at(&function.name, "template")?, function);
         }

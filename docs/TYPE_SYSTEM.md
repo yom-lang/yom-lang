@@ -461,8 +461,8 @@ inherent method name collisions, unknown traits, and missing supertrait
 implementations are `E2029`. Two trait implementations providing the same
 method name for one type make the call ambiguous (`E2031`).
 
-This slice supports concrete struct targets only: resource, enum and primitive
-targets, protocol trait implementations and generic impl targets/bounds are
+This slice supports ordinary and generic struct targets. Resource, enum and primitive
+targets and protocol trait implementations are
 rejected until later stages (`E2029` or `E2032`). Implementations of traits
 with protocol supertraits are rejected while protocol implementations are
 unsupported. Trait contract inheritance is
@@ -530,9 +530,35 @@ mutability (`mut self` requires a `mut` parameter or `var` local), argument
 modes and types, return types, ambiguity across distinct bound declarations
 (`E2031`), and missing bounds (`E2030`) are checked before specialization.
 Each concrete specialization resolves the call to the concrete trait
-implementation method during monomorphization. Generic implementation targets
-are the next slice; protocol trait methods are not available until protocol
-implementations exist.
+implementation method during monomorphization. Protocol trait methods are
+not available until protocol implementations exist.
+
+### Generic implementations (P4.06, in progress)
+
+Without a `Shape` implementation for `Box`, callers must reach inside it:
+`measure(boxed.value)`. To let callers write `measure(boxed)` or `boxed.area()`,
+declare when the box itself implements `Shape`:
+
+```yom
+struct Box[T]:
+    value: T
+
+impl[T: Shape] Shape for Box[T]:
+    fn area(self) -> int:
+        return self.value.area()
+```
+
+The bound belongs on `impl`, so `Box[int]` can still store an integer.
+Only a box whose element implements `Shape` gets this method. Each
+implementation parameter must occur in the target struct. The compiler
+checks the method body even if no call uses it, then specializes it like
+a private generic function, preserving receiver mode and invariant checks.
+
+A concrete target such as `impl Shape for Box[Circle]:` is also valid on
+its own. It overlaps the generic implementation above (`E2029`), even
+if `Circle` does not currently implement `Shape`. The compiler compares
+the target and trait arguments together, using the same substitution
+for repeated parameters. Bounds never make overlapping headers disjoint.
 
 Bundled [argument bindings](ADR-029.md#one-call-contract) use ordinary
 read, mut and take checking for trusted calls, including move diagnostics.

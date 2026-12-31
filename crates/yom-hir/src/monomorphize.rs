@@ -280,8 +280,14 @@ pub fn monomorphize(module: &mut HirModule) -> Result<usize, Box<Diagnostic>> {
             symbol: instance.target,
             name: format!("{}${}", instance.name, instance.target.index()),
             is_pub: false,
-            receiver: None,
-            owner_struct: None,
+            receiver: instance.receiver,
+            owner_struct: match instance.receiver {
+                Some(_) => match params.first().map(|p| p.ty) {
+                    Some(Type::Struct(symbol)) => Some(symbol),
+                    _ => return Err(malformed()),
+                },
+                None => None,
+            },
             destruction_hook_for: None,
             return_type: ty,
             params,

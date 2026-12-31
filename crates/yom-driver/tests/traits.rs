@@ -340,7 +340,7 @@ fn trait_implementations_reject_mismatched_or_conflicting_methods() {
             DiagnosticCode::INVALID_GENERIC,
         ),
         (
-            "trait Shape:\n    fn area(self) -> int\nstruct Box[T]:\n    value: T\nimpl[T] Shape for Box[T]:\n    fn area(self) -> int:\n        return 1\nfn main():\n    print(0)\n",
+            "trait Shape:\n    fn area(self) -> int\nstruct Box[T]:\n    value: T\nimpl[T, U] Shape for Box[T]:\n    fn area(self) -> int:\n        return 1\nfn main():\n    print(0)\n",
             DiagnosticCode::INVALID_GENERIC,
         ),
         (
@@ -844,6 +844,163 @@ fn bound_declarations_validate_trait_names_and_arity() {
             "{source:?} -> {:?}",
             result.diagnostics
         );
+    }
+}
+
+#[test]
+fn generic_impl_dispatches_directly_and_through_bounds() {
+    let source = concat!(
+        "trait Shape:\n    fn area(self) -> int\n",
+        "struct Box[T]:\n    value: T\n",
+        "struct Circle:\n    radius: int\n",
+        "impl[T: Shape] Shape for Box[T]:\n    fn area(self) -> int:\n        return self.value.area()\n",
+        "impl Shape for Circle:\n    fn area(self) -> int:\n        return self.radius * self.radius\n",
+        "fn measure[T: Shape](x: T) -> int:\n    return x.area()\n",
+        "fn forward[T: Shape](x: Box[T]) -> int:\n    return measure(x)\n",
+        "fn main():\n    let b = Box { value: Circle { radius: 3 } }\n",
+        "    print(b.area())\n    print(measure(b))\n    print(forward(b))\n",
+        "    let nested = Box { value: b }\n    print(measure(nested))\n",
+    );
+    assert_eq!(run_parity("generic_impl", source), "9\n9\n9\n9\n");
+    for bad in [
+        source.replace("Circle { radius: 3 }", "42"),
+        source.replace("impl[T: Shape]", "impl[T]"),
+        source.replace("forward[T: Shape]", "forward[T]"),
+    ] {
+        let result = checked(&bad);
+        assert!(
+            codes(&result).contains(&"E2030".to_owned()),
+            "{:?}",
+            result.diagnostics
+        );
+    }
+}
+
+#[test]
+fn generic_impl_preserves_receiver_modes_and_trait_arguments() {
+    let source = concat!(
+        "trait Change:\n    fn bump(mut self, by: int) -> int\n",
+        "trait Read[A]:\n    fn read(self) -> A\n",
+        "struct Counter:\n    n: int\nstruct Box[T]:\n    value: T\n",
+        "impl Change for Counter:\n    fn bump(mut self, by: int) -> int:\n",
+        "        self.n = self.n + by\n        return self.n\n",
+        "impl[T: Change] Change for Box[T]:\n    fn bump(mut self, by: int) -> int:\n",
+        "        return self.value.bump(by)\n",
+        "impl[T] Read[T] for Box[T]:\n    fn read(self) -> T:\n        return self.value\n",
+        "fn change[T: Change](mut x: T) -> int:\n    return x.bump(2)\n",
+        "fn number[T: Read[int]](x: T) -> int:\n    return x.read()\n",
+        "fn main():\n    var b = Box { value: Counter { n: 1 } }\n",
+        "    print(b.bump(4))\n    print(change(mut b))\n    print(b.value.n)\n",
+        "    var n = Box { value: 7 }\n    print(n.read())\n    print(number(n))\n",
+    );
+    // Bounds cannot disambiguate an otherwise overlapping concrete impl.
+    let conflict = checked(&format!(
+        "{source}impl Change for Box[int]:\n    fn bump(mut self, by: int) -> int:\n        return by\n"
+    ));
+    assert!(
+        conflict
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("overlapping"))
+    );
+    assert_eq!(run_parity("generic_mut_impl", source), "5\n7\n7\n7\n7\n");
+    for (bad, code) in [
+        (
+            source.replace("var b =", "let b ="),
+            DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+        ),
+        (
+            source.replace(
+                "return self.value.bump(by)",
+                "self = self\n        return by",
+            ),
+            DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+        ),
+        (
+            source.replace("fn read(self) -> T:", "fn read(self) -> int:"),
+            DiagnosticCode::INVALID_TRAIT_IMPL,
+        ),
+        (
+            source.replace("Read[int]", "Read[bool]").replace(
+                "fn number[T: Read[bool]](x: T) -> int",
+                "fn number[T: Read[bool]](x: T) -> bool",
+            ),
+            DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED,
+        ),
+    ] {
+        let result = checked(&bad);
+        assert!(
+            result.diagnostics.iter().any(|d| d.code == code),
+            "{:?}",
+            result.diagnostics
+        );
+    }
+}
+
+#[test]
+fn specialized_impl_and_generic_supertraits_use_concrete_layouts() {
+    let source = concat!(
+        "trait Base:\n    fn base(self) -> int\n",
+        "trait Derived extends Base:\n    fn child(self) -> int\n",
+        "struct Box[T]:\n    value: T\n",
+        "impl Base for Box[int]:\n    fn base(self) -> int:\n        return self.value\n",
+        "impl[T: Base] Derived for Box[Box[T]]:\n    fn child(self) -> int:\n        return self.value.value.base()\n",
+        "impl[T] Base for Box[Box[T]]:\n    fn base(self) -> int:\n        return 2\n",
+        "fn main():\n    let b = Box { value: 5 }\n    print(b.base())\n",
+        "    let outer = Box { value: Box { value: b } }\n",
+        "    print(outer.child())\n    print(outer.base())\n",
+    );
+    assert_eq!(run_parity("specialized_impl", source), "5\n5\n2\n");
+    let missing = checked(&source.replace(
+        "impl[T] Base for Box[Box[T]]:\n    fn base(self) -> int:\n        return 2\n",
+        "",
+    ));
+    assert!(
+        missing
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("requires `Base`")),
+        "{:?}",
+        missing.diagnostics
+    );
+}
+
+#[test]
+fn impl_coherence_shares_one_substitution_across_the_header() {
+    let prefix = concat!(
+        "trait Tag[A]:\n    fn tag(self) -> int\n",
+        "struct Pair[A, B]:\n    a: A\n    b: B\n",
+        "impl[T] Tag[T] for Pair[T, int]:\n    fn tag(self) -> int:\n        return 1\n",
+    );
+    for (header, overlap) in [
+        ("impl[U] Tag[bool] for Pair[bool, U]", true),
+        ("impl[U: Tag[int]] Tag[U] for Pair[U, int]", true),
+        ("impl Tag[int] for Pair[int, int]", true),
+        ("impl[U] Tag[int] for Pair[bool, U]", false),
+        ("impl[U] Tag[Option[U]] for Pair[U, int]", false),
+        ("impl Tag[int] for Pair[int, bool]", false),
+    ] {
+        let source = format!(
+            "{prefix}{header}:\n    fn tag(self) -> int:\n        return 2\nfn main():\n    print(0)\n"
+        );
+        let result = checked(&source);
+        if overlap {
+            assert!(
+                result
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.code == DiagnosticCode::INVALID_TRAIT_IMPL
+                        && d.message.contains("overlapping")),
+                "{header}: {:?}",
+                result.diagnostics
+            );
+        } else {
+            assert!(
+                result.diagnostics.is_empty(),
+                "{header}: {:?}",
+                result.diagnostics
+            );
+        }
     }
 }
 
