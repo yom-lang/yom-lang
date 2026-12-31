@@ -1415,7 +1415,7 @@ fn analyze_merged_project_graph(
     let mut inputs = Vec::new();
     inputs.push(crate::program::ProjectInput {
         path: Vec::new(),
-        is_entry: true,
+        owner: None,
         module: &entry_parsed.module,
         resolution: &entry_resolved.resolution,
     });
@@ -1427,9 +1427,23 @@ fn analyze_merged_project_graph(
             continue;
         };
         if !prepared_module.loaded.bundled {
+            use crate::modules::ModuleIdentity;
+            let ModuleIdentity::Project(owner) = &prepared_module.loaded.identity else {
+                warnings.push(internal_diagnostic(
+                    "non-bundled source module lacks project identity",
+                ));
+                return Analysis {
+                    sources,
+                    verified: None,
+                    protected_paths: protected_paths.clone(),
+                    native_inputs: Vec::new(),
+                    diagnostics: warnings,
+                    internal: true,
+                };
+            };
             inputs.push(crate::program::ProjectInput {
                 path: prepared_module.loaded.path.clone(),
-                is_entry: false,
+                owner: Some(owner),
                 module: &prepared_module
                     .loaded
                     .parsed()
