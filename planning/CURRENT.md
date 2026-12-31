@@ -74,7 +74,8 @@ without blockers. Both assignments are complete.
 unchanged functions-only control. Full remote workspace passed. [Dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/52960925550)
 passed on Windows and Linux, including comparison. A5-006 protocol pin `81ebe5b`
 is separate from this snapshot. [Stage 4 replay](native/F02-02D.json)
-passed design review at `2bfaf80` and is ready on `ni/alpha5-yni-stage4`.
+passed design review at `2bfaf80`. D1 dispatcher replay is in progress on
+`ni/alpha5-yni-stage4`; D2 awaits independent D1 acceptance.
 Candidate `fdabf63` passed 162 focused tests after distinguishing Alpha's
 private-type diagnostic from the functions-only boundary rejection. Full
 remote workspace and [Linux/Windows native conformance](https://github.com/yom-lang/yom-lang/actions/runs/52957000680)
