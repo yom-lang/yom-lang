@@ -1466,8 +1466,9 @@ struct TypeChecker<'a, 'm> {
     enum_templates: HashMap<SymbolId, (&'m yom_ast::EnumDecl, Vec<u32>)>,
     trait_symbols: HashMap<String, SymbolId>,
     trait_declarations: HashMap<SymbolId, &'m yom_ast::TraitDecl>,
-    /// `(struct symbol, method name)` pairs made ambiguous by two trait impls.
-    ambiguous_methods: HashSet<(SymbolId, String)>,
+    /// Primitive and enum receivers have no inherent struct method table.
+    non_struct_methods: HashMap<Type, HashMap<String, MethodInfo>>,
+    ambiguous_methods: HashSet<(Type, String)>,
     /// Checked trait implementation headers for generic bound satisfaction.
     trait_implementations: Vec<TraitImplementationRecord>,
     generic_impls: Vec<generics::ImplHeader<'m>>,
@@ -1614,6 +1615,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             enum_templates: HashMap::new(),
             trait_symbols: HashMap::new(),
             trait_declarations: HashMap::new(),
+            non_struct_methods: HashMap::new(),
             ambiguous_methods: HashSet::new(),
             trait_implementations: Vec::new(),
             generic_impls: Vec::new(),
@@ -2468,12 +2470,19 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             if !implementation.type_params.is_empty() {
                 continue;
             }
-            let Type::Struct(target_symbol) = self.resolve_type(&implementation.target, false)
-            else {
-                continue;
-            };
             for method in &implementation.methods {
-                self.check_function_body(method, Some(target_symbol));
+                let Some(target) = method
+                    .receiver
+                    .and_then(|r| self.resolution.symbol_at(r.span))
+                    .and_then(|id| self.info.symbol_type(id))
+                else {
+                    continue;
+                };
+                let owner = match target {
+                    Type::Struct(id) => Some(id),
+                    _ => None,
+                };
+                self.check_function_body(method, owner);
             }
         }
         for function in &module.functions {
@@ -6171,13 +6180,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                         yom_ast::ReceiverMode::Value => ParamMode::Read,
                     }
                 } else {
-                    let Some(Type::Struct(symbol)) = self.place_type(object) else {
-                        return;
-                    };
                     let Some(method) = self
-                        .info
-                        .struct_by_symbol(symbol)
-                        .and_then(|info| info.methods.get(&field.name))
+                        .place_type(object)
+                        .and_then(|ty| self.receiver_method(ty, &field.name))
                     else {
                         return;
                     };
@@ -6666,6 +6671,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         }
     }
 
+    fn receiver_method(&self, ty: Type, name: &str) -> Option<&MethodInfo> {
+        match ty {
+            Type::Struct(id) => self.info.struct_by_symbol(id)?.methods.get(name),
+            _ => self.non_struct_methods.get(&ty)?.get(name),
+        }
+    }
+
     fn is_mut_method_receiver(&self, object: &Expr, field: &str) -> bool {
         if let Some(receiver_mode) = self
             .template_method_receivers
@@ -6673,12 +6685,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         {
             return *receiver_mode == yom_ast::ReceiverMode::Mut;
         }
-        let Some(Type::Struct(symbol)) = self.place_type(object) else {
-            return false;
-        };
-        self.info
-            .struct_by_symbol(symbol)
-            .and_then(|info| info.methods.get(field))
+        self.place_type(object)
+            .and_then(|ty| self.receiver_method(ty, field))
             .is_some_and(|method| method.receiver == Some(yom_ast::ReceiverMode::Mut))
     }
 
@@ -6779,12 +6787,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                         .get(&placeholder)
                         .map(|signature| signature.params.len());
                 }
-                let Type::Struct(symbol) = self.place_type(object)? else {
-                    return None;
-                };
-                self.info
-                    .struct_by_symbol(symbol)
-                    .and_then(|info| info.methods.get(&field.name))
+                self.receiver_method(self.place_type(object)?, &field.name)
                     .map(|method| method.params.len())
             }
             _ => None,
@@ -9429,11 +9432,16 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 }
                 let object_ty = self.infer_expr(object, None);
                 match object_ty {
-                    Type::Struct(struct_symbol) => {
-                        self.attach_impl_method(struct_symbol, &field.name, span);
+                    Type::Struct(_) | Type::Enum(_) | Type::Primitive(_)
+                        if matches!(object_ty, Type::Struct(_))
+                            || self.receiver_method(object_ty, &field.name).is_some() =>
+                    {
+                        if let Type::Struct(id) = object_ty {
+                            self.attach_impl_method(id, &field.name, span);
+                        }
                         if self
                             .ambiguous_methods
-                            .contains(&(struct_symbol, field.name.clone()))
+                            .contains(&(object_ty, field.name.clone()))
                         {
                             self.error(
                                 DiagnosticCode::AMBIGUOUS_METHOD,
@@ -9449,11 +9457,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                             }
                             return Type::Error;
                         }
-                        let method = self
-                            .info
-                            .struct_by_symbol(struct_symbol)
-                            .and_then(|info| info.methods.get(&field.name))
-                            .cloned();
+                        let method = self.receiver_method(object_ty, &field.name).cloned();
                         let Some(method) = method else {
                             self.error(
                                 DiagnosticCode::INVALID_CALL,

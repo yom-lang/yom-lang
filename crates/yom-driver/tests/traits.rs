@@ -850,6 +850,47 @@ fn bound_declarations_validate_trait_names_and_arity() {
 }
 
 #[test]
+fn primitive_and_enum_receivers_use_the_same_resolved_trait_calls() {
+    let source = concat!(
+        "trait Score:\n    fn score(self) -> int\n",
+        "enum Flag:\n    Yes\n    No\n",
+        "impl Score for int:\n    fn score(self) -> int:\n        return self + 1\n",
+        "impl Score for string:\n    fn score(self) -> int:\n",
+        "        if self == \"abc\":\n            return 3\n        return 0\n",
+        "impl Score for Flag:\n    fn score(self) -> int:\n        match self:\n",
+        "            case Flag.Yes:\n                return 9\n",
+        "            case Flag.No:\n                return 0\n",
+        "fn points[T: Score](x: T) -> int:\n    return x.score()\n",
+        "fn main():\n    let n = 4\n    let s = \"abc\"\n    let f = Flag.Yes\n",
+        "    print(n.score())\n    print(points(n))\n",
+        "    print(s.score())\n    print(points(s))\n",
+        "    print(f.score())\n    print(points(f))\n",
+    );
+    assert_eq!(run_parity("score", source), "5\n5\n3\n3\n9\n9\n");
+    let duplicate = checked(&source.replace("for string", "for int"));
+    assert!(duplicate.diagnostics.iter().any(|d| {
+        d.code == DiagnosticCode::INVALID_TRAIT_IMPL && d.message.contains("duplicate")
+    }));
+    let ambiguous = checked(&format!(
+        "{source}trait Bonus:\n    fn score(self) -> int\nimpl Bonus for int:\n    fn score(self) -> int:\n        return 2\n"
+    ));
+    assert_eq!(codes(&ambiguous), ["E2031"]);
+    let overlap = checked(concat!(
+        "trait Combine:\n    fn add(mut self, other: Self) -> int\n",
+        "impl Combine for int:\n    fn add(mut self, other: Self) -> int:\n        return self + other\n",
+        "fn main():\n    var n = 1\n    print(n.add(n))\n",
+    ));
+    assert!(
+        overlap
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::CONFLICTING_BORROW),
+        "{:?}",
+        overlap.diagnostics
+    );
+}
+
+#[test]
 fn generic_impl_dispatches_directly_and_through_bounds() {
     let source = concat!(
         "trait Shape:\n    fn area(self) -> int\n",

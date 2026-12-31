@@ -113,7 +113,10 @@ impl<'m> TypeChecker<'_, 'm> {
         let mut headers = Vec::<ImplHeader>::new();
         for decl in &module.impls {
             let params = &decl.type_params;
-            if params.is_empty() && decl.target.type_args.is_none() {
+            if params.is_empty()
+                && (decl.target.type_args.is_none()
+                    || self.enum_symbols.contains_key(&decl.target.name.name))
+            {
                 continue;
             }
             let Some(&trait_id) = self.trait_symbols.get(&decl.trait_ref.name.name) else {
@@ -542,7 +545,8 @@ impl<'m> TypeChecker<'_, 'm> {
                 continue;
             };
             if candidate.replace((method, values)).is_some() {
-                self.ambiguous_methods.insert((id, name.to_owned()));
+                self.ambiguous_methods
+                    .insert((Type::Struct(id), name.to_owned()));
                 return;
             }
         }
@@ -566,7 +570,8 @@ impl<'m> TypeChecker<'_, 'm> {
         let key = (template, types);
         if let Some(existing) = existing {
             if self.instance_symbols.get(&key) != Some(&existing.symbol) {
-                self.ambiguous_methods.insert((id, name.to_owned()));
+                self.ambiguous_methods
+                    .insert((Type::Struct(id), name.to_owned()));
             }
             return;
         }

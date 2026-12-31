@@ -862,11 +862,10 @@ impl<'m> TypeChecker<'_, 'm> {
             trait_ref_span: SourceSpan,
             declaration: yom_ast::TraitDecl,
             trait_args: Vec<Type>,
-            target_symbol: SymbolId,
             target_type: Type,
         }
         let mut headers: Vec<Option<ImplementationHeader>> = Vec::with_capacity(module.impls.len());
-        let mut declared_impls: HashSet<(SymbolId, Vec<Type>, SymbolId)> = HashSet::new();
+        let mut declared_impls = HashSet::new();
         for implementation in &module.impls {
             if !implementation.type_params.is_empty() {
                 headers.push(None);
@@ -892,20 +891,25 @@ impl<'m> TypeChecker<'_, 'm> {
                 headers.push(None);
                 continue;
             };
-            let Some(&target_symbol) = self.struct_symbols.get(&implementation.target.name.name)
-            else {
+            let target_type = self.resolve_type(&implementation.target, false);
+            if !(matches!(target_type, Type::Struct(_) | Type::Primitive(_))
+                || matches!(target_type, Type::Enum(_))
+                    && self
+                        .enum_symbols
+                        .contains_key(&implementation.target.name.name))
+            {
                 self.error(
                     DiagnosticCode::INVALID_TRAIT_IMPL,
                     format!(
-                        "trait implementation target `{}` must be a concrete struct type in this slice",
+                        "trait implementation target `{}` must be a struct, user enum or primitive",
                         implementation.target.name.name
                     ),
                     implementation.target.span,
                 );
                 headers.push(None);
                 continue;
-            };
-            if self.resource_symbols.contains(&target_symbol) {
+            }
+            if self.is_resource_ty(target_type) {
                 self.error(
                     DiagnosticCode::INVALID_TRAIT_IMPL,
                     "resource trait implementation targets are not supported yet",
@@ -914,12 +918,6 @@ impl<'m> TypeChecker<'_, 'm> {
                 headers.push(None);
                 continue;
             }
-            let Type::Struct(target_symbol) = self.resolve_type(&implementation.target, false)
-            else {
-                headers.push(None);
-                continue;
-            };
-            let target_type = Type::Struct(target_symbol);
             let args = implementation
                 .trait_ref
                 .type_args
@@ -948,13 +946,12 @@ impl<'m> TypeChecker<'_, 'm> {
                 .iter()
                 .map(|arg| self.resolve_type_with(arg, false, &trait_bindings))
                 .collect::<Vec<_>>();
-            declared_impls.insert((trait_symbol, trait_args.clone(), target_symbol));
+            declared_impls.insert((trait_symbol, trait_args.clone(), target_type));
             headers.push(Some(ImplementationHeader {
                 trait_symbol,
                 trait_ref_span: implementation.trait_ref.span,
                 declaration,
                 trait_args,
-                target_symbol,
                 target_type,
             }));
         }
@@ -1000,8 +997,8 @@ impl<'m> TypeChecker<'_, 'm> {
                 break;
             }
         }
-        let mut seen_impls: HashMap<(SymbolId, Vec<Type>, SymbolId), SourceSpan> = HashMap::new();
-        let mut attached: HashSet<(SymbolId, String)> = HashSet::new();
+        let mut seen_impls = HashMap::new();
+        let mut attached = HashSet::new();
         for (index, implementation) in module.impls.iter().enumerate() {
             let Some(header) = &headers[index] else {
                 continue;
@@ -1013,7 +1010,7 @@ impl<'m> TypeChecker<'_, 'm> {
             let key = (
                 header.trait_symbol,
                 header.trait_args.clone(),
-                header.target_symbol,
+                header.target_type,
             );
             if let Some(previous) = seen_impls.get(&key).copied() {
                 self.diagnostics.push(
@@ -1054,7 +1051,7 @@ impl<'m> TypeChecker<'_, 'm> {
                     && (declared_impls.contains(&(
                         super_symbol,
                         super_args.clone(),
-                        header.target_symbol,
+                        header.target_type,
                     )) || self.generic_implements(
                         header.target_type,
                         super_symbol,
@@ -1191,15 +1188,10 @@ impl<'m> TypeChecker<'_, 'm> {
                         method_symbol,
                     );
                 }
-                let existing = self
-                    .info
-                    .struct_by_symbol(header.target_symbol)
-                    .and_then(|info| info.methods.get(&name))
-                    .cloned();
-                if existing.is_some() {
-                    if attached.contains(&(header.target_symbol, name.clone())) {
+                if self.receiver_method(header.target_type, &name).is_some() {
+                    if attached.contains(&(header.target_type, name.clone())) {
                         self.ambiguous_methods
-                            .insert((header.target_symbol, name.clone()));
+                            .insert((header.target_type, name.clone()));
                     } else {
                         self.error(
                             DiagnosticCode::INVALID_TRAIT_IMPL,
@@ -1211,27 +1203,31 @@ impl<'m> TypeChecker<'_, 'm> {
                         );
                         continue;
                     }
-                } else {
-                    if let Some(method_symbol) = self.resolution.symbol_at(method.name.span)
-                        && let Some(info) = self
-                            .info
-                            .structs
-                            .iter_mut()
-                            .find(|info| info.symbol == header.target_symbol)
-                    {
-                        info.methods.insert(
-                            name.clone(),
-                            MethodInfo {
-                                symbol: method_symbol,
-                                receiver: method.receiver.map(|receiver| receiver.mode),
-                                params: params.clone(),
-                                param_modes: modes.clone(),
-                                param_names: names.clone(),
-                                return_type,
-                            },
-                        );
-                    }
-                    attached.insert((header.target_symbol, name.clone()));
+                } else if let Some(symbol) = self.resolution.symbol_at(method.name.span) {
+                    let methods = if let Type::Struct(id) = header.target_type {
+                        let Some(info) =
+                            self.info.structs.iter_mut().find(|info| info.symbol == id)
+                        else {
+                            continue;
+                        };
+                        &mut info.methods
+                    } else {
+                        self.non_struct_methods
+                            .entry(header.target_type)
+                            .or_default()
+                    };
+                    methods.insert(
+                        name.clone(),
+                        MethodInfo {
+                            symbol,
+                            receiver: method.receiver.map(|receiver| receiver.mode),
+                            params,
+                            param_modes: modes,
+                            param_names: names,
+                            return_type,
+                        },
+                    );
+                    attached.insert((header.target_type, name));
                 }
             }
             for trait_method in &header.declaration.methods {

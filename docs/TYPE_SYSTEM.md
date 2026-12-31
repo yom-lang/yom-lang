@@ -461,8 +461,24 @@ inherent method name collisions, unknown traits, and missing supertrait
 implementations are `E2029`. Two trait implementations providing the same
 method name for one type make the call ambiguous (`E2031`).
 
-This slice supports ordinary and generic struct targets. Resource, enum and primitive
-targets and protocol trait implementations are
+Local traits can also be implemented for primitives and concrete user enums.
+For example, instead of wrapping an integer in a struct just to call
+`points(Wrapped { value: n })`, implement `Score` directly and call `points(n)`:
+
+```yom
+trait Score:
+    fn score(self) -> int
+
+impl Score for int:
+    fn score(self) -> int:
+        return self + 1
+
+fn points[T: Score](x: T) -> int:
+    return x.score()
+```
+
+`n.score()` selects the same method. Other integer widths need their own
+implementation. Resource targets and protocol trait implementations are
 rejected until later stages (`E2029` or `E2032`). Implementations of traits
 with protocol supertraits are rejected while protocol implementations are
 unsupported. Trait contract inheritance is

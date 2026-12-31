@@ -136,15 +136,18 @@ pub fn lower_module(
         }
         let target_name = implementation.target.name.name.clone();
         for method in &implementation.methods {
-            let Some(Type::Struct(target_symbol)) = method
+            let Some(target) = method
                 .receiver
                 .and_then(|r| resolution.symbol_at(r.span))
                 .and_then(|id| type_info.symbol_type(id))
             else {
                 return Err(lowerer.internal(method.span, "missing implementation receiver"));
             };
-            let mut lowered =
-                lowerer.lower_function(method, Some(target_symbol), Some(&target_name))?;
+            let owner = match target {
+                Type::Struct(id) => Some(id),
+                _ => None,
+            };
+            let mut lowered = lowerer.lower_function(method, owner, Some(&target_name))?;
             // Two traits may provide the same method name for one type; the
             // resolved symbol keeps verifier/linker identities distinct while
             // MirFunction::diagnostic_name still displays Type.method.
