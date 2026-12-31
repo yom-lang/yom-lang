@@ -1798,24 +1798,21 @@ fn canonical_enum_keys(info: &TypeInfo) -> HashMap<SymbolId, CanonicalType> {
         .collect()
 }
 
-/// Extracts one exported signature in canonical form (ADR-020,
-/// widened by P3.40/ADR-027): primitive parameters, `Option[int]` /
-/// `Option[string]` parameters, and `Result[int, InputError]`
-/// parameters; returns are primitive, `Option[int]` /
-/// `Option[string]`, or a reviewed `Result[success, InputError]`
-/// (success primitive). ADR-029 also transports the four Copy OS
-/// enums, sealed owners and the reviewed OS result shapes. Bundled
-/// shape validation (catalog-identity keyed, in `modules.rs`)
-/// rejects such signatures with `E2024` before checking, so this is
-/// fail-closed defense for the trusted catalog only. Which module
-/// may use which shape is the validation layer's decision; this
-/// layer only guarantees the importer can materialize the shape
-/// with its own interners, keyed by semantic identity.
+/// Admit only reviewed shapes that the importer can intern by semantic
+/// identity. Bundled modules additionally pass exact catalog validation.
 fn canonical_external_signature(
     info: &FunctionInfo,
     exporter: &TypeInfo,
     span: SourceSpan,
 ) -> Option<ExternalFunctionInfo> {
+    // ADR-039: a concrete source Result is independent of its producer.
+    fn is_concrete_result(success: &CanonicalType, error: &CanonicalType) -> bool {
+        matches!(error, CanonicalType::Primitive(Primitive::Int))
+            && matches!(
+                success,
+                CanonicalType::Primitive(Primitive::Int | Primitive::String | Primitive::Buffer)
+            )
+    }
     fn is_option_int_or_string(canonical: &CanonicalType) -> bool {
         matches!(
             canonical,
@@ -1852,8 +1849,9 @@ fn canonical_external_signature(
                 is_option_int_or_string(canonical) || matches!(**inner, CanonicalType::Child)
             }
             CanonicalType::Result(success, error) => {
-                (matches!(**success, CanonicalType::Primitive(Primitive::Int))
-                    && matches!(**error, CanonicalType::InputError))
+                is_concrete_result(success, error)
+                    || (matches!(**success, CanonicalType::Primitive(Primitive::Int))
+                        && matches!(**error, CanonicalType::InputError))
                     || is_json_result_shape(success, error)
                     || (matches!(**success, CanonicalType::Child)
                         && matches!(**error, CanonicalType::Os(yom_types::OsEnum::ProcessError)))
@@ -1882,6 +1880,7 @@ fn canonical_external_signature(
             is_option_int_or_string(&return_type) || matches!(**inner, CanonicalType::Child)
         }
         CanonicalType::Result(success, error) => match &**error {
+            _ if is_concrete_result(success, error) => true,
             CanonicalType::InputError => matches!(**success, CanonicalType::Primitive(_)),
             CanonicalType::Os(yom_types::OsEnum::FileError) => matches!(
                 **success,

@@ -92,6 +92,146 @@ fn library_manifest(name: &str) -> String {
     )
 }
 
+fn result_app(root: &TempDir, library: &str, main: &str) -> PathBuf {
+    root.write("relay/yom.toml", &library_manifest("relay"));
+    root.write("relay/src/lib.yom", library);
+    root.write(
+        "app/yom.toml",
+        &(library_manifest("app") + "\n[dependencies]\nrelay = { path = \"../relay\" }\n"),
+    );
+    root.write("app/src/lib.yom", &format!("import relay\n\n{main}"))
+}
+
+const RELAY: &str = r#"pub fn number(value: Result[int, int]) -> Result[int, int]:
+    return value
+
+pub fn text(take value: Result[string, int]) -> Result[string, int]:
+    return value
+
+pub fn bytes(take value: Result[buffer, int]) -> Result[buffer, int]:
+    return value
+"#;
+
+#[test]
+fn concrete_results_preserve_values_and_ownership_across_packages() {
+    let root = TempDir::new("relay");
+    let app = result_app(
+        &root,
+        RELAY,
+        r#"fn exercise():
+    let n: Result[int, int] = Result.Ok(-7)
+    match relay.number(n):
+        case Result.Ok(value):
+            assert value == -7
+        case Result.Err(code):
+            assert false
+    let s: Result[string, int] = Result.Ok("a\0é")
+    match relay.text(move s):
+        case Result.Ok(value):
+            assert value == "a\0é"
+        case Result.Err(code):
+            assert false
+    let b: Result[buffer, int] = Result.Ok(buffer_new())
+    match relay.bytes(move b):
+        case Result.Ok(value):
+            assert buffer_len(value) == 0
+        case Result.Err(code):
+            assert false
+    let bad: Result[buffer, int] = Result.Err(1)
+    match relay.bytes(move bad):
+        case Result.Ok(value):
+            assert false
+        case Result.Err(code):
+            assert code == 1
+    let unused: Result[string, int] = Result.Ok("discarded")
+    let ignored = relay.text(move unused)
+    discard_result(ignored)
+
+fn main():
+    let base = live_allocations()
+    exercise()
+    print(live_allocations() - base)
+"#,
+    );
+    assert_eq!(run_native("relay", &app), "0\n");
+}
+
+#[test]
+fn imported_result_take_rejects_reuse() {
+    let root = TempDir::new("relay-move");
+    let app = result_app(
+        &root,
+        RELAY,
+        r#"fn main():
+    let s: Result[string, int] = Result.Ok("once")
+    let first = relay.text(move s)
+    discard_result(first)
+    let second = relay.text(move s)
+    discard_result(second)
+"#,
+    );
+    let checked = check_file(&app);
+    assert!(!checked.internal);
+    assert!(
+        checked
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::USE_AFTER_MOVE),
+        "{:?}",
+        checked.diagnostics
+    );
+}
+
+#[test]
+fn imported_result_precondition_runs_before_body() {
+    let root = TempDir::new("relay-contract");
+    let app = result_app(
+        &root,
+        "pub fn checked(n: int) -> Result[int, int]:\n    requires n > 0\n    print(n)\n    return Result.Ok(n)\n",
+        "fn main():\n    let item = relay.checked(0)\n    discard_result(item)\n",
+    );
+    let exe = root.join(&executable_name("checked"));
+    let built = build_file(&app, &exe);
+    assert!(!built.has_errors(), "{:?}", built.diagnostics);
+    let output = Command::new(exe).output().unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("precondition failed in function"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("checked"), "{stderr}");
+}
+
+#[test]
+fn unsupported_source_exports_still_fail_closed() {
+    for library in [
+        "pub fn other() -> Result[int, string]:\n    return Result.Err(\"no\")\n",
+        "pub fn other() -> Result[bool, int]:\n    return Result.Ok(true)\n",
+        "pub fn other(x: Result[bool, int]) -> int:\n    return 1\n",
+        "struct Size:\n    width: int\n\npub fn other() -> Size:\n    return Size { width: 1 }\n",
+    ] {
+        let root = TempDir::new("unsupported-export");
+        let app = result_app(&root, library, "fn main():\n    let x = relay.other()\n");
+        let exe = root.join(&executable_name("invalid"));
+        let built = build_file(&app, &exe);
+        assert!(
+            !built.internal && built.artifact.is_none() && !exe.exists(),
+            "{library}: {:?}",
+            built.diagnostics
+        );
+        assert!(
+            built.diagnostics.iter().any(|d| {
+                d.code == DiagnosticCode::UNKNOWN_MODULE
+                    && d.message.contains("cannot cross a module boundary")
+            }),
+            "{library}: {:?}",
+            built.diagnostics
+        );
+    }
+}
+
 #[test]
 fn os_results_and_copyable_status_survive_native_module_calls() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/os_types/app/main.yom");

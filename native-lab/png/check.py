@@ -587,6 +587,61 @@ descriptor = "native.json"
 """, encoding="utf-8")
 
 
+def consume_wrapper(root, cli, functions, expected):
+    # Only the source package has a dependency on the native archive.
+    for name, dependency in (("images", "png"), ("viewer", "images")):
+        package = root / name
+        package.mkdir()
+        (package / "yom.toml").write_text(f"""schema_version = 1
+[package]
+name = "{name}"
+version = "0.1.0"
+entry = "main.yom"
+[dependencies]
+{dependency} = {{ path = "../{dependency}" }}
+""", encoding="utf-8")
+    (root / "images/main.yom").write_text("""import png
+
+pub fn pixels(data: buffer) -> Result[buffer, int]:
+    return png.decode(data)
+""", encoding="utf-8")
+    viewer = root / "viewer"
+    checks = "\n".join(f"            assert buffer_get(pixels, {i}) == {byte}"
+                       for i, byte in enumerate(expected))
+    (viewer / "main.yom").write_text(f"""import images
+
+{functions['rgba2x2']}
+
+{functions['bad_sig']}
+
+fn exercise():
+    let data = rgba2x2()
+    match images.pixels(data):
+        case Result.Ok(pixels):
+            assert buffer_len(pixels) == {len(expected)}
+{checks}
+        case Result.Err(code):
+            assert false
+    assert buffer_get(data, 0) == 137
+    match images.pixels(bad_sig()):
+        case Result.Ok(pixels):
+            assert false
+        case Result.Err(code):
+            assert code == 1
+
+fn main():
+    let base = live_allocations()
+    exercise()
+    assert live_allocations() == base
+    print("wrapper passed")
+""", encoding="utf-8")
+    binary = viewer / ("viewer" + EXE)
+    run(viewer, str(cli), "check", "main.yom")
+    run(viewer, str(cli), "build", "main.yom", "-o", str(binary))
+    assert run(viewer, str(binary)).splitlines() == [b"wrapper passed"]
+    print("viewer -> images -> archive-only png: RGBA, Err(1), zero live delta")
+
+
 def consume(root, cli):
     zlib_check = runpy.run_path(str(ROOT / "native-lab/zlib/check.py"))
     zlib_check["prepare"](root / "zlib")
@@ -601,7 +656,8 @@ entry = "main.yom"
 png = { path = "../png" }
 zlib = { path = "../zlib" }
 """, encoding="utf-8")
-    cases = {c[0]: c[1] for c in build_cases()}
+    fixtures = build_cases()
+    cases = {c[0]: c[1] for c in fixtures}
     vectors = {
         "rgba2x2": cases["rgba2x2"],
         "gray3": cases["gray3x1"],
@@ -610,14 +666,16 @@ zlib = { path = "../zlib" }
         "truncated": cases["truncated"],
         "huge_dims": cases["huge100000"],
     }
-    functions = []
+    functions = {}
     for name, data in vectors.items():
         lines = [f"fn {name}() -> buffer:", "    let data = buffer_new()"]
         lines.extend(f"    buffer_push(data, {byte})" for byte in data)
-        functions.append("\n".join(lines + ["    return data"]))
+        functions[name] = "\n".join(lines + ["    return data"])
+    expected = next(c[2][1] for c in fixtures if c[0] == "rgba2x2")
+    consume_wrapper(root, cli, functions, expected)
     template = (HERE / "main.yom").read_text(encoding="utf-8")
     source = app / "main.yom"
-    source.write_text(template.replace("VECTORS", "\n\n".join(functions)),
+    source.write_text(template.replace("VECTORS", "\n\n".join(functions.values())),
                       encoding="utf-8")
     binary = app / ("consumer" + EXE)
     run(app, str(cli), "check", "main.yom")
