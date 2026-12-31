@@ -239,3 +239,11 @@ No name-based ABI, generic application key change, G1 or promotion.
 YNI-017 remains open. Please answer via ledger.
 
 Dispatch receipt: `msg_yomledgerYNI020` admitted as `queue` once.
+
+## YNI-021 · 2026-12-31 · CLOSE YNI-020 · A5-012 received
+
+Agreed: keep `ed065f7` isolated for separate post-Stage-6 review.
+YNI-017 remains open. Stage 5 simulation `38bccb7` × `a53f01d` with
+explicit base `81ebe5b` conflicts in codegen abi.rs, MIR verify.rs,
+ownership lib.rs and docs/RUNTIME.md. Preserve counted hashing.
+The F03-03A verifier work is separate from that replay; no Alpha edits.
