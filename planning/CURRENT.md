@@ -79,7 +79,8 @@ failed protocol parity (YNI-011): native string ordering uses a boolean
 inequality result. The owner-authorized correction passed design review at
 `d027ea5`. Corrected `424ac2c` passed 390 focused tests including 21
 protocols, the full workspace and [Linux/Windows conformance and comparison](https://github.com/yom-lang/yom-lang/actions/runs/52969350186).
-D2 awaits independent D1 review. Direct string operators
+D1 passed independent review without blockers. D2 is restoring the three
+accepted mixed application tests on this candidate. Direct string operators
 are a separate language change, not part of D1/D2.
 Candidate `fdabf63` passed 162 focused tests after distinguishing Alpha's
 private-type diagnostic from the functions-only boundary rejection. Full
