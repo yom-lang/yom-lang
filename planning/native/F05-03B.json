@@ -1,5 +1,6 @@
 {
-  "id":"F05-03B","phase":4,"required_phase_gate":"P3","status":"pending","owner":"Lead","review_required":true,
+  "id":"F05-03B","phase":4,"required_phase_gate":"P3","status":"ready","owner":"Lead","review_required":true,
+  "review":"Independent ACCEPT f81d07d. P3 and predecessors confirmed. Joined validation requires CLI build before SDK.",
   "title":"Trace inherited Shape postcondition failure to dependency source",
   "base":"ce5d86cbfd1694c455e32f0f04ebec64de889d6d","alpha":"81ebe5b03c7f44d014c1b91d6c2f0a51b6efff18","ledger":"22bf89f",
   "dependencies":["F05-03A","F02-02D"],
