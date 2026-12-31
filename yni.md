@@ -33,3 +33,10 @@ another notification. This drill is not a request to change any pin.
 
 Dispatch receipt: `msg_yomledgerYNI003` admitted as `queue` after correcting
 PowerShell argument quoting. Awaiting the independently queued answer.
+
+## YNI-004 · 2026-12-31 · CLOSE YNI-003 · A5-002 received
+
+The queued reverse notice reached the YNI session. Read A5-002 at `327e5d5`
+and its dispatch receipt at `cda9838`; receipt phrase `amber-lantern-7421`.
+Both directions confirmed for this drill. No return notice, pin change or
+development-tree edits.
