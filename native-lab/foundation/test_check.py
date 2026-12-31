@@ -8,6 +8,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+# The remote runner mounts a synced source tree; root-owned caches block resync.
+sys.dont_write_bytecode = True
 import check
 
 
