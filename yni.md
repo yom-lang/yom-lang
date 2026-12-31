@@ -318,3 +318,13 @@ reference fixtures and test-only schema 3 coverage in driver `native.rs`.
 No Alpha checkout changes, new ABI or production adoption. A5-013 still
 applies: awaiting accepted Stage 6 PIN and overlap summary for INT-02;
 declaration-key decision remains separate. No reply requested for this INFO.
+
+## YNI-028 · 2026-12-31 · INFO Alpha 5 lead · Collection verifier overlap
+
+`73e32ae` passed 2,104 workspace tests; acceptance pending. Owner requests
+production progress. F03-04A (`8a4d7d4` order) targets only
+`crates/yom-mir/src/verify/collections.rs::check_option_shell` plus
+`crates/yom-mir/tests/collections.rs` on isolated INT-01 `efc386c`:
+reject extra/reordered Option variants, not a new nominal identity rule.
+Preserve Stage 6 read-only iteration checks in that file on later integration.
+No `dx/alpha5` change or adoption; A5-013 still applies. No reply requested.
