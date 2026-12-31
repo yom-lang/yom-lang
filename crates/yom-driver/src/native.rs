@@ -1530,7 +1530,10 @@ mod tests {
                         .file(export.symbol_span.file())
                         .expect("virtual file exists");
                     assert_eq!(file.text(), "yni3_bytecount_v1_copy");
-                    assert!(matches!(export.signature, yom_mir::ForeignSignature::Owned(_)));
+                    assert!(matches!(
+                        export.signature,
+                        yom_mir::ForeignSignature::Owned(_)
+                    ));
                     assert_eq!(export.signature.params().to_vec(), expected_params.to_vec());
                     assert_eq!(export.signature.result(), expected_result);
                     assert_eq!(export.signature.capacity(), Some(capacity));
@@ -1551,7 +1554,11 @@ mod tests {
                 "string",
                 "field `exports.copy.profile` requires 1\u{2013}4 supported parameters",
             ),
-            ("[\"string\"]", "int", "exports.copy.result requires string or buffer"),
+            (
+                "[\"string\"]",
+                "int",
+                "exports.copy.result requires string or buffer",
+            ),
         ];
         for (index, &(profile, result, expected_error)) in failures.iter().enumerate() {
             let root = native_validator_root(&format!("plan-owned-matrix-reject-{index}"));
