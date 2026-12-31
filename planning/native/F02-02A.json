@@ -3,6 +3,7 @@
   "handoff":"Initial YomYNI01 20261231T101804Z-ad5e1d42adbf passed 15 native_packages and 19 project_modules. Restored the blank separator before main explicitly in both concat! calls; final rerun required.",
   "dispatch":"Independent interface ACCEPT 85c030b; ready then dispatched to Lead.",
   "implementation_review":"Independent ACCEPT b90844efa445daa58df0ca81214a3285a5bdf09c. Both concat! inputs preserve the original exercise separator; relay source and original app are byte-exact. Mixed check/build, artifact, exit and stdout assertions accepted. Final remote and dual-host evidence pending.",
+  "initial_workspace":"YomYNI01 check 20261231T101849Z-ac602f0644a3 passed before explicit blank-line restoration. Supersede with the synced b90844e check for acceptance.",
   "review":"Interface changes requested at c8373e6: Lead expanded the F02 test envelope and pinned Alpha. Validate on native d24c2b9 sources now; rerun unchanged on the integrated cc7c62c candidate before routing acceptance.",
   "specifications":["planning/native/foundation/F02.md","planning/native/foundation/identity-alpha-delta.md §6.1","planning/native/foundation/execution.md","docs/ADR-039.md"],
   "allowed_files":["crates/yom-driver/tests/native_packages.rs","crates/yom-driver/tests/project_modules.rs","crates/yom-driver/tests/support/relay.yom","crates/yom-driver/tests/support/exercise.yom"],
