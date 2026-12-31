@@ -24,9 +24,11 @@ B (measurement protocol) and D (names and query matrix) passed independent
 design review at `76e40a7`; F (instrumentation design) passed at `48be955`.
 E (archive compatibility design) passed at `1e0c8df`. [Paired statistics](native/F01-04A.json)
 passed remote tests and independent review at `392047b` (arithmetic only).
-[zlib Windows CRT alignment](native/F12-01A.json) is in qualification.
-C is back in review at `5511fdb`
-after corrections to Result support, generic contract relocation and MIR coverage.
+[zlib Windows CRT alignment](native/F12-01A.json) passed independent review and
+[both hosts](https://github.com/yom-lang/yom-lang/actions/runs/52917928839)
+at `4d6cc12`; all three preparations rejected the `/MD` control.
+C is back in review at `5a7a819` after correcting the inventory of existing
+direct and moved derived-view drop checks.
 
 [YNI-01](native/YNI-01.json) mixed native
 signatures passed Linux and Windows qualification and independent review.

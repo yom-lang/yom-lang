@@ -1,5 +1,6 @@
 {
-  "id":"F12-01A","title":"Align standalone zlib Windows CRT and verify object directives","status":"testing","phase":4,"required_phase_gate":"P3","dependencies":["F12-01","F01-01"],"base":"1e0c8df","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "id":"F12-01A","title":"Align standalone zlib Windows CRT and verify object directives","status":"completed","phase":4,"required_phase_gate":"P3","dependencies":["F12-01","F01-01"],"base":"1e0c8df","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "review":"Full YomYNI01 check passed 20261231T064411Z-94fb3307b404. 4d6cc12ae64cef110b34e0b97f1f0907bd7c6089 https://github.com/yom-lang/yom-lang/actions/runs/52917928839 Linux 163830856372 and Windows 163830856022 passed. Lead reviewed 3 ordered sets of 13 rows: crt_md.obj MSVCRT,OLDNAMES rejected; nine upstream objects, provider, adapter and probe each LIBCMT,OLDNAMES accepted. Independent ACCEPT confirmed; completion limited to zlib CRT alignment.",
   "evidence":["Independent interface ACCEPT c7a8d91; ready then dispatched to Lead.","4d6cc12: YomYNI01 CLI build passed 20261231T064246Z-1710971ce87b."],
   "handoff":"Independent implementation ACCEPT 4d6cc12. Linux standalone zlib 20261231T064407Z-515bf2eeb2bf, PNG/coexistence 20261231T064407Z-5ff5c189cbfb and skill examples 20261231T064407Z-29b4eba341a5 passed.",
   "specifications":["planning/native/foundation/execution.md","planning/native/foundation/F12.md","planning/native/foundation/portability.md","docs/ADR-034.md","docs/ADR-035.md","docs/ADR-038.md"],
