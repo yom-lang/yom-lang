@@ -1685,7 +1685,12 @@ pub fn check_file(path: &Path) -> CheckOutcome {
 /// Runs `yom build`: checks `path`, emits a native object and links it with the
 /// minimal runtime archive into `output`. No artifact is produced on error.
 pub fn build_file(path: &Path, output: &Path) -> BuildOutcome {
-    let analysis = analyze_path(path);
+    finish_build(analyze_path(path), output)
+}
+
+/// Shared build tail: `build_file` forwards its analysis here so the
+/// driver-tail controls below consume the exact production suffix.
+fn finish_build(analysis: Analysis, output: &Path) -> BuildOutcome {
     if has_error_diagnostics(&analysis.diagnostics) {
         return BuildOutcome {
             diagnostics: analysis.diagnostics,
@@ -2509,5 +2514,449 @@ mod tests {
         assert!(result.is_none(), "distinct files are confirmed distinct");
         let _ = fs::remove_file(&source);
         let _ = fs::remove_file(&distinct);
+    }
+}
+
+/// F03-02B driver-tail controls: synthetic grant mutations and a real
+/// descriptor-backed analysis both flow through the production
+/// `finish_verified_analysis` verification path. Synthetic success is
+/// verified only and is never linked; the real control stops at
+/// `analyze_path`, before linking or executing the placeholder object.
+#[cfg(test)]
+mod driver_signed_grant_tail {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use yom_mir::BasicBlock;
+    use yom_mir::CallTarget;
+    use yom_mir::ConstValue;
+    use yom_mir::ForeignSignature;
+    use yom_mir::Instruction;
+    use yom_mir::InstructionKind;
+    use yom_mir::LocalId;
+    use yom_mir::MirEnum;
+    use yom_mir::MirEnumField;
+    use yom_mir::MirFunction;
+    use yom_mir::MirLocal;
+    use yom_mir::MirModule;
+    use yom_mir::MirVariant;
+    use yom_mir::Operand;
+    use yom_mir::ParamMode;
+    use yom_mir::Terminator;
+    use yom_mir::TerminatorKind;
+    use yom_types::Layout;
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    const RESULT_SYMBOL: usize = 77;
+
+    const APP_MANIFEST: &str = concat!(
+        "schema_version = 1\n",
+        "\n",
+        "[package]\n",
+        "name = \"bytecount_app\"\n",
+        "version = \"0.1.0\"\n",
+        "entry = \"main.yom\"\n",
+        "\n",
+        "[dependencies]\n",
+        "bytecount = { path = \"../bytecount\" }\n",
+    );
+
+    const NATIVE_MANIFEST: &str = concat!(
+        "schema_version = 1\n",
+        "\n",
+        "[package]\n",
+        "name = \"bytecount\"\n",
+        "version = \"0.1.0\"\n",
+        "\n",
+        "[native]\n",
+        "descriptor = \"native.json\"\n",
+    );
+
+    const APP_SOURCE: &str = concat!(
+        "import bytecount\n",
+        "\n",
+        "fn main():\n",
+        "    match bytecount.count(\"abc\"):\n",
+        "        case Result.Ok(n):\n",
+        "            print(n)\n",
+        "        case Result.Err(error):\n",
+        "            print(error)\n",
+    );
+
+    fn span(start: usize, end: usize) -> SourceSpan {
+        SourceSpan::from_bounds(SourceId::from_index(0), start, end).expect("valid span")
+    }
+
+    fn target_span() -> SourceSpan {
+        span(10, 32)
+    }
+
+    fn call_span() -> SourceSpan {
+        span(40, 55)
+    }
+
+    fn local_id(index: usize) -> LocalId {
+        LocalId::from_index(index)
+    }
+
+    fn mir_local(ty: Type, name: &str, mutable: bool, is_param: bool) -> MirLocal {
+        MirLocal {
+            ty,
+            name: name.to_owned(),
+            span: Some(span(0, 1)),
+            mutable,
+            is_param,
+            is_borrowed: false,
+            param_mode: ParamMode::Read,
+        }
+    }
+
+    fn instruction(kind: InstructionKind, span: SourceSpan) -> Instruction {
+        Instruction { kind, span }
+    }
+
+    /// Test-only MIR matching `valid_call_module` in
+    /// `yom-mir/tests/foreign_calls.rs`: source 0, target `10..32`,
+    /// call `40..55`, one read `string` argument, and a
+    /// `Result[int, int]` destination.
+    fn valid_call_module() -> MirModule {
+        let origin = span(0, 1);
+        MirModule {
+            structs: Vec::new(),
+            enums: vec![MirEnum {
+                symbol: SymbolId::from_index(RESULT_SYMBOL),
+                name: "Result[int, int]".to_owned(),
+                variants: vec![
+                    MirVariant {
+                        name: "Ok".to_owned(),
+                        discriminant: 0,
+                        payload: vec![MirEnumField {
+                            ty: Type::int(),
+                            offset: 8,
+                        }],
+                    },
+                    MirVariant {
+                        name: "Err".to_owned(),
+                        discriminant: 1,
+                        payload: vec![MirEnumField {
+                            ty: Type::int(),
+                            offset: 8,
+                        }],
+                    },
+                ],
+                copyable: true,
+                payload_offset: 8,
+                layout: Layout { size: 16, align: 8 },
+            }],
+            functions: vec![MirFunction {
+                symbol: Some(SymbolId::from_index(0)),
+                name: "main".to_owned(),
+                params: vec![local_id(0)],
+                locals: vec![
+                    mir_local(Type::primitive(Primitive::String), "input", false, true),
+                    mir_local(
+                        Type::Enum(SymbolId::from_index(RESULT_SYMBOL)),
+                        "result",
+                        true,
+                        false,
+                    ),
+                    mir_local(Type::int(), "n", true, false),
+                ],
+                blocks: vec![BasicBlock {
+                    instructions: vec![
+                        instruction(
+                            InstructionKind::Const {
+                                dest: local_id(2),
+                                value: ConstValue::Int(1),
+                            },
+                            origin,
+                        ),
+                        instruction(
+                            InstructionKind::Borrow {
+                                arg_index: 0,
+                                local: local_id(0),
+                            },
+                            origin,
+                        ),
+                        instruction(
+                            InstructionKind::Call {
+                                dest: Some(local_id(1)),
+                                target: CallTarget::Foreign(target_span()),
+                                args: vec![Operand::Local(local_id(0))],
+                            },
+                            call_span(),
+                        ),
+                        instruction(
+                            InstructionKind::EndBorrow {
+                                arg_index: 0,
+                                local: local_id(0),
+                            },
+                            origin,
+                        ),
+                    ],
+                    terminator: Terminator {
+                        kind: TerminatorKind::Return { value: None },
+                        span: origin,
+                    },
+                    span: origin,
+                }],
+                return_type: Type::void(),
+                span: origin,
+                destruction_hook_for: None,
+            }],
+            tests: Vec::new(),
+        }
+    }
+
+    fn synthetic_package(
+        export_span: SourceSpan,
+        signature: ForeignSignature,
+    ) -> crate::native::NativePackage {
+        crate::native::NativePackage {
+            package: "bytecount".to_owned(),
+            artifact_file: PathBuf::from("lib/x.o"),
+            artifact_sha256: crate::native::sha256_hex(b"abc"),
+            artifact_kind: crate::native::NativeArtifactKind::Object,
+            system_libraries: Vec::new(),
+            exports: vec![crate::native::NativeExport {
+                signature,
+                name: "count".to_owned(),
+                symbol_span: export_span,
+            }],
+        }
+    }
+
+    fn synthetic_prepared(package: crate::native::NativePackage) -> PreparedModule {
+        PreparedModule {
+            loaded: crate::modules::LoadedModule {
+                path: vec!["bytecount".to_owned()],
+                identity: crate::modules::ModuleIdentity::Native(
+                    crate::modules::NativeIdentity {
+                        manifest: PathBuf::from("bytecount/yom.toml"),
+                        descriptor: PathBuf::from("bytecount/native.json"),
+                    },
+                ),
+                body: crate::modules::LoadedBody::Native(package.clone()),
+                source_id: SourceId::from_index(0),
+                trusted_ops: &[],
+                bundled: false,
+            },
+            body: PreparedBody::Native(package),
+        }
+    }
+
+    /// Runs the fixed synthetic MIR through the real driver tail with
+    /// a single synthetic native prepared module. No warnings enter
+    /// the analysis and the MIR itself is never mutated.
+    fn synthetic_analysis(export_span: SourceSpan, signature: ForeignSignature) -> Analysis {
+        let mir = valid_call_module();
+        let prepared = vec![synthetic_prepared(synthetic_package(export_span, signature))];
+        finish_verified_analysis(
+            SourceMap::new(),
+            Vec::new(),
+            Vec::new(),
+            &prepared,
+            &HashMap::new(),
+            HashMap::new(),
+            &mir,
+        )
+    }
+
+    fn assert_only_e9000(diagnostics: &[Diagnostic], needle: &str) {
+        assert!(
+            !diagnostics.is_empty(),
+            "expected rejection containing {needle:?}"
+        );
+        for diagnostic in diagnostics {
+            assert_eq!(diagnostic.code, DiagnosticCode::INVALID_MIR);
+            assert_eq!(diagnostic.code.as_str(), "E9000");
+        }
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains(needle)),
+            "expected a diagnostic containing {needle:?}, got {:?}",
+            diagnostics
+                .iter()
+                .map(|diagnostic| diagnostic.message.as_str())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "yom-driver-signed-grant-tail-{label}-{}-{counter}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("temp dir creates");
+            Self { path }
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn write_fixture(path: &Path, contents: &[u8]) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("fixture parent dir creates");
+        }
+        fs::write(path, contents).expect("fixture file writes");
+    }
+
+    fn assert_rejected_through_driver_tail(
+        label: &str,
+        export_span: SourceSpan,
+        signature: ForeignSignature,
+        needle: &str,
+    ) {
+        let temp = TempDir::new(label);
+        let output = temp.path.join("app");
+        let analysis = synthetic_analysis(export_span, signature);
+        assert!(
+            analysis.internal,
+            "rejected analysis must be internal: {:?}",
+            analysis.diagnostics
+        );
+        assert!(analysis.verified.is_none(), "rejected analysis must not verify");
+        assert!(
+            analysis.native_inputs.is_empty(),
+            "rejected analysis must expose no native inputs"
+        );
+        assert_only_e9000(&analysis.diagnostics, needle);
+        let expected = analysis.diagnostics.clone();
+
+        let outcome = finish_build(analysis, &output);
+        assert!(
+            outcome.internal,
+            "rejected build must be internal: {:?}",
+            outcome.diagnostics
+        );
+        assert_eq!(outcome.artifact, None);
+        assert!(
+            !output.exists(),
+            "rejected build must not create {}",
+            output.display()
+        );
+        assert_only_e9000(&outcome.diagnostics, needle);
+        assert_eq!(outcome.diagnostics, expected);
+    }
+
+    #[test]
+    fn synthetic_signed_grant_success_is_verified_without_linking() {
+        let signature = ForeignSignature::signed(&[Primitive::String]).unwrap();
+        let analysis = synthetic_analysis(target_span(), signature);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "synthetic success diagnostics: {:?}",
+            analysis.diagnostics
+        );
+        assert!(!analysis.internal);
+        let verified = analysis.verified.as_ref().expect("synthetic grant verifies");
+        assert_eq!(verified.foreign_signature(target_span()), Some(signature));
+        assert_eq!(analysis.native_inputs.len(), 1);
+        assert_eq!(analysis.native_inputs[0].package, "bytecount");
+        // Never link synthetic success: this analysis is dropped here
+        // without entering `finish_build`.
+    }
+
+    #[test]
+    fn span_mutation_f1_rejected_through_driver_tail() {
+        let signature = ForeignSignature::signed(&[Primitive::String]).unwrap();
+        assert_rejected_through_driver_tail("span", span(500, 510), signature, "ungranted foreign");
+    }
+
+    #[test]
+    fn signature_mutation_f2_rejected_through_driver_tail() {
+        let signature = ForeignSignature::signed(&[Primitive::String, Primitive::Int]).unwrap();
+        assert_rejected_through_driver_tail(
+            "signature",
+            target_span(),
+            signature,
+            "foreign call expects",
+        );
+    }
+
+    fn host_target() -> &'static str {
+        if cfg!(windows) {
+            "x86_64-pc-windows-msvc"
+        } else if cfg!(target_os = "linux") {
+            "x86_64-unknown-linux-gnu"
+        } else {
+            panic!("native package tests support only Windows MSVC and Linux GNU x86_64")
+        }
+    }
+
+    fn artifact_relative() -> &'static str {
+        if cfg!(windows) {
+            "lib/x.obj"
+        } else {
+            "lib/x.o"
+        }
+    }
+
+    /// Separate descriptor-validation control (never mixed with the
+    /// synthetic mutations above): a real schema 2 `bytecount`
+    /// package on disk flows through `analyze_path` only. The
+    /// placeholder object is not linked or executed.
+    #[test]
+    fn real_analyze_path_schema2_bytecount_success_without_linking() {
+        let root = TempDir::new("real");
+        let app_dir = root.path.join("bytecount-app");
+        let package_dir = root.path.join("bytecount");
+        let artifact_relative = artifact_relative();
+        let digest = crate::native::sha256_hex(b"abc");
+
+        write_fixture(&app_dir.join("yom.toml"), APP_MANIFEST.as_bytes());
+        write_fixture(&package_dir.join("yom.toml"), NATIVE_MANIFEST.as_bytes());
+        write_fixture(&app_dir.join("main.yom"), APP_SOURCE.as_bytes());
+        let artifact_path = package_dir.join(artifact_relative);
+        write_fixture(&artifact_path, b"abc");
+
+        let mut descriptor = String::new();
+        descriptor.push_str("{\n");
+        descriptor.push_str("  \"schema\": 2,\n");
+        descriptor.push_str("  \"package\": \"bytecount\",\n");
+        descriptor.push_str("  \"abi_major\": 1,\n");
+        descriptor.push_str(&format!("  \"target\": \"{}\",\n", host_target()));
+        descriptor.push_str("  \"artifact\": {\n");
+        descriptor.push_str(&format!("    \"path\": \"{artifact_relative}\",\n"));
+        descriptor.push_str(&format!("    \"sha256\": \"{digest}\"\n"));
+        descriptor.push_str("  },\n");
+        descriptor.push_str("  \"exports\": {\n");
+        descriptor.push_str("    \"count\": {\n");
+        descriptor.push_str("      \"symbol\": \"yni_bytecount_v1_count\",\n");
+        descriptor.push_str("      \"profile\": [\"string\"]\n");
+        descriptor.push_str("    }\n");
+        descriptor.push_str("  }\n");
+        descriptor.push_str("}\n");
+        write_fixture(&package_dir.join("native.json"), descriptor.as_bytes());
+
+        let analysis = analyze_path(&app_dir.join("main.yom"));
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "real analysis diagnostics: {:?}",
+            analysis.diagnostics
+        );
+        assert!(!analysis.internal);
+        assert!(analysis.verified.is_some(), "real analysis must verify");
+        assert_eq!(analysis.native_inputs.len(), 1);
+        let input = &analysis.native_inputs[0];
+        assert_eq!(input.package, "bytecount");
+        let expected_path = fs::canonicalize(&artifact_path).expect("path canonicalizes");
+        assert_eq!(input.path, expected_path);
+        assert_eq!(input.sha256, digest);
+        assert_eq!(input.kind, crate::native::NativeArtifactKind::Object);
+        assert!(input.system_libraries.is_empty());
+        // `root` drops here and removes the temporary fixture tree.
     }
 }
