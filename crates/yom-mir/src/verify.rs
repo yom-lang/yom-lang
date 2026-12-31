@@ -1969,7 +1969,12 @@ impl Verifier {
                         format!("move type mismatch: `{dest_ty}` from `{source_ty}`"),
                     );
                 }
-                if let Some(entry) = function.locals.get(source.index()) {
+                if self.read_derived_views.contains(source) {
+                    self.error(
+                        span,
+                        format!("cannot move out of read-derived borrowed view {source}"),
+                    );
+                } else if let Some(entry) = function.locals.get(source.index()) {
                     if entry.is_param && entry.param_mode != ParamMode::Take {
                         self.error(
                             span,
@@ -2035,7 +2040,7 @@ impl Verifier {
                             span,
                             format!("cannot drop borrowed parameter local {local}"),
                         );
-                    } else if entry.is_borrowed {
+                    } else if entry.is_borrowed || self.read_derived_views.contains(local) {
                         self.error(span, format!("cannot drop borrowed local {local}"));
                     }
                 }
@@ -2327,7 +2332,7 @@ impl Verifier {
                                 "cannot unpack borrowed parameter local {object}; unpacking consumes the enum shell"
                             ),
                         );
-                    } else if entry.is_borrowed {
+                    } else if entry.is_borrowed || self.read_derived_views.contains(object) {
                         self.error(
                             span,
                             format!(
@@ -4365,7 +4370,7 @@ impl Verifier {
                 if let Some(Operand::Local(local)) = value
                     && let Some(entry) = function.locals.get(local.index())
                     && !entry.is_param
-                    && entry.is_borrowed
+                    && (entry.is_borrowed || self.read_derived_views.contains(local))
                     && needs_drop_type(entry.ty)
                 {
                     self.error(

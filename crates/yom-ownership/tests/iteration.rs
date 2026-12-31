@@ -925,3 +925,329 @@ fn read_iteration_derived_views_and_buffer_push_are_immutable_in_ownership() {
         "{diagnostics:?}"
     );
 }
+
+fn moved_read_view_ownership_function(
+    action: impl FnOnce(usize) -> Vec<Instruction>,
+) -> MirFunction {
+    let holder_ty = Type::Struct(SymbolId::from_index(1));
+    let mut instructions = vec![
+        instruction(InstructionKind::Call {
+            dest: Some(lid(0)),
+            target: CallTarget::Collection {
+                op: yom_types::CollectionOp::New,
+                hash: None,
+                equals: None,
+                copy_a: false,
+                copy_b: false,
+            },
+            args: Vec::new(),
+        }),
+        instruction(InstructionKind::Const {
+            dest: lid(2),
+            value: yom_types::ConstValue::Int(0),
+        }),
+        instruction(InstructionKind::Const {
+            dest: lid(3),
+            value: yom_types::ConstValue::Int(0),
+        }),
+        instruction(InstructionKind::Const {
+            dest: lid(4),
+            value: yom_types::ConstValue::Bool(false),
+        }),
+        instruction(InstructionKind::IterNext {
+            dest: lid(1),
+            root: lid(0),
+            cursor: lid(2),
+            slot: lid(3),
+            found: lid(4),
+            source: yom_mir::IterSourceKind::List,
+            mode: yom_mir::IterMode::Read,
+        }),
+        instruction(InstructionKind::FieldLoad {
+            dest: lid(5),
+            object: Operand::Local(lid(1)),
+            struct_symbol: SymbolId::from_index(1),
+            field_index: 0,
+        }),
+        instruction(InstructionKind::Move {
+            dest: lid(6),
+            source: lid(5),
+        }),
+    ];
+    instructions.extend(action(6));
+    function(
+        "main",
+        0,
+        Vec::new(),
+        vec![
+            local(Type::Struct(SymbolId::from_index(0)), "root", true),
+            borrowed(holder_ty, "x", false),
+            local(Type::int(), "cursor", true),
+            local(Type::int(), "slot", true),
+            local(Type::bool(), "found", true),
+            local(holder_ty, "view", true),
+            local(holder_ty, "alias", true),
+        ],
+        instructions,
+        Type::void(),
+        None,
+    )
+}
+
+#[test]
+fn read_view_move_laundering_is_rejected_in_ownership() {
+    let direct = moved_read_view_ownership_function(|_| Vec::new());
+    let diagnostics = validate_module(&module(vec![direct]));
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::USE_AFTER_MOVE),
+        "{diagnostics:?}"
+    );
+
+    let field_store = moved_read_view_ownership_function(|alias| {
+        vec![instruction(InstructionKind::FieldStore {
+            object: lid(alias),
+            struct_symbol: SymbolId::from_index(1),
+            field_index: 0,
+            value: Operand::Const(yom_types::ConstValue::Int(7)),
+        })]
+    });
+    let diagnostics = validate_module(&module(vec![field_store]));
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::IMMUTABLE_ASSIGNMENT),
+        "{diagnostics:?}"
+    );
+
+    let helper = function(
+        "bump",
+        1,
+        vec![lid(0)],
+        vec![param(
+            Type::Struct(SymbolId::from_index(1)),
+            "receiver",
+            ParamMode::MutReceiver,
+        )],
+        Vec::new(),
+        Type::void(),
+        None,
+    );
+    let receiver_call = moved_read_view_ownership_function(|alias| {
+        vec![instruction(InstructionKind::Call {
+            dest: None,
+            target: CallTarget::Function(SymbolId::from_index(1)),
+            args: vec![Operand::Local(lid(alias))],
+        })]
+    });
+    let diagnostics = validate_module(&module(vec![receiver_call, helper]));
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::IMMUTABLE_ASSIGNMENT),
+        "{diagnostics:?}"
+    );
+
+    let buffer_push = moved_read_view_ownership_function(|alias| {
+        vec![instruction(InstructionKind::Call {
+            dest: None,
+            target: CallTarget::BufferPush,
+            args: vec![
+                Operand::Local(lid(alias)),
+                Operand::Const(yom_types::ConstValue::Uint(1)),
+            ],
+        })]
+    });
+    let diagnostics = validate_module(&module(vec![buffer_push]));
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::IMMUTABLE_ASSIGNMENT),
+        "{diagnostics:?}"
+    );
+
+    // IndexLoad with forged non-borrowed metadata, Move, then FieldStore.
+    let holder_ty = Type::Struct(SymbolId::from_index(1));
+    let index_move = function(
+        "main",
+        0,
+        Vec::new(),
+        vec![
+            local(Type::Struct(SymbolId::from_index(0)), "root", true),
+            borrowed(
+                Type::Array {
+                    element: yom_types::ArrayElement::Struct(SymbolId::from_index(1)),
+                    length: 2,
+                },
+                "x",
+                false,
+            ),
+            local(Type::int(), "cursor", true),
+            local(Type::int(), "slot", true),
+            local(Type::bool(), "found", true),
+            local(holder_ty, "view", true),
+            local(holder_ty, "alias", true),
+        ],
+        vec![
+            instruction(InstructionKind::Call {
+                dest: Some(lid(0)),
+                target: CallTarget::Collection {
+                    op: yom_types::CollectionOp::New,
+                    hash: None,
+                    equals: None,
+                    copy_a: false,
+                    copy_b: false,
+                },
+                args: Vec::new(),
+            }),
+            instruction(InstructionKind::Const {
+                dest: lid(2),
+                value: yom_types::ConstValue::Int(0),
+            }),
+            instruction(InstructionKind::Const {
+                dest: lid(3),
+                value: yom_types::ConstValue::Int(0),
+            }),
+            instruction(InstructionKind::Const {
+                dest: lid(4),
+                value: yom_types::ConstValue::Bool(false),
+            }),
+            instruction(InstructionKind::IterNext {
+                dest: lid(1),
+                root: lid(0),
+                cursor: lid(2),
+                slot: lid(3),
+                found: lid(4),
+                source: yom_mir::IterSourceKind::List,
+                mode: yom_mir::IterMode::Read,
+            }),
+            instruction(InstructionKind::IndexLoad {
+                dest: lid(5),
+                object: Operand::Local(lid(1)),
+                index: Operand::Const(yom_types::ConstValue::Int(0)),
+                length: 2,
+            }),
+            instruction(InstructionKind::Move {
+                dest: lid(6),
+                source: lid(5),
+            }),
+            instruction(InstructionKind::FieldStore {
+                object: lid(6),
+                struct_symbol: SymbolId::from_index(1),
+                field_index: 0,
+                value: Operand::Const(yom_types::ConstValue::Int(7)),
+            }),
+        ],
+        Type::void(),
+        None,
+    );
+    let diagnostics = validate_module(&module(vec![index_move]));
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::IMMUTABLE_ASSIGNMENT),
+        "{diagnostics:?}"
+    );
+
+    // Mut-derived FieldLoad + Move + mutation remains accepted.
+    let mut_derived = MirFunction {
+        symbol: Some(SymbolId::from_index(0)),
+        name: "main".to_owned(),
+        params: Vec::new(),
+        locals: vec![
+            local(Type::Struct(SymbolId::from_index(0)), "root", true),
+            borrowed(holder_ty, "x", true),
+            local(Type::int(), "cursor", true),
+            local(Type::int(), "slot", true),
+            local(Type::bool(), "found", true),
+            local(holder_ty, "view", true),
+            local(holder_ty, "alias", true),
+        ],
+        blocks: vec![
+            BasicBlock {
+                instructions: vec![
+                    instruction(InstructionKind::Call {
+                        dest: Some(lid(0)),
+                        target: CallTarget::Collection {
+                            op: yom_types::CollectionOp::New,
+                            hash: None,
+                            equals: None,
+                            copy_a: false,
+                            copy_b: false,
+                        },
+                        args: Vec::new(),
+                    }),
+                    instruction(InstructionKind::Const {
+                        dest: lid(2),
+                        value: yom_types::ConstValue::Int(0),
+                    }),
+                    instruction(InstructionKind::Const {
+                        dest: lid(3),
+                        value: yom_types::ConstValue::Int(0),
+                    }),
+                    instruction(InstructionKind::Const {
+                        dest: lid(4),
+                        value: yom_types::ConstValue::Bool(false),
+                    }),
+                    instruction(InstructionKind::IterNext {
+                        dest: lid(1),
+                        root: lid(0),
+                        cursor: lid(2),
+                        slot: lid(3),
+                        found: lid(4),
+                        source: yom_mir::IterSourceKind::List,
+                        mode: yom_mir::IterMode::Mut,
+                    }),
+                ],
+                terminator: Terminator {
+                    kind: TerminatorKind::Branch {
+                        condition: Operand::Local(lid(4)),
+                        then_block: yom_mir::BlockId::from_index(1),
+                        else_block: yom_mir::BlockId::from_index(2),
+                    },
+                    span: sp(),
+                },
+                span: sp(),
+            },
+            BasicBlock {
+                instructions: vec![
+                    instruction(InstructionKind::FieldLoad {
+                        dest: lid(5),
+                        object: Operand::Local(lid(1)),
+                        struct_symbol: SymbolId::from_index(1),
+                        field_index: 0,
+                    }),
+                    instruction(InstructionKind::Move {
+                        dest: lid(6),
+                        source: lid(5),
+                    }),
+                    instruction(InstructionKind::FieldStore {
+                        object: lid(6),
+                        struct_symbol: SymbolId::from_index(1),
+                        field_index: 0,
+                        value: Operand::Const(yom_types::ConstValue::Int(7)),
+                    }),
+                ],
+                terminator: Terminator {
+                    kind: TerminatorKind::Return { value: None },
+                    span: sp(),
+                },
+                span: sp(),
+            },
+            BasicBlock {
+                instructions: Vec::new(),
+                terminator: Terminator {
+                    kind: TerminatorKind::Return { value: None },
+                    span: sp(),
+                },
+                span: sp(),
+            },
+        ],
+        return_type: Type::void(),
+        span: sp(),
+        destruction_hook_for: None,
+    };
+    let diagnostics = validate_module(&module(vec![mut_derived]));
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}

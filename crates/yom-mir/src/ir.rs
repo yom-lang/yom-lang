@@ -762,7 +762,12 @@ impl MirFunction {
             let mut changed = false;
             for block in &self.blocks {
                 for instruction in &block.instructions {
-                    let (dest, object) = match &instruction.kind {
+                    let dest_handle = |dest: LocalId| {
+                        self.locals
+                            .get(dest.index())
+                            .is_some_and(|entry| is_handle(entry.ty))
+                    };
+                    match &instruction.kind {
                         InstructionKind::FieldLoad {
                             dest,
                             object: Operand::Local(object),
@@ -772,17 +777,26 @@ impl MirFunction {
                             dest,
                             object: Operand::Local(object),
                             ..
-                        } => (*dest, *object),
-                        _ => continue,
-                    };
-                    if views.contains(&object)
-                        && self
-                            .locals
-                            .get(dest.index())
-                            .is_some_and(|entry| is_handle(entry.ty))
-                        && views.insert(dest)
-                    {
-                        changed = true;
+                        } => {
+                            if views.contains(object) && dest_handle(*dest) && views.insert(*dest) {
+                                changed = true;
+                            }
+                        }
+                        InstructionKind::Move { dest, source } => {
+                            if views.contains(source) && dest_handle(*dest) && views.insert(*dest) {
+                                changed = true;
+                            }
+                        }
+                        InstructionKind::EnumUnpack { object, dests, .. }
+                            if views.contains(object) =>
+                        {
+                            for dest in dests {
+                                if dest_handle(*dest) && views.insert(*dest) {
+                                    changed = true;
+                                }
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }

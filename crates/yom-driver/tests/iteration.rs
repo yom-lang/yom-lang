@@ -1596,3 +1596,56 @@ fn returning_a_copy_aggregate_from_a_read_loop_snapshots_an_owned_value() {
     );
     assert_eq!(run_parity("copy_aggregate_return", source), "4\n5\n");
 }
+
+#[test]
+fn mut_loop_conditional_and_match_arm_returns_execute() {
+    let conditional = concat!(
+        "fn pick(mut xs: List[int]) -> int:\n",
+        "    for mut x in xs:\n",
+        "        if x < 0:\n",
+        "            return -1\n",
+        "        x = x + 10\n",
+        "        return x\n",
+        "    return 0\n",
+        "fn main():\n",
+        "    var xs: List[int] = List[int]()\n",
+        "    xs.push(-5)\n",
+        "    print(pick(mut xs))\n",
+        "    var ys: List[int] = List[int]()\n",
+        "    ys.push(5)\n",
+        "    print(pick(mut ys))\n",
+        "    match ys.get_copy(0):\n",
+        "        case Option.Some(v):\n",
+        "            print(v)\n",
+        "        case Option.None:\n",
+        "            print(-1)\n",
+    );
+    assert_eq!(
+        run_parity("mut_loop_conditional_return", conditional),
+        "-1\n15\n15\n"
+    );
+
+    let matched = concat!(
+        "fn pick_match(mut xs: List[int], choice: Option[int]) -> int:\n",
+        "    for mut x in xs:\n",
+        "        match choice:\n",
+        "            case Option.Some(v):\n",
+        "                x = x + v\n",
+        "                return x\n",
+        "            case Option.None:\n",
+        "                x = x + 10\n",
+        "                return x\n",
+        "    return 0\n",
+        "fn main():\n",
+        "    var xs: List[int] = List[int]()\n",
+        "    xs.push(1)\n",
+        "    let choice: Option[int] = Option.Some(5)\n",
+        "    print(pick_match(mut xs, choice))\n",
+        "    match xs.get_copy(0):\n",
+        "        case Option.Some(v):\n",
+        "            print(v)\n",
+        "        case Option.None:\n",
+        "            print(-1)\n",
+    );
+    assert_eq!(run_parity("mut_loop_match_return", matched), "6\n6\n");
+}

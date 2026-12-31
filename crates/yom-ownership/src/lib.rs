@@ -438,6 +438,7 @@ fn check_function(
             structs,
             enums,
             function,
+            &read_views,
             &mut state,
             &block.terminator,
             diagnostics,
@@ -905,7 +906,15 @@ fn apply_instruction(
             };
             let source_meta = function.locals.get(source.index()).cloned();
             let name = local_name(function, *source);
-            if let Some(meta) = &source_meta {
+            let read_view_source = read_views.contains(source);
+            if read_view_source {
+                diag(
+                    diagnostics.as_deref_mut(),
+                    DiagnosticCode::USE_AFTER_MOVE,
+                    format!("cannot move out of read-only iteration view `{name}`"),
+                    span,
+                );
+            } else if let Some(meta) = &source_meta {
                 if meta.is_borrowed {
                     diag(
                         diagnostics.as_deref_mut(),
@@ -952,10 +961,11 @@ fn apply_instruction(
             } else {
                 None
             };
-            let mut borrowed_source = false;
+            let mut borrowed_source = read_view_source;
             if let Some(meta) = &source_meta {
-                borrowed_source =
-                    meta.is_borrowed || (meta.is_param && meta.param_mode != ParamMode::Take);
+                borrowed_source = borrowed_source
+                    || meta.is_borrowed
+                    || (meta.is_param && meta.param_mode != ParamMode::Take);
             }
             if let Some(entry) = state.locals.get_mut(source.index())
                 && !borrowed_source
@@ -984,6 +994,17 @@ fn apply_instruction(
                     diagnostics.as_deref_mut(),
                     DiagnosticCode::IMMUTABLE_ASSIGNMENT,
                     "cannot drop the receiver `self`; it is owned by the caller",
+                    span,
+                );
+            }
+            if read_views.contains(local) {
+                diag(
+                    diagnostics.as_deref_mut(),
+                    DiagnosticCode::USE_AFTER_MOVE,
+                    format!(
+                        "cannot drop read-only iteration view `{}`",
+                        local_name(function, *local)
+                    ),
                     span,
                 );
             }
@@ -1103,11 +1124,21 @@ fn apply_instruction(
             // move/initialization diagnostics.
             let name = local_name(function, *object);
             let source_meta = function.locals.get(object.index()).cloned();
-            let mut borrowed_source = false;
+            let read_view_source = read_views.contains(object);
+            let mut borrowed_source = read_view_source;
+            if read_view_source {
+                diag(
+                    diagnostics.as_deref_mut(),
+                    DiagnosticCode::USE_AFTER_MOVE,
+                    format!("cannot unpack read-only iteration view `{name}` in `match`"),
+                    span,
+                );
+            }
             if let Some(meta) = &source_meta {
-                borrowed_source =
-                    meta.is_borrowed || (meta.is_param && meta.param_mode != ParamMode::Take);
-                if meta.is_borrowed {
+                borrowed_source = borrowed_source
+                    || meta.is_borrowed
+                    || (meta.is_param && meta.param_mode != ParamMode::Take);
+                if !read_view_source && meta.is_borrowed {
                     diag(
                         diagnostics.as_deref_mut(),
                         DiagnosticCode::USE_AFTER_MOVE,
@@ -1116,7 +1147,7 @@ fn apply_instruction(
                         ),
                         span,
                     );
-                } else if meta.is_param && meta.param_mode != ParamMode::Take {
+                } else if !read_view_source && meta.is_param && meta.param_mode != ParamMode::Take {
                     diag(
                         diagnostics.as_deref_mut(),
                         DiagnosticCode::USE_AFTER_MOVE,
@@ -1891,6 +1922,7 @@ fn check_terminator(
     structs: &HashMap<SymbolId, MirStruct>,
     enums: &HashMap<SymbolId, MirEnum>,
     function: &MirFunction,
+    read_views: &HashSet<LocalId>,
     state: &mut FuncState,
     terminator: &Terminator,
     diagnostics: &mut Vec<Diagnostic>,
@@ -1960,6 +1992,7 @@ fn check_terminator(
                         let return_ty = function.return_type;
                         if needs_drop_type(return_ty)
                             && (meta.is_borrowed
+                                || read_views.contains(local)
                                 || (meta.is_param && meta.param_mode != ParamMode::Take))
                         {
                             let name = local_name(function, *local);

@@ -329,8 +329,7 @@ impl Verifier {
                                     root: *root,
                                     slot: *slot,
                                     source: *source,
-                                    head: block_index,
-                                    exit: iteration_exit_target(function, block_index),
+                                    body: iteration_body_entry(function, block_index),
                                 },
                             );
                         } else {
@@ -457,13 +456,11 @@ struct ActiveMutIteration {
     root: LocalId,
     slot: LocalId,
     source: IterSourceKind,
-    /// Block containing the `IterNext` that opened this iteration region.
-    head: usize,
-    /// The found-false exit target of that iteration head.
-    exit: usize,
+    /// The found-true successor that starts this loop body region.
+    body: usize,
 }
 
-fn iteration_exit_target(function: &MirFunction, block_index: usize) -> usize {
+fn iteration_body_entry(function: &MirFunction, block_index: usize) -> usize {
     let block = &function.blocks[block_index];
     let found = block
         .instructions
@@ -475,9 +472,11 @@ fn iteration_exit_target(function: &MirFunction, block_index: usize) -> usize {
     match &block.terminator.kind {
         TerminatorKind::Branch {
             condition: Operand::Local(condition),
-            else_block,
+            then_block,
             ..
-        } if found == Some(*condition) => else_block.index(),
+        } if found == Some(*condition) && then_block.index() < function.blocks.len() => {
+            then_block.index()
+        }
         _ => block_index,
     }
 }
@@ -485,8 +484,7 @@ fn iteration_exit_target(function: &MirFunction, block_index: usize) -> usize {
 fn step_active_iterations(
     active: &mut HashMap<LocalId, ActiveMutIteration>,
     kind: &InstructionKind,
-    block_index: usize,
-    exit: usize,
+    body: usize,
 ) {
     if let InstructionKind::IterNext {
         dest,
@@ -504,8 +502,7 @@ fn step_active_iterations(
                     root: *root,
                     slot: *slot,
                     source: *source,
-                    head: block_index,
-                    exit,
+                    body,
                 },
             );
         } else {
@@ -525,23 +522,74 @@ fn meet_active_iterations(
         .collect()
 }
 
-/// For each block, which blocks are reachable from it (including itself).
-fn block_reachability(function: &MirFunction) -> Vec<Vec<bool>> {
+/// Computes standard CFG dominator sets: `dominators[block][dominator]`
+/// is true when every path from the entry block to `block` passes
+/// through `dominator`.
+fn compute_dominators(function: &MirFunction) -> Vec<Vec<bool>> {
     let block_count = function.blocks.len();
-    let mut reach = vec![vec![false; block_count]; block_count];
-    for (start, reach_row) in reach.iter_mut().enumerate() {
-        let mut stack = vec![start];
-        reach_row[start] = true;
-        while let Some(block_index) = stack.pop() {
-            for successor in terminator_successors(&function.blocks[block_index].terminator) {
-                if successor < block_count && !reach_row[successor] {
-                    reach_row[successor] = true;
-                    stack.push(successor);
-                }
+    if block_count == 0 {
+        return Vec::new();
+    }
+    let mut predecessors = vec![Vec::new(); block_count];
+    for (block_index, block) in function.blocks.iter().enumerate() {
+        for successor in terminator_successors(&block.terminator) {
+            if successor < block_count {
+                predecessors[successor].push(block_index);
             }
         }
     }
-    reach
+    let mut reachable = vec![false; block_count];
+    let mut stack = vec![0usize];
+    reachable[0] = true;
+    while let Some(block_index) = stack.pop() {
+        for successor in terminator_successors(&function.blocks[block_index].terminator) {
+            if successor < block_count && !reachable[successor] {
+                reachable[successor] = true;
+                stack.push(successor);
+            }
+        }
+    }
+    let mut dominators = vec![vec![false; block_count]; block_count];
+    dominators[0][0] = true;
+    for block_index in 1..block_count {
+        if reachable[block_index] {
+            dominators[block_index].fill(true);
+        }
+        dominators[block_index][block_index] = true;
+    }
+    loop {
+        let mut changed = false;
+        for block_index in 1..block_count {
+            if !reachable[block_index] {
+                continue;
+            }
+            let reachable_predecessors: Vec<usize> = predecessors[block_index]
+                .iter()
+                .copied()
+                .filter(|predecessor| reachable[*predecessor])
+                .collect();
+            let mut next = if let Some((first, rest)) = reachable_predecessors.split_first() {
+                let mut set = dominators[*first].clone();
+                for predecessor in rest {
+                    for dominator in 0..block_count {
+                        set[dominator] = set[dominator] && dominators[*predecessor][dominator];
+                    }
+                }
+                set
+            } else {
+                vec![false; block_count]
+            };
+            next[block_index] = true;
+            if next != dominators[block_index] {
+                dominators[block_index] = next;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    dominators
 }
 
 fn iteration_entry_states(function: &MirFunction) -> Vec<HashMap<LocalId, ActiveMutIteration>> {
@@ -550,15 +598,7 @@ fn iteration_entry_states(function: &MirFunction) -> Vec<HashMap<LocalId, Active
     if block_count == 0 {
         return Vec::new();
     }
-    let reach = block_reachability(function);
-    let mut predecessor_counts = vec![0usize; block_count];
-    for block in &function.blocks {
-        for successor in terminator_successors(&block.terminator) {
-            if successor < block_count {
-                predecessor_counts[successor] += 1;
-            }
-        }
-    }
+    let dominators = compute_dominators(function);
     entries[0] = Some(HashMap::new());
     let mut queue = VecDeque::new();
     queue.push_back(0usize);
@@ -570,10 +610,10 @@ fn iteration_entry_states(function: &MirFunction) -> Vec<HashMap<LocalId, Active
             continue;
         };
         let block = &function.blocks[block_index];
-        let exit = iteration_exit_target(function, block_index);
+        let body = iteration_body_entry(function, block_index);
         let mut active = entry;
         for instruction in &block.instructions {
-            step_active_iterations(&mut active, &instruction.kind, block_index, exit);
+            step_active_iterations(&mut active, &instruction.kind, body);
         }
         let iteration_branch = block
             .instructions
@@ -585,38 +625,33 @@ fn iteration_entry_states(function: &MirFunction) -> Vec<HashMap<LocalId, Active
         let iteration_edge = match &block.terminator.kind {
             TerminatorKind::Branch {
                 condition: Operand::Local(condition),
-                then_block,
                 else_block,
+                ..
             } => iteration_branch.and_then(|(dest, found)| {
-                (*condition == found).then_some((dest, then_block.index(), else_block.index()))
+                (*condition == found).then_some((dest, else_block.index()))
             }),
             _ => None,
         };
-        let ordinary_branch = iteration_edge.is_none()
-            && matches!(block.terminator.kind, TerminatorKind::Branch { .. });
         for successor in terminator_successors(&block.terminator) {
             if successor >= block_count || successor == 0 {
                 continue;
             }
             let mut incoming = active.clone();
-            let mut true_edge = false;
-            if let Some((dest, true_successor, false_successor)) = iteration_edge {
-                true_edge = successor == true_successor;
-                if successor == false_successor {
-                    incoming.remove(&dest);
-                }
+            if let Some((dest, false_successor)) = iteration_edge
+                && successor == false_successor
+            {
+                incoming.remove(&dest);
             }
-            if !true_edge && !ordinary_branch {
-                // A binding stays active while control remains in its loop
-                // region (can reach the head back edge or found-false exit,
-                // or a branch join continuing the body). An arbitrary
-                // post-loop Goto loses the active status.
-                incoming.retain(|_, metadata| {
-                    reach[successor][metadata.head]
-                        || reach[successor][metadata.exit]
-                        || predecessor_counts[successor] > 1
-                });
-            }
+            // Active status belongs to the loop-body region dominated by
+            // the found-true successor. Blocks reached through the found-false
+            // exit (or any other path bypassing the body entry) are outside.
+            incoming.retain(|_, metadata| {
+                dominators
+                    .get(successor)
+                    .and_then(|row| row.get(metadata.body))
+                    .copied()
+                    .unwrap_or(false)
+            });
             let changed = match &mut entries[successor] {
                 None => {
                     entries[successor] = Some(incoming);
