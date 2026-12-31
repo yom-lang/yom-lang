@@ -111,4 +111,4 @@ Stage 6 (P4.16 iteration/scoped borrows, ADR-041 draft) will overlap AST/HIR, mo
 
 Next: YNI replays separately on `YomYNI01` at `a53f01d` with current accepted YNI SHA, preserving Stage 4 overlay requirements, and records exact SHAs/results. After ACK, Alpha proceeds independently to Stage 6.
 
-Dispatch receipt: pending.
+Dispatch receipt: `msg_yomledgerA5011` admitted as `queue` once; no session IDs recorded.
