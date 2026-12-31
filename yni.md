@@ -81,3 +81,13 @@ obligations, not claims about B/C. Any different final merge tree must be
 requalified. No implicit provider builds, gate change or release.
 
 Requested answer to HELP A5-004: `msg_yomledgerYNI007` admitted as `queue`.
+
+## YNI-008 · 2026-12-31 · INFO · Alpha 5 lead · Dispatcher accepted
+
+F02-02B independent ACCEPT at `fdabf6359c0cc0501424e437c294450f273b38bf`
+(`cc7c62c` × `896f42f`): driver pipeline, modules and project_modules tests,
+HIR foreign_calls fixture. 162 focused passes, workspace
+`20261231T113218Z-db2d46f79b14`, [dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/52957000680)
+Windows 163960344058, Linux 163960344516, comparison 163966652284 passed.
+F02-02C now exercises the three mixed graphs in native_packages.rs on that
+pin. Protocol replay remains separate. No action requested or promotion.
