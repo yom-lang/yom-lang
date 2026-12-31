@@ -5,7 +5,8 @@ Owner authorized six parallel workstreams with balanced agent allocation.
 Twenty bounded foundation assignments completed, not twenty capabilities.
 In progress: [public type fixtures](native/F02-03A.json) and
 [project declaration keys](native/F02-03B.json) in separate worktrees
-from `38bccb7`. Run the fixtures on the unchanged compiler before joining.
+from `38bccb7`. All four strengthened fixtures passed on the unchanged
+compiler (`fd11805`); joined registry candidate `ed065f7` is testing.
 A5-010 permits an isolated proposal only; YNI-017 remains open.
 Keep code writers isolated,
 review concrete orders before dispatch and serialize validation on YomYNI01.
