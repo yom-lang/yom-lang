@@ -1,6 +1,11 @@
 # Yom: start here
 
-**Native priority on `ni/yni`:** [YNI-01](native/YNI-01.json) mixed native
+**Native priority on `ni/yni`:** New integrations paused for foundation work.
+The [Lead readiness audit](native/lead-audit-2026-12-31.md) records the
+compiler, verifier, conversion, library and ABI gaps and proposed exit gates.
+No new implementation order has been dispatched.
+
+[YNI-01](native/YNI-01.json) mixed native
 signatures passed Linux and Windows qualification and independent review.
 [YNI-02](native/YNI-02.json) adapters and [STR-01](native/STR-01.json)
 counted UTF-8 passed independent review and both hosts.
@@ -18,8 +23,8 @@ at `0395d4e` and isolated workspace validation at `d847f4b`. The
 [skill evaluation](../native-lab/png/SKILL-REPORT.md) records the packed
 dimensions workaround and remaining authoring gaps. Integrated into `ni/yni`
 at `51a95e3`. [YNI-07A](native/YNI-07A.json) concrete source-package results
-passed independent review and both hosts at `427dac4`; YNI-07B covers
-nominal structs next.
+passed independent review and both hosts at `427dac4`; YNI-07B is proposed
+for public type identity and structured source interfaces.
 
 **Parallel Phase 4:** [Native integration](native-integration.md) approved
 2026-12-30. [NI-01](native/NI-01.json) independently accepted on `ni/phase4`

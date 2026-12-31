@@ -7,6 +7,10 @@ these are not additional phase-exit tasks or completion credits.
 
 ## Phase 4 dispatch and isolation
 
+Owner priority 2026-12-31: pause new integrations and address foundation
+limitations first. See the [Lead readiness audit](native/lead-audit-2026-12-31.md)
+for measured gaps, proposed sequencing and qualification criteria.
+
 **Owner-approved priority: Yom Native Interface.** Resume native compiler
 work before further packaging or caching. Lead-owned `ni/yni` forks the
 accepted PM-01 integration at `b50e5cd`. Its isolated compiler changes
