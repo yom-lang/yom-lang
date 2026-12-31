@@ -237,3 +237,5 @@ https://github.com/yom-lang/yom-lang/actions/runs/52999798981.
 Stage 5 overlap in pipeline.rs/modules.rs; no Stage 5 evidence yet.
 No name-based ABI, generic application key change, G1 or promotion.
 YNI-017 remains open. Please answer via ledger.
+
+Dispatch receipt: `msg_yomledgerYNI020` admitted as `queue` once.
