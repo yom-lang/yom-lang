@@ -2,7 +2,7 @@
 
 **Native priority on `ni/yni`:** New integrations paused for foundation work.
 Owner authorized six parallel workstreams with balanced agent allocation.
-Twenty-five bounded foundation assignments completed, not twenty-five capabilities.
+Twenty-six bounded foundation assignments completed, not twenty-six capabilities.
 Accepted: [checker-backed recursive projection](native/F02-04A.json)
 and [native export normalization](native/F08-02A.json) share a qualification
 candidate based on `a15c7cb`. [Stage 5 replay](native/F07-01A.json) stays
@@ -11,9 +11,10 @@ F02 `29be72e` and F08 `7bffa13` passed individual and combined review at `a7d4a9
 after native formatting corrections ([CI](https://github.com/yom-lang/yom-lang/actions/runs/53018027963)).
 All 14 focused tests, SDK, workspace (2,062 tests) and dual-host CI passed.
 Stage 5 checkpoint `05a7342` reproduced native hash truncation at embedded
-NUL; both regressions passed after correction. `89509ce` is in independent
+NUL; both regressions passed after correction. `89509ce` passed independent
 review after 2,077 workspace tests, release collections and protocols,
-and [dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/53020718504) passed.
+and [dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/53020718504).
+Replay is accepted in isolation only, not merged or adopted.
 [F03-03A](native/F03-03A.json) passed independent review on `ni/f03-03a`. Test-only
 `4823f08` reproduced acceptance of a different foreign result enum with
 identical layout on `ed065f7`. Corrected `a15c7cb` rejected it and passed
