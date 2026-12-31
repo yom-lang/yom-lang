@@ -1,6 +1,7 @@
 {
   "id":"F03-04B","title":"Bind collection Option results and receivers to checker facts across module merging",
-  "phase":4,"required_phase_gate":"P3","status":"ready","owner":"Lead","review_required":true,
+  "phase":4,"required_phase_gate":"P3","status":"in_progress","owner":"Lead","review_required":true,
+  "dispatch":"verifier-builder in ../Yom-collection-identities on ni/collection-identities from 7994247. Test-only substitution first; Lead holds YomYNI01.",
   "design_review":"Independent ACCEPT 9f322b7, B1–B3 closed. P3 approved and all six predecessors completed.",
   "base":"7994247a1d617af524d7d2a8b3cfd261debaed06","alpha":"a53f01d5fd72bae81eef6a1b83f0a53ea4bcf991",
   "dependencies":["INT-01","F02-03B","F02-04A","F03-03A","F03-04A","F07-01A"],

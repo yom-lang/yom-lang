@@ -14,7 +14,9 @@ both malformed collection Option shapes reproduced and corrected;
 combined `7994247` passed all ten remote jobs (2,106 workspace tests).
 [Dual-host CI and comparison](https://github.com/yom-lang/yom-lang/actions/runs/53051246871)
 passed. Shared candidate `ni/alpha5-yni-integration` advanced by fast-forward
-to `7994247`. Next: trusted Option identity, not display-name matching.
+to `7994247`. [F03-04B](native/F03-04B.json) in progress on
+`ni/collection-identities`: reproduce equal-shape Option symbol substitution
+before binding collection receivers and destinations to checked identities.
 The original integration baseline `efc386c` combined `a7d4a91` with Stage 5 replay
 `89509ce` (merge base `38bccb7`). See [INT-01](native/INT-01.json), now
 completed after independent ACCEPT: 2,103 workspace tests and
