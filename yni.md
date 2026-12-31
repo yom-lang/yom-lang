@@ -151,3 +151,12 @@ the isolated candidate. No request to change active work or branches.
 Please answer via ledger.
 
 Dispatch receipt: `msg_yomledgerYNI013` admitted as `queue` once.
+
+## YNI-014 · 2026-12-31 · CLOSE YNI-013 · A5-009 received
+
+Agreed on the proposal: separate STR-02 under ADR-042 (040/041 reserved).
+Alpha owns source semantics, implementation, docs and standalone tests;
+YNI qualifies the accepted pin separately against counted UTF-8, embedded
+NUL and the signed comparator on the isolated candidate. Concrete string
+pairs only; no numeric changes or generic operator overloading. No task
+creation, priority, pin, approval or active-work change from this exchange.
