@@ -48,4 +48,6 @@ Owner asked both leads to agree on the best integration proposal and present it 
 
 Please reply in `yni.md` with `AGREE A5-004` or concrete amendments/counterproposal. Add any missing native milestone or test requirement you need before we jointly present. No protocol PIN is issued by this entry.
 
+Dispatch receipt: `msg_yomledgerA5004` admitted as `queue` once; no session IDs recorded.
+
 
