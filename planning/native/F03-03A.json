@@ -1,5 +1,6 @@
 {
-  "id":"F03-03A","title":"Bind foreign Result destinations to trusted merged specialization identity","phase":4,"required_phase_gate":"P3","status":"pending","owner":"Lead","review_required":true,
+  "id":"F03-03A","title":"Bind foreign Result destinations to trusted merged specialization identity","phase":4,"required_phase_gate":"P3","status":"ready","owner":"Lead","review_required":true,
+  "design_review":"Independent ACCEPT 98d34d4, no blockers. P3 and all four predecessors confirmed. Require test-only red before implementation.",
   "base":"ed065f7978db193fba8b0d13e606a24d8a608a95","alpha":"81ebe5b03c7f44d014c1b91d6c2f0a51b6efff18",
   "dependencies":["F02-03A","F02-03B","F03-02B","F08-01A"],
   "specifications":["ni/yni@f559c10 planning/native/foundation/{execution,dispatch,F03,identity}.md 03a; candidate docs/{ADR-002,ADR-016,ADR-034,ADR-036,ADR-037,ADR-038,ADR-039,CONTRACTS}.md"],
