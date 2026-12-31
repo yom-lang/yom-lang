@@ -2467,10 +2467,23 @@ impl<'a, 'i> Runner<'a, 'i> {
                         }
                     }
                     CallTarget::IntToString => {
-                        let Some(Value::Int(value)) = values.first() else {
-                            return Err(RunError::Internal("to_string needs an int".to_owned()));
+                        let Some(value) = values.first() else {
+                            return Err(RunError::Internal("to_string needs a value".to_owned()));
                         };
-                        let id = self.allocate(HeapObject::String(value.to_string()));
+                        let text = match value {
+                            Value::Bool(value) => value.to_string(),
+                            Value::Int(value) => value.to_string(),
+                            Value::Uint(value) => value.to_string(),
+                            Value::F32(value) => format_float_g((*value).into()),
+                            Value::F64(value) => format_float_g(*value),
+                            Value::String(id) => self.text_of(*id)?.to_owned(),
+                            _ => {
+                                return Err(RunError::Internal(
+                                    "to_string needs a primitive value".to_owned(),
+                                ));
+                            }
+                        };
+                        let id = self.allocate(HeapObject::String(text));
                         if let Some(dest) = dest {
                             Self::write_local(locals, *dest, Value::String(id))?;
                         }
@@ -5534,6 +5547,10 @@ impl<'a, 'i> Runner<'a, 'i> {
                 match op {
                     BinaryOp::Eq => lhs == rhs,
                     BinaryOp::Ne => lhs != rhs,
+                    BinaryOp::Lt => lhs < rhs,
+                    BinaryOp::Le => lhs <= rhs,
+                    BinaryOp::Gt => lhs > rhs,
+                    BinaryOp::Ge => lhs >= rhs,
                     _ => {
                         return Err(RunError::Internal(
                             "ordering comparison on string".to_owned(),

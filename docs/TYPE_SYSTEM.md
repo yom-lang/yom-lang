@@ -52,9 +52,10 @@ the fields. Generic resources, defaults, methods and public declarations
 are rejected in this subset.
 
 A private generic function can name these types in its parameters,
-result and local annotations. Use type parameters or primitives inside
-the brackets. For example, one function can replace separate `int` and
-`u8` accessors:
+result and local annotations. The brackets may contain type parameters,
+primitives, compiler `Option`/`Result` types or other private generic
+types, as in `Box[Option[T]]`. For example, one function can replace
+separate `int` and `u8` accessors:
 
 ```yom
 struct Box[T]:
@@ -177,12 +178,15 @@ fn unwrap_or[T](take x: Option[T], take fallback: T) -> T:
             return fallback
 ```
 
-`Option.None`, `Result.Ok` and `Result.Err` use the expected type from the
-binding, return, field or call parameter. For example, `Result.Ok(x)` inside
-a function returning `Result[T, string]` needs no annotation on the call.
-If that context cannot determine the type, add an annotation such as
-`let empty: Option[T] = Option.None`. A user enum named `Option` or `Result`
-is never confused with the compiler type.
+`Option.None`, `Result.Ok` and `Result.Err` use the expected type from a
+binding annotation, a return type, or a call argument whose type is already
+known. For example, `Result.Ok(x)` inside a function returning
+`Result[T, string]` needs no annotation on the call. If that context cannot
+determine the type, add an annotation such as
+`let empty: Option[T] = Option.None`. Generic struct fields and variant
+payloads in this subset still accept only type parameters or primitives.
+A user enum named `Option` or `Result` is never confused with the compiler
+type.
 
 Private generic functions can also omit the return type. Use a bare
 `return` for an early exit or let the body finish. Both paths check
@@ -197,8 +201,9 @@ fn report[T](item: T, count: int):
     print(count)
 ```
 
-Here `count` has a known printable type. Printing the unconstrained
-`item` still needs `Display` support.
+Here `count` has a known printable type. Printing `item` needs a `Display`
+bound (`[T: Display]`); a concrete receiver with `Display` also provides
+`.to_text()`.
 
 Private module functions can return one parameter directly. Parameters
 and results can use declared type parameters and concrete primitives. For example:
@@ -237,8 +242,9 @@ fn wrap[T](x: T) -> T:
     return identity(x)
 ```
 
-The helper may be declared later. Its parameters must use read mode in
-this slice. The ordinary call spelling infers `T`; `identity[T](x)` is
+The helper may be declared later. Helper parameters may use read, `mut` or
+`take` modes; the call uses the same modifiers and overlap rules as a
+concrete call. The ordinary call spelling infers `T`; `identity[T](x)` is
 also valid. A wrapper declaring a different result slot `U` cannot return
 `identity(x)` when `x` has type `T`, even if all current callers happen to
 use `int` for both.
@@ -382,6 +388,330 @@ outcome clauses remain gated in this slice.
 Other generic bodies, public templates and generic `main` still produce
 `E2032` even if unused.
 
+### Trait declarations (P4.04, in progress)
+
+Declare a trait with method signatures only; signatures have no body and no
+trailing colon:
+
+```yom
+trait Shape:
+    fn area(self) -> float
+    fn rename(mut self, name: string) -> string
+        requires name != ""
+        ensures result != ""
+```
+
+`pub trait` is accepted, and traits can take type parameters and extend
+other traits:
+
+```yom
+trait Named:
+    fn name(self) -> string
+
+trait Fingerprint extends Named + Equatable:
+    fn fingerprint(self, weight: int) -> int
+        requires weight >= 0
+```
+
+`Self` denotes the implementing type inside a trait signature. `Self` is a
+compiler-known type name and cannot be declared as a struct, resource, enum or
+type parameter (`E2023`). Supertrait
+cycles, unknown supertraits, duplicate methods, missing receivers and
+conflicting inherited signatures are rejected with `E2028`; wrong supertrait
+type argument counts are `E2032`. Trait contract predicates are type-checked
+for every implementation; see Trait contracts below. The compiler-known
+protocol names (`Copy`, `Clone`,
+`Transfer`, `ShareSafe`, `Equatable`, `Hashable`, `Ordered`, `Iterator`,
+`Display`) are reserved in the type namespace, while they may be named as
+supertraits.
+
+### Trait implementations (P4.05, in progress)
+
+Implement a trait for a concrete struct with `impl Trait for Type:`. The block
+defines exactly the trait's method set:
+
+```yom
+trait Shape:
+    fn area(self) -> int
+    fn bump(mut self, delta: int) -> int
+
+struct Circle:
+    radius: int
+
+impl Shape for Circle:
+    fn area(self) -> int:
+        return self.radius * self.radius
+    fn bump(mut self, delta: int) -> int:
+        self.radius = self.radius + delta
+        return self.radius
+
+fn main():
+    var c = Circle { radius: 3 }
+    print(c.area())
+    print(c.bump(2))
+```
+
+`c.area()` and `c.bump(2)` resolve to the trait implementation methods and run
+through the ordinary MIR path. `Self` may be used anywhere in trait or
+implementation signatures, including nested generic types such as
+`Pair[Self, int]`, and trait arguments may use `Self` (`impl Trait[Self] for S`).
+Generic traits with concrete type arguments (for example
+`impl Convert[int] for Counter:`) and receiver/mode/return-type matching are
+supported. Missing, extra or mismatched methods, duplicate implementations,
+inherent method name collisions, unknown traits, and missing supertrait
+implementations are `E2029`. Two trait implementations providing the same
+method name for one type make the call ambiguous (`E2031`).
+
+Local traits can also be implemented for primitives and concrete user enums.
+For example, instead of wrapping an integer in a struct just to call
+`points(Wrapped { value: n })`, implement `Score` directly and call `points(n)`:
+
+```yom
+trait Score:
+    fn score(self) -> int
+
+impl Score for int:
+    fn score(self) -> int:
+        return self + 1
+
+fn points[T: Score](x: T) -> int:
+    return x.score()
+```
+
+`n.score()` selects the same method. Other integer widths need their own
+implementation. Resource targets, sealed owners (`Arguments`, `ProcessOutput`,
+`JsonValue`, `Child`), compiler-known enums (including `Option[T]` and
+`Result[T, E]`) and generic enum specializations are rejected (`E2029` or
+`E2032`). Invalid target spellings such as `void` or bare `Option`/`Result`
+are rejected first with `E2006`. Protocol trait implementations follow the
+rules below.
+
+### Generic bounds (P4.06, in progress)
+
+Type parameters may list trait bounds:
+
+```yom
+trait Shape:
+    fn area(self) -> int
+
+struct Circle:
+    radius: int
+
+impl Shape for Circle:
+    fn area(self) -> int:
+        return self.radius * self.radius
+
+fn measure[T: Shape](x: T) -> int:
+    return 1
+
+fn main():
+    let c = Circle { radius: 3 }
+    print(measure(c))
+```
+
+Multiple bounds use `+`, for example `fn describe[T: Shape + Named](x: T) -> int:`.
+Bounds may also name a generic trait instantiation such as `[T: Convert[int]]`.
+Calls check every bound after type inference; a missing implementation is
+`E2030` at the call. Unknown bound traits and wrong trait argument counts are
+`E2032`. Generic template bodies are checked statically before specialization:
+a call to a bounded function must be justified by concrete argument types or by
+the caller's declared bounds, including transitive supertraits and substituted
+trait arguments. This also validates unused generic functions. Bounds declared
+on a trait's type parameters (`trait Convert[T: Shape]`) are checked at every
+`impl Convert[...]` header.
+
+Inside trait signatures `Self` denotes the implementing type, including in
+trait parameter bounds (`T: Base[Self]`) and supertrait arguments
+(`extends Base[Option[Self]]`). Using `Self` in bounds on an ordinary
+function, struct or enum is rejected at declaration time with `E2006`.
+Bounds on generic structs and enums are checked when a concrete type
+application or construction is resolved, and statically in generic function
+signatures, trait method signatures and local annotations (`struct Box[T: Shape]`
+accepts `Box[Circle]` and rejects `Box[Plain]` with `E2030`). Protocol bounds
+are checked against primitive conformance and protocol implementations; a
+missing capability reports `E2030`. Static proofs match
+declared bounds structurally; they do not yet derive a bound on a trait
+argument from a bound on the containing trait, so forwarding such a requirement
+may conservatively report `E2030`.
+
+When a generic bound names a trait instantiation such as `U: Convert[int]`,
+the instantiated trait's non-`Self` parameter bounds are checked through the
+same proof rules. `Self`-dependent parameter bounds are enforced at concrete
+implementation headers against the actual implementing type and are
+conservatively skipped during generic bound entailment.
+
+A bounded type parameter can call methods supplied by its bounds (including
+inherited supertrait methods). For example, inside
+`fn measure[T: Shape](x: T) -> int:`, write `return x.area()`. Receiver
+mutability (`mut self` requires a `mut` parameter or `var` local), argument
+modes and types, return types, ambiguity across distinct bound declarations
+(`E2031`), and missing bounds (`E2030`) are checked before specialization.
+Each concrete specialization resolves the call to the concrete trait
+implementation method during monomorphization. Protocol trait methods follow
+the same bound-driven and concrete call rules using their compiler-provided
+declarations and primitive or explicit implementations.
+
+### Generic implementations (P4.06, in progress)
+
+Without a `Shape` implementation for `Box`, callers must reach inside it:
+`measure(boxed.value)`. To let callers write `measure(boxed)` or `boxed.area()`,
+declare when the box itself implements `Shape`:
+
+```yom
+struct Box[T]:
+    value: T
+
+impl[T: Shape] Shape for Box[T]:
+    fn area(self) -> int:
+        return self.value.area()
+```
+
+The bound belongs on `impl`, so `Box[int]` can still store an integer.
+Only a box whose element implements `Shape` gets this method. Each
+implementation parameter must occur in the target struct. The compiler
+checks the method body even if no call uses it, then specializes it like
+a private generic function, preserving receiver mode and invariant checks.
+
+A concrete target such as `impl Shape for Box[Circle]:` is also valid on
+its own. It overlaps the generic implementation above (`E2029`), even
+if `Circle` does not currently implement `Shape`. The compiler compares
+the target and trait arguments together, using the same substitution
+for repeated parameters. Bounds never make overlapping headers disjoint.
+
+### Trait contracts (P4.19–P4.20)
+
+A trait method may declare `requires` and `ensures` clauses using the same
+contract language as ordinary functions:
+
+```yom
+trait Scored:
+    fn score(self, bonus: int) -> int
+        requires bonus >= 0
+        ensures result >= bonus
+        ensures result <= 100
+
+struct Exam:
+    correct: int
+
+impl Scored for Exam:
+    fn score(self, delta: int) -> int:
+        ensures result >= 10
+        return self.correct + delta
+```
+
+Trait declarations are type-checked in their universal declaration context:
+only concrete scalar parameters, concrete results, and fixed fields may be
+used, so every implementation can satisfy the predicate. Standard purity,
+`bool`, `result`, `old(...)`, selector and `Result` rules apply. Invalid trait
+predicates report the usual contract errors (`E2012`, `E2013`, `E2019`,
+`E2027`) or `E2032` when a predicate depends on a generic or `Self` value.
+
+Every implementation's effective contract is constructed before
+specialization:
+
+1. the trait's substituted `requires` clauses,
+2. the trait's substituted `ensures` clauses,
+3. additive `ensures` clauses written on the implementation.
+
+Trait clauses are compared structurally to implementation clauses after
+mapping parameters by position, preserving resolved identities, operand order,
+literal values, projections, `old`, `result` and selectors. A matching
+implementation clause adds no duplicate check or capture; the inherited clause
+keeps its original trait span and order. A nonmatching or added `requires` is
+rejected with `E2029` because it strengthens the precondition. A nonmatching
+`ensures` is accepted as an additional postcondition; inherited postconditions
+remain enforced, so an implementation cannot remove or weaken them.
+
+The effective clauses are lowered into the concrete implementation's MIR, so
+direct calls, generic bound calls and cross-package calls all run the same
+checks exactly once. Failures keep the trait clause source span while naming
+the concrete implementation function, such as `Exam.score`.
+
+### Protocol traits (Stage 4)
+
+Compiler-known protocol traits reuse ordinary trait declarations, bounds,
+coherence and static dispatch:
+
+- `Equatable`: `fn equals(self, other: Self) -> bool`
+- `Hashable extends Equatable`: `fn hash(self) -> int`
+- `Ordered extends Equatable`: `fn less_than(self, other: Self) -> bool`
+- `Iterator[T]`: `fn next(mut self) -> Option[T]`
+- `Display`: `fn to_text(self) -> string`
+
+`Copy` and `Clone` are compiler-derived markers; manual `impl Copy` or
+`impl Clone` is rejected (`E2029`). The other protocol traits may be
+implemented explicitly for local user structs, enums and generic structs
+with the trait's exact method signatures; `Hashable` and `Ordered`
+implementations require an `Equatable` implementation for the same type.
+Primitive `Hashable` methods currently return a deterministic constant
+integer, which is law-compliant because unequal values may collide.
+Protocol traits cannot be manually implemented for primitives (package
+locality), whose conformance is compiler-provided:
+
+| Type | Equatable | Hashable | Ordered | Display |
+|---|---|---|---|---|
+| `int` and all integer widths | Yes | Yes | Yes | Yes |
+| `string` | Yes | Yes | Yes (byte order) | Yes |
+| `bool` | Yes | Yes | No | Yes |
+| `float`, `f32`, `f64` | No | No | No | Yes |
+
+`Copy` and `Clone` bounds follow existing compiler copyability and
+cloneability (resources and `Child` remain non-cloneable). Protocol methods
+are usable on concrete receivers (`1.equals(1)`, `"a".less_than("b")`) and
+through generic bounds (`[T: Display]`, `[I: Iterator[int]]`); inherited
+methods from protocol supertraits are available through the derived bound.
+`Display` extends `print` and `to_string` with no implicit conversion:
+primitive values format canonically (`int` widths decimal, `bool` true/false,
+`string` cloned, floats `%g`), and user `Display` values call `to_text` once
+per `print`/`to_string` call without consuming the receiver. Contract
+purity still rejects these calls inside predicates.
+
+### Cross-package types and traits (Stage 2b)
+
+Public user structs, enums, traits, implementations and generic signatures
+cross project module boundaries with module-qualified names, matching the
+existing qualified function-call spelling:
+
+```yom
+import arithmetic
+
+impl arithmetic.Shape for Square:
+    fn area(self) -> int:
+        return self.side * self.side
+
+fn main():
+    let p: arithmetic.Point = arithmetic.Point { x: 2, y: 3 }
+    print(p.area())
+    print(arithmetic.measure(p))
+    let c = arithmetic.Color.Green
+    match c:
+        case arithmetic.Color.Red:
+            print(0)
+        case arithmetic.Color.Green:
+            print(1)
+```
+
+Qualified names work in type annotations, bounds, `extends`, `impl` headers,
+struct literals, enum constructors and `case` patterns. Private declarations
+are `E2024` when referenced through a module, and public dependency signatures
+cannot expose private types (`E2024`). Imported traits can be implemented for
+local types, and local traits for imported types.
+
+Implementations are available program-wide once their package is loaded, so a
+generic function can use an implementation from any loaded project module even
+when its caller does not import that trait. Concrete method calls still require
+the trait to be in scope: either declared in the calling module or exported by
+a directly imported module. Otherwise the method is not found (`E2010`).
+
+An implementation must be in the same package as its trait or its implementing
+type (`E2029`). Duplicate implementations and overlapping generic
+implementations are detected across the whole project in deterministic module
+order, with the earlier implementation linked as related evidence. Public
+generic functions, structs and enums are checked and specialized in the merged
+program; dependency tests are type-checked but not run by the entry module.
+Imported project functions remain ineligible as checked predicate helpers,
+just like bundled imports.
+
 Bundled [argument bindings](ADR-029.md#one-call-contract) use ordinary
 read, mut and take checking for trusted calls, including move diagnostics.
 [ADR-030](ADR-030.md) adds the reserved sealed owner `JsonValue` (8-byte
@@ -459,7 +789,7 @@ including per-parameter replacement summaries for direct `mut`
 `Result` arguments (a `mut` borrow alone changes no caller type or
 obligation).
 
-Everyday fallback builtins (P3.22): `len` and `to_string` are not reserved names or keywords. Resolution first finds any visible user declaration (module function, struct, parameter or local); only an otherwise undefined use resolves to the compiler-provided builtin symbol, and later passes dispatch by that resolved identity. Typing is fixed-signature like the older builtins: `len` takes one plain read of a fixed-size array type `[T; N]` (any representable `N`, with the count taken from the argument's type) and returns `int`; any other argument type is `E2005` at the argument. Array element types keep their existing restriction to primitives and structs, unchanged by P3.22: a direct nested array type such as `[[int; 2]; 3]` is still rejected with `E2006` before `len` ever applies, so projected arrays are reached through struct fields (for example `len(holder.values)`), not nested array types. `to_string` takes one plain read `int` and returns `string`; other types (including other integer widths, which are not silently converted) are `E2005`. Arity errors are `E2010` at the call and `mut`/`move` argument modifiers are `E2010` at the argument, as for `print`. A shadowed local or parameter named `len`/`to_string` is an ordinary non-callable binding (`E2010`), and a bare fallback name is not a value (`E2010`). No implicit conversion is introduced: `len` on a `string` or `buffer` is rejected rather than aliasing `string_len`/`buffer_len`.
+Everyday fallback builtins (P3.22): `len` and `to_string` are not reserved names or keywords. Resolution first finds any visible user declaration (module function, struct, parameter or local); only an otherwise undefined use resolves to the compiler-provided builtin symbol, and later passes dispatch by that resolved identity. Typing is fixed-signature like the older builtins: `len` takes one plain read of a fixed-size array type `[T; N]` (any representable `N`, with the count taken from the argument's type) and returns `int`; any other argument type is `E2005` at the argument. Array element types keep their existing restriction to primitives and structs, unchanged by P3.22: a direct nested array type such as `[[int; 2]; 3]` is still rejected with `E2006` before `len` ever applies, so projected arrays are reached through struct fields (for example `len(holder.values)`), not nested array types. `to_string` takes one plain read of any `Display` value and returns a newly owned `string`; primitive values format canonically and user `Display` values call `to_text` once. A non-`Display` argument is `E2005` (`to_string` expects a `Display` value). Arity errors are `E2010` at the call and `mut`/`move` argument modifiers are `E2010` at the argument, as for `print`. A shadowed local or parameter named `len`/`to_string` is an ordinary non-callable binding (`E2010`), and a bare fallback name is not a value (`E2010`). No implicit conversion is introduced: `len` on a `string` or `buffer` is rejected rather than aliasing `string_len`/`buffer_len`.
 
 Built-in name protection (P3.25; ADR-014): `Primitive::from_name` is the single authority for built-in type spellings. A `struct` or `enum` declaration using any of those names (`bool`, the sized integers, `usize`, `f32`/`f64`/`float`, `string`, `buffer`, `void`) is rejected with `E2023` at the declaration name, advising a distinct type name; type *uses* keep resolving to the primitive. Fields, methods and locals with primitive names are unaffected. Unqualified declarations hiding built-in function names warn `W2001` once per declaration at resolution (see LANGUAGE.md); type checking then dispatches strictly by the resolved symbol's kind and identity, so a user `print`/`len`/`to_string`/`clone` is checked against its own signature and stays subject to contract purity.
 

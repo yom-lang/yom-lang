@@ -177,7 +177,6 @@ fn unsupported_source_exports_still_fail_closed() {
         "pub fn other() -> Result[int, string]:\n    return Result.Err(\"no\")\n",
         "pub fn other() -> Result[bool, int]:\n    return Result.Ok(true)\n",
         "pub fn other(x: Result[bool, int]) -> int:\n    return 1\n",
-        "struct Size:\n    width: int\n\npub fn other() -> Size:\n    return Size { width: 1 }\n",
     ] {
         let root = TempDir::new("unsupported-export");
         let app = result_app(&root, library, "fn main():\n    let x = relay.other()\n");
@@ -197,6 +196,36 @@ fn unsupported_source_exports_still_fail_closed() {
             built.diagnostics
         );
     }
+}
+
+#[test]
+fn private_size_export_reports_merged_exposure_at_return_annotation() {
+    let library =
+        "struct Size:\n    width: int\n\npub fn other() -> Size:\n    return Size { width: 1 }\n";
+    let root = TempDir::new("unsupported-export-size");
+    let app = result_app(&root, library, "fn main():\n    let x = relay.other()\n");
+    let exe = root.join(&executable_name("invalid"));
+    let built = build_file(&app, &exe);
+    assert!(
+        !built.internal && built.artifact.is_none() && !exe.exists(),
+        "{:?}",
+        built.diagnostics
+    );
+    assert_eq!(built.diagnostics.len(), 1, "{:?}", built.diagnostics);
+    let diagnostic = &built.diagnostics[0];
+    assert_eq!(diagnostic.code, DiagnosticCode::UNKNOWN_MODULE);
+    assert_eq!(
+        diagnostic.message,
+        "public declaration exposes private type `Size`"
+    );
+    let span = diagnostic.span.expect("exposure diagnostic span");
+    assert_eq!((span.start(), span.end()), (47, 51), "{diagnostic:?}");
+    let dependency = built
+        .sources
+        .file(span.file())
+        .expect("diagnostic span names a built source");
+    assert_eq!(dependency.text(), library);
+    assert_eq!(&dependency.text()[47..51], "Size");
 }
 
 #[test]

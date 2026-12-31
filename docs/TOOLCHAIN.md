@@ -64,10 +64,20 @@ deterministically, `pub fn` exports are visible across modules, and private
 exports, undeclared dependencies, ambiguous same-named packages, `std`
 shadowing and import cycles fail with `E2024`. Transitive local dependencies are
 supported. Tests declared in an imported module are not run by `yom test` on
-the entry file; run `yom test` on the library entry directly. Cross-module
-signatures accept primitives, the four [OS enums](ADR-029.md), sealed
+the entry file; run `yom test` on the library entry directly. Public project
+structs, enums, traits, implementations and generic signatures cross module
+boundaries with qualified names such as `arithmetic.Point`, `arithmetic.Shape`
+and `arithmetic.Color.Red`; see [TYPE_SYSTEM.md](TYPE_SYSTEM.md). Project
+modules with user types or traits are checked as one merged program, so
+coherence and generic bound satisfaction are whole-program and concrete method
+lookup still follows trait imports. Cross-module signatures also accept
+primitives, the four [OS enums](ADR-029.md), sealed
 `Arguments`, `ProcessOutput`, `Child` and `JsonValue` owners, `JsonError`
-and reviewed `Option`/`Result` forms. `Child`, `Option[Child]` and
+and reviewed `Option`/`Result` forms. Project graphs containing user types,
+traits, implementations or generic declarations use the merged whole-program
+type checker and its full type language; the reviewed-shape restriction
+applies to the separate per-module path used by function-only graphs and
+bundled modules. `Child`, `Option[Child]` and
 `Result[Child, ProcessError]` can cross module boundaries without cloning.
 Local functions can return
 `Result[string, FileError]`, `Result[void, FileError]`,

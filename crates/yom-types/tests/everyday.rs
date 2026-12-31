@@ -116,12 +116,12 @@ fn len_and_to_string_wrong_types_are_exact() {
         )],
     );
     expect_exact(
-        "fn main():\n    print(to_string(true))\n",
-        &[("E2005", "expected `int`, found `bool`", "true")],
-    );
-    expect_exact(
-        "fn main():\n    print(to_string(1.5))\n",
-        &[("E2005", "expected `int`, found `float`", "1.5")],
+        "fn main():\n    print(to_string(buffer_new()))\n",
+        &[(
+            "E2005",
+            "`to_string` expects a `Display` value, found `buffer`",
+            "buffer_new()",
+        )],
     );
 }
 
@@ -167,7 +167,7 @@ fn len_and_to_string_arity_and_modes_are_exact() {
 
 #[test]
 fn resolved_identity_dispatches_user_and_shadowed_names() {
-    // A user `to_string(string)` accepts a string the builtin would reject.
+    // A user `to_string(string)` shadows the builtin and still works.
     expect_clean(concat!(
         "fn to_string(s: string) -> string:\n",
         "    return s\n",

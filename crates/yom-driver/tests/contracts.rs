@@ -541,6 +541,165 @@ fn template_enum_literals_check_payload_contracts_in_order() {
 }
 
 #[test]
+fn inherited_trait_contracts_run_once_with_trait_spans_and_impl_name() {
+    let source = concat!(
+        "trait Scored:\n",
+        "    fn score(self, bonus: int) -> int\n",
+        "        requires bonus >= 0\n",
+        "        ensures result >= bonus\n",
+        "        ensures result <= 100\n",
+        "struct Exam:\n",
+        "    correct: int\n",
+        "impl Scored for Exam:\n",
+        "    fn score(self, delta: int) -> int:\n",
+        "        requires delta >= 0\n",
+        "        ensures result >= 10\n",
+        "        return self.correct + delta\n",
+        "fn main():\n",
+        "    let exam = Exam { correct: 7 }\n",
+        "    print(exam.score(3))\n",
+    );
+    assert_native_contract_failure(
+        &source.replace("score(3)", "score(-1)"),
+        "trait-pre",
+        "",
+        "precondition",
+        "Exam.score",
+        3,
+        9,
+    );
+    assert_native_contract_failure(
+        &source
+            .replace("correct: 7", "correct: -5")
+            .replace("score(3)", "score(0)"),
+        "trait-ensures",
+        "",
+        "postcondition",
+        "Exam.score",
+        4,
+        9,
+    );
+    assert_native_contract_failure(
+        &source
+            .replace("correct: 7", "correct: 5")
+            .replace("score(3)", "score(0)"),
+        "additive-ensures",
+        "",
+        "postcondition",
+        "Exam.score",
+        11,
+        9,
+    );
+}
+
+#[test]
+fn protocol_impl_additive_ensures_runs_for_concrete_and_generic_calls() {
+    let concrete = concat!(
+        "struct S:\n",
+        "    n: int\n",
+        "impl Display for S:\n",
+        "    fn to_text(self) -> string:\n",
+        "        ensures result != \"bad\"\n",
+        "        return \"bad\"\n",
+        "fn main():\n",
+        "    let s = S { n: 1 }\n",
+        "    print(s)\n",
+    );
+    assert_native_contract_failure(
+        concrete,
+        "protocol-ensures-concrete",
+        "",
+        "postcondition",
+        "S.to_text",
+        5,
+        9,
+    );
+    let generic = concat!(
+        "struct S:\n",
+        "    n: int\n",
+        "impl Display for S:\n",
+        "    fn to_text(self) -> string:\n",
+        "        ensures result != \"bad\"\n",
+        "        return \"bad\"\n",
+        "fn show[T: Display](x: T) -> string:\n",
+        "    return to_string(x)\n",
+        "fn main():\n",
+        "    let s = S { n: 1 }\n",
+        "    print(show(s))\n",
+    );
+    assert_native_contract_failure(
+        generic,
+        "protocol-ensures-generic",
+        "",
+        "postcondition",
+        "S.to_text",
+        5,
+        9,
+    );
+}
+
+#[test]
+fn inherited_trait_contracts_check_fixed_fields_of_generic_structs() {
+    let source = concat!(
+        "struct Box[T]:\n",
+        "    tag: int\n",
+        "    value: T\n",
+        "trait Tagged:\n",
+        "    fn read(self, b: Box[int]) -> int\n",
+        "        requires b.tag >= 0\n",
+        "        ensures result >= b.tag\n",
+        "struct S:\n",
+        "    base: int\n",
+        "impl Tagged for S:\n",
+        "    fn read(self, b: Box[int]) -> int:\n",
+        "        return b.tag\n",
+        "fn main():\n",
+        "    print(S { base: 0 }.read(Box { tag: -1, value: 9 }))\n",
+    );
+    assert_native_contract_failure(
+        source,
+        "trait-field-pre",
+        "",
+        "precondition",
+        "S.read",
+        6,
+        9,
+    );
+}
+
+#[test]
+fn generic_implementation_inherits_trait_contracts() {
+    let source = concat!(
+        "trait Scored:\n",
+        "    fn score(self, bonus: int) -> int\n",
+        "        requires bonus >= 0\n",
+        "        ensures result >= bonus\n",
+        "struct Exam:\n",
+        "    correct: int\n",
+        "impl Scored for Exam:\n",
+        "    fn score(self, bonus: int) -> int:\n",
+        "        return self.correct + bonus\n",
+        "struct Box[T]:\n",
+        "    value: T\n",
+        "impl[T: Scored] Scored for Box[T]:\n",
+        "    fn score(self, bonus: int) -> int:\n",
+        "        return self.value.score(bonus)\n",
+        "fn main():\n",
+        "    let boxed = Box { value: Exam { correct: 7 } }\n",
+        "    print(boxed.score(-1))\n",
+    );
+    assert_native_contract_failure(
+        source,
+        "generic-trait-contract",
+        "",
+        "precondition",
+        "Box.score",
+        3,
+        9,
+    );
+}
+
+#[test]
 fn template_struct_literals_check_invariants_after_ordered_fields() {
     let source = concat!(
         "struct Tagged[T]:\n    item: T\n    tag: int\n    invariant self.tag >= 0\n",

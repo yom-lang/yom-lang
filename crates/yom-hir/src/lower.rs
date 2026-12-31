@@ -1,13 +1,15 @@
 //! Lowering checked AST + resolution + type information into typed HIR.
 
 use yom_ast::{
-    Block, EnumDecl, Expr, ExprKind, Function, Ident, Module, ParamMode, ReceiverMode, Stmt,
-    StmtKind, StructDecl, Test, UnaryOp,
+    BinaryOp, Block, ContractClause, EnumDecl, Expr, ExprKind, Function, Ident, Module, ParamMode,
+    ReceiverMode, Stmt, StmtKind, StructDecl, Test, UnaryOp,
 };
 use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_resolve::{Resolution, SymbolId, SymbolKind};
 use yom_source::SourceSpan;
-use yom_types::{ConstValue, EnvOp, Primitive, Type, TypeInfo};
+use yom_types::{
+    ConstValue, EnvOp, Primitive, ProtocolPrimitiveFunction, ProtocolPrimitiveOp, Type, TypeInfo,
+};
 
 use crate::{
     CallTarget, ContractKind, HirBlock, HirContractClause, HirContractSelector, HirEnum,
@@ -53,6 +55,7 @@ pub fn lower_module_with_foreign(
         foreign_targets,
         instance_locals: Default::default(),
         contract_receivers: Default::default(),
+        contract_symbol_overrides: Default::default(),
         symbolic_locals: Default::default(),
         invariant_instance: None,
         propagation_return: None,
@@ -150,13 +153,39 @@ pub fn lower_module_with_foreign(
             )?);
         }
     }
+    for implementation in &module.impls {
+        if !implementation.type_params.is_empty() {
+            continue;
+        }
+        let target_name = implementation.target.name.name.clone();
+        for method in &implementation.methods {
+            let Some(target) = method
+                .receiver
+                .and_then(|r| resolution.symbol_at(r.span))
+                .and_then(|id| type_info.symbol_type(id))
+            else {
+                return Err(lowerer.internal(method.span, "missing implementation receiver"));
+            };
+            let owner = match target {
+                Type::Struct(id) => Some(id),
+                _ => None,
+            };
+            let mut lowered = lowerer.lower_function(method, owner, Some(&target_name))?;
+            // Two traits may provide the same method name for one type; the
+            // resolved symbol keeps verifier/linker identities distinct while
+            // MirFunction::diagnostic_name still displays Type.method.
+            lowered.name = format!("{}${}", lowered.name, lowered.symbol.index());
+            functions.push(lowered);
+        }
+    }
     let mut tests = Vec::with_capacity(module.tests.len());
     for test in &module.tests {
         tests.push(lowerer.lower_test(test)?);
     }
     let mut instances = Vec::new();
     let mut templates = std::collections::HashMap::new();
-    for function in &module.functions {
+    let methods = module.generic_impl_methods();
+    for function in module.functions.iter().chain(&methods) {
         if !function.type_params.is_empty() {
             templates.insert(lowerer.symbol_at(&function.name, "template")?, function);
         }
@@ -189,7 +218,20 @@ pub fn lower_module_with_foreign(
                 lowerer.contract_receivers.insert(id, symbol);
             }
         }
-        let contracts = lowerer.lower_contracts(function, request.target, None)?;
+        if let Some(id) = type_info
+            .effective_contracts(request.template)
+            .and_then(|contracts| contracts.result_symbol)
+        {
+            let fresh = request
+                .result_symbol
+                .ok_or_else(|| lowerer.internal(request.span, "missing generic result binding"))?;
+            lowerer.instance_locals.insert(id, fresh);
+            if let Some(Type::Struct(symbol)) = request.resolve(request.result) {
+                lowerer.contract_receivers.insert(id, symbol);
+            }
+        }
+        let return_type = request.resolve(request.result);
+        let contracts = lowerer.lower_contracts(function, request.target, return_type)?;
         lowerer.contract_receivers.clear();
         let block = lowerer.template_block(&function.body, request)?;
         instances.push(crate::HirInstance {
@@ -198,6 +240,7 @@ pub fn lower_module_with_foreign(
             block,
         });
     }
+    functions.extend(lower_protocol_functions(type_info));
     Ok(HirModule {
         instances,
         imports,
@@ -207,6 +250,116 @@ pub fn lower_module_with_foreign(
         tests,
         span: module.span,
     })
+}
+
+fn lower_protocol_functions(type_info: &TypeInfo) -> Vec<HirFunction> {
+    let mut functions = Vec::with_capacity(type_info.protocol_functions().len());
+    for record in type_info.protocol_functions() {
+        let ProtocolPrimitiveFunction {
+            symbol,
+            receiver,
+            receiver_type,
+            receiver_mode,
+            params: explicit,
+            return_type,
+            operation,
+            span,
+        } = record;
+        let receiver_local = || HirExpr {
+            kind: HirExprKind::Local(*receiver),
+            ty: *receiver_type,
+            span: *span,
+        };
+        let return_expr = match operation {
+            ProtocolPrimitiveOp::Equals | ProtocolPrimitiveOp::LessThan => {
+                let op = if *operation == ProtocolPrimitiveOp::Equals {
+                    BinaryOp::Eq
+                } else {
+                    BinaryOp::Lt
+                };
+                let other = explicit
+                    .first()
+                    .expect("protocol comparison has an explicit parameter");
+                let right = HirExpr {
+                    kind: HirExprKind::Local(other.0),
+                    ty: other.2,
+                    span: *span,
+                };
+                HirExpr {
+                    kind: HirExprKind::Binary {
+                        op,
+                        left: Box::new(receiver_local()),
+                        right: Box::new(right),
+                    },
+                    ty: Type::bool(),
+                    span: *span,
+                }
+            }
+            ProtocolPrimitiveOp::Hash => HirExpr {
+                kind: HirExprKind::Literal(ConstValue::Int(0)),
+                ty: Type::int(),
+                span: *span,
+            },
+            ProtocolPrimitiveOp::ToText => {
+                let target = if *receiver_type == Type::Primitive(Primitive::String) {
+                    CallTarget::Clone
+                } else {
+                    CallTarget::IntToString
+                };
+                HirExpr {
+                    kind: HirExprKind::Call {
+                        target,
+                        args: vec![receiver_local()],
+                    },
+                    ty: Type::Primitive(Primitive::String),
+                    span: *span,
+                }
+            }
+        };
+        let mut params = Vec::with_capacity(explicit.len() + 1);
+        params.push(HirParam {
+            symbol: *receiver,
+            name: "self".to_owned(),
+            mode: match receiver_mode {
+                ReceiverMode::Mut => ParamMode::MutReceiver,
+                ReceiverMode::Value => ParamMode::Read,
+            },
+            ty: *receiver_type,
+            span: *span,
+        });
+        for (symbol, name, ty, mode) in explicit {
+            params.push(HirParam {
+                symbol: *symbol,
+                name: name.clone(),
+                mode: *mode,
+                ty: *ty,
+                span: *span,
+            });
+        }
+        functions.push(HirFunction {
+            symbol: *symbol,
+            name: format!("protocol.{operation:?}${}", symbol.index()),
+            is_pub: false,
+            receiver: Some(*receiver_mode),
+            owner_struct: None,
+            destruction_hook_for: None,
+            params,
+            return_type: *return_type,
+            contracts: Vec::new(),
+            result_symbol: None,
+            body: HirBlock {
+                statements: vec![HirStmt {
+                    kind: HirStmtKind::Return {
+                        value: Some(return_expr),
+                    },
+                    span: *span,
+                }],
+                span: *span,
+            },
+            span: *span,
+        });
+    }
+    functions
 }
 
 fn collect_result_symbol(expr: &Expr, resolution: &Resolution) -> Option<SymbolId> {
@@ -255,6 +408,7 @@ struct Lowerer<'a> {
     /// Key by binding, since two parameters may use different layouts of
     /// the same generic struct in one contract.
     contract_receivers: std::collections::HashMap<SymbolId, SymbolId>,
+    contract_symbol_overrides: std::collections::HashMap<SymbolId, SymbolId>,
     symbolic_locals: std::collections::HashMap<SymbolId, usize>,
     module: &'a Module,
     resolution: &'a Resolution,
@@ -356,14 +510,41 @@ impl Lowerer<'_> {
                 .collect::<Result<_, _>>()?;
             return Ok(crate::TemplateValue::Variant(expr.span, variant, args));
         }
-        if let ExprKind::Call { args, .. } = &expr.kind
+        if let ExprKind::Call { callee, args, .. } = &expr.kind
             && request.targets.contains_key(&expr.span)
         {
-            let args = args
-                .iter()
-                .map(|arg| self.template_value(arg, request))
-                .collect::<Result<_, _>>()?;
-            return Ok(crate::TemplateValue::Call(expr.span, args));
+            if self.type_info.is_template_display_print(expr.span) && args.len() == 1 {
+                let receiver = if let ExprKind::Call {
+                    callee: inner,
+                    args: inner_args,
+                    type_args: None,
+                } = &args[0].kind
+                    && let ExprKind::Name(name) = &inner.kind
+                    && name.name == "to_string"
+                    && self
+                        .resolution
+                        .symbol_at(name.span)
+                        .and_then(|symbol| self.resolution.symbols().get(symbol))
+                        .is_some_and(|entry| entry.kind == SymbolKind::Builtin)
+                    && inner_args.len() == 1
+                {
+                    &inner_args[0]
+                } else {
+                    &args[0]
+                };
+                return Ok(crate::TemplateValue::Print(
+                    expr.span,
+                    Box::new(self.template_value(receiver, request)?),
+                ));
+            }
+            let mut lowered = Vec::with_capacity(args.len() + 1);
+            if let ExprKind::Member { object, .. } = &callee.kind {
+                lowered.push(self.template_value(object, request)?);
+            }
+            for arg in args {
+                lowered.push(self.template_value(arg, request)?);
+            }
+            return Ok(crate::TemplateValue::Call(expr.span, lowered));
         }
         if let Some(binding) = self.template_binding(expr, request) {
             return Ok(binding);
@@ -562,9 +743,15 @@ impl Lowerer<'_> {
         if !self.contract_receivers.is_empty()
             && let ExprKind::Name(name) = &expr.kind
             && let Some(id) = self.resolution.symbol_at(name.span)
-            && let Some(&symbol) = self.contract_receivers.get(&id)
         {
-            return Ok(Type::Struct(symbol));
+            let id = self
+                .contract_symbol_overrides
+                .get(&id)
+                .copied()
+                .unwrap_or(id);
+            if let Some(&symbol) = self.contract_receivers.get(&id) {
+                return Ok(Type::Struct(symbol));
+            }
         }
         match (self.type_info.expr_type(expr.span), self.invariant_instance) {
             (Some(Type::Struct(id)), Some((template, instance))) if id == template => {
@@ -952,8 +1139,31 @@ impl Lowerer<'_> {
                 span: param.span,
             });
         }
-        let result_symbol = self.result_symbol(function);
-        let contracts = self.lower_contracts(function, symbol, Some(return_type))?;
+        let result_symbol = self
+            .type_info
+            .effective_contracts(symbol)
+            .and_then(|contracts| contracts.result_symbol)
+            .or_else(|| self.result_symbol(function));
+        let mut concrete_receivers = Vec::new();
+        for param in &function.params {
+            if let Some(id) = self.resolution.symbol_at(param.name.span)
+                && let Some(Type::Struct(receiver)) = self.type_info.symbol_type(id)
+            {
+                self.contract_receivers.insert(id, receiver);
+                concrete_receivers.push(id);
+            }
+        }
+        if let Some(id) = result_symbol
+            && let Type::Struct(receiver) = return_type
+        {
+            self.contract_receivers.insert(id, receiver);
+            concrete_receivers.push(id);
+        }
+        let contracts = self.lower_contracts(function, symbol, Some(return_type));
+        for id in concrete_receivers {
+            self.contract_receivers.remove(&id);
+        }
+        let contracts = contracts?;
         let previous_return = self.propagation_return.replace(return_type);
         let body_result = self.lower_block(&function.body);
         self.propagation_return = previous_return;
@@ -1000,59 +1210,85 @@ impl Lowerer<'_> {
         symbol: SymbolId,
         return_type: Option<Type>,
     ) -> Result<Vec<HirContractClause>, Box<Diagnostic>> {
+        let declaration_symbol = self.symbol_at(&function.name, "contract declaration")?;
+        if let Some(effective) = self
+            .type_info
+            .effective_contracts(declaration_symbol)
+            .cloned()
+        {
+            let mut contracts = Vec::with_capacity(effective.clauses.len());
+            for (ordinal, inherited) in effective.clauses.iter().enumerate() {
+                self.contract_symbol_overrides =
+                    inherited.symbol_overrides.iter().copied().collect();
+                let lowered =
+                    self.lower_contract_clause(&inherited.clause, ordinal, symbol, return_type);
+                self.contract_symbol_overrides.clear();
+                contracts.push(lowered?);
+            }
+            return Ok(contracts);
+        }
         let mut contracts = Vec::with_capacity(function.contracts.len());
         for (ordinal, clause) in function.contracts.iter().enumerate() {
-            let expr = self.lower_expr(&clause.expr)?;
-            // Guarded `ensures` selector (P3.32, ADR-025): the checker
-            // has already rejected unknown tags and non-`Result`
-            // returns with `E2027`, so re-adopt the return
-            // specialization fail-closed (exactly like `?`
-            // propagation) and carry its symbol as selector metadata
-            // for MIR dispatch and module-merge relocation.
-            let selector = match &clause.selector {
-                None => None,
-                Some(selector) => {
-                    let return_type = return_type.ok_or_else(|| {
-                        self.internal(selector.span, "unsupported generic selector")
-                    })?;
-                    if clause.kind != ContractKind::Ensures {
-                        return Err(self.internal(
-                            selector.span,
-                            "outcome selector on a non-`ensures` clause in checked AST",
-                        ));
-                    }
-                    let tag = match selector.tag.name.as_str() {
-                        "Ok" => HirResultTag::Ok,
-                        "Err" => HirResultTag::Err,
-                        other => {
-                            return Err(self.internal(
-                                selector.span,
-                                format!("unknown `Result` selector tag `{other}` in checked AST"),
-                            ));
-                        }
-                    };
-                    let (enum_symbol, _, _, _) = self.result_specialization(
-                        return_type,
-                        selector.span,
-                        "guarded `ensures` return",
-                    )?;
-                    Some(HirContractSelector {
-                        tag,
-                        enum_symbol,
-                        span: selector.span,
-                    })
-                }
-            };
-            contracts.push(HirContractClause {
-                owner: symbol,
-                ordinal,
-                kind: clause.kind,
-                selector,
-                expr,
-                span: clause.span,
-            });
+            contracts.push(self.lower_contract_clause(clause, ordinal, symbol, return_type)?);
         }
         Ok(contracts)
+    }
+
+    fn lower_contract_clause(
+        &mut self,
+        clause: &ContractClause,
+        ordinal: usize,
+        symbol: SymbolId,
+        return_type: Option<Type>,
+    ) -> Result<HirContractClause, Box<Diagnostic>> {
+        let expr = self.lower_expr(&clause.expr)?;
+        // Guarded `ensures` selector (P3.32, ADR-025): the checker
+        // has already rejected unknown tags and non-`Result`
+        // returns with `E2027`, so re-adopt the return
+        // specialization fail-closed (exactly like `?`
+        // propagation) and carry its symbol as selector metadata
+        // for MIR dispatch and module-merge relocation.
+        let selector = match &clause.selector {
+            None => None,
+            Some(selector) => {
+                let return_type = return_type
+                    .ok_or_else(|| self.internal(selector.span, "unsupported generic selector"))?;
+                if clause.kind != ContractKind::Ensures {
+                    return Err(self.internal(
+                        selector.span,
+                        "outcome selector on a non-`ensures` clause in checked AST",
+                    ));
+                }
+                let tag = match selector.tag.name.as_str() {
+                    "Ok" => HirResultTag::Ok,
+                    "Err" => HirResultTag::Err,
+                    other => {
+                        return Err(self.internal(
+                            selector.span,
+                            format!("unknown `Result` selector tag `{other}` in checked AST"),
+                        ));
+                    }
+                };
+                let (enum_symbol, _, _, _) = self.result_specialization(
+                    return_type,
+                    selector.span,
+                    "guarded `ensures` return",
+                )?;
+                Some(HirContractSelector {
+                    tag,
+                    enum_symbol,
+                    span: selector.span,
+                })
+            }
+        };
+        Ok(HirContractClause {
+            owner: symbol,
+            ordinal,
+            kind: clause.kind,
+            selector,
+            expr,
+            span: clause.span,
+        })
     }
 
     fn lower_test(&mut self, test: &Test) -> Result<HirTest, Box<Diagnostic>> {
@@ -1295,7 +1531,12 @@ impl Lowerer<'_> {
             ExprKind::BoolLit(value) => HirExprKind::Literal(ConstValue::Bool(*value)),
             ExprKind::StringLit(value) => HirExprKind::Literal(ConstValue::String(value.clone())),
             ExprKind::Name(ident) => {
-                let symbol = self.symbol_at(ident, "name")?;
+                let resolved = self.symbol_at(ident, "name")?;
+                let symbol = self
+                    .contract_symbol_overrides
+                    .get(&resolved)
+                    .copied()
+                    .unwrap_or(resolved);
                 match self
                     .resolution
                     .symbols()
@@ -1311,7 +1552,9 @@ impl Lowerer<'_> {
                     Some(
                         SymbolKind::Struct
                         | SymbolKind::Enum
+                        | SymbolKind::Trait
                         | SymbolKind::Method
+                        | SymbolKind::TraitMethod
                         | SymbolKind::Module,
                     ) => {
                         return Err(self.internal(
@@ -1401,6 +1644,25 @@ impl Lowerer<'_> {
                         target: CallTarget::Function(method_symbol),
                         args: lowered_args,
                     }
+                } else if let Some(display_target) = self.type_info.display_target(expr.span) {
+                    let method = HirExpr {
+                        kind: HirExprKind::Call {
+                            target: CallTarget::Function(display_target),
+                            args: vec![self.lower_expr(&args[0])?],
+                        },
+                        ty: Type::Primitive(Primitive::String),
+                        span: expr.span,
+                    };
+                    let print =
+                        matches!(&callee.kind, ExprKind::Name(name) if name.name == "print");
+                    if print {
+                        HirExprKind::Call {
+                            target: CallTarget::Print,
+                            args: vec![method],
+                        }
+                    } else {
+                        method.kind
+                    }
                 } else {
                     let target = match self.type_info.generic_target(expr.span) {
                         Some(symbol) => CallTarget::Function(symbol),
@@ -1439,7 +1701,9 @@ impl Lowerer<'_> {
                 object: Box::new(self.lower_expr(object)?),
                 index: Box::new(self.lower_expr(index)?),
             },
-            ExprKind::StructLit { type_name, fields } => {
+            ExprKind::StructLit {
+                type_name, fields, ..
+            } => {
                 let Type::Struct(symbol) = ty else {
                     return Err(self.internal(type_name.span, "missing struct literal type"));
                 };

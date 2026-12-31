@@ -88,7 +88,9 @@ pub fn render_expr(expr: &Expr) -> String {
         ExprKind::Index { object, index } => {
             format!("Index({}, {})", render_expr(object), render_expr(index))
         }
-        ExprKind::StructLit { type_name, fields } => {
+        ExprKind::StructLit {
+            type_name, fields, ..
+        } => {
             let fields: Vec<String> = fields
                 .iter()
                 .map(|field| format!("{}: {}", field.name.name, render_expr(&field.value)))

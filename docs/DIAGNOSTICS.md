@@ -1,5 +1,20 @@
 # Diagnostics
 
+`E2028` (error, ADR-032): invalid trait declaration: a reserved protocol or
+compiler type name, a duplicate method, a method without a `self`/`mut self`
+receiver, an unknown supertrait, a supertrait cycle, or conflicting inherited
+method signatures. Fix the trait header or signature at the reported location.
+
+`E2029` (error, ADR-032): invalid trait implementation: missing, extra or
+mismatched method, duplicate implementation, inherent method collision,
+unknown trait, missing supertrait implementation, or another unsupported
+implementation shape. `E2031` reports an ambiguous method call when more than
+one trait implementation provides a method for the concrete receiver; rename or
+remove one implementation. `E2030` reports an unsatisfied generic trait bound
+at a call site; implement the required trait for the inferred type or adjust
+the bound. `E2032` reports unknown bound traits, wrong supertrait/trait type
+argument counts and other invalid generic uses.
+
 `E2032` (error, ADR-032): invalid or unsupported generic use. If the checker
 cannot infer a parameter, supply the expected result type where applicable
 or write all type arguments. If typed arguments disagree, the conflict

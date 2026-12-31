@@ -1,5 +1,26 @@
 # Yom: start here
 
+**YNI coordination ledger:** Alpha and YNI share the separate checkout
+`../Yom-coordination` on `coordination/alpha5-yni` (locate with
+`git worktree list`). At session start, handoffs and milestones — before
+overlapping edits — read `README.md`, `alpha5.md` and `yni.md` there. **Alpha
+lead only:** append only to `alpha5.md` with an `A5-###` entry (date, recipient,
+kind `INFO`/`HELP`/`BLOCKER`/`PIN`/`ANSWER`/`CLOSE`, affected SHA/files, evidence
+and exact next action); commit only `alpha5.md` and push that coordination
+branch. Never edit `yni.md`, reset, force-push or use the other lead's
+workspace. For `HELP`, `BLOCKER`, `PIN` and a requested `ANSWER`, send one
+queued OpenCode notice using the README command with the shared ignored
+`sessions.local.json` and the same deterministic message ID; never publish
+session IDs, poll, create sessions or notify for `ACK`/`CLOSE`/`INFO` or an
+unprompted `ANSWER`. Record delivery admission or failure in `alpha5.md`.
+**YNI lead:** append only to `yni.md` and follow the root protocol in
+[AGENTS.md](../AGENTS.md#alpha-5-and-yni-coordination); the preceding
+`alpha5.md`/`A5-###` instructions are Alpha-only. Alpha owns `dx/alpha5` and
+its working tree; YNI owns `ni/yni`, descriptors, grants and an isolated
+disposable candidate using `YomYNI01` only. Keep
+workspaces separate and never copy dirty Alpha files. The ledger authorizes
+no merge, phase gate or release; owner approval remains explicit.
+
 **Native priority on `ni/yni`:** New integrations paused for foundation work.
 The [Lead readiness audit](native/lead-audit-2026-12-31.md) records the
 compiler, verifier, conversion, library and ABI gaps and proposed exit gates.
@@ -123,11 +144,41 @@ early returns and `while` loops with concrete invariants. Forwarding
 `Option.Some(x)` preserves ownership and the 64-level expansion limit.
 Private functions accept, forward and return user-defined `Box[T]`-style types,
 construct generic structs and enum variants, match generic enums, and read struct fields.
-Compiler `Option[T]`/`Result[T, E]` work in signatures, constructors and `match`.
+Compiler `Option[T]`/`Result[T, E]` work in signatures, constructors and `match`,
+including unit `Result.Ok` and forwarding through bare type parameters.
 Generic structs and enums support primitive and aggregate arguments, inference from fields or variant
 payloads, concrete layouts and ordinary ownership. Unit variants need type
 context. Generic struct invariants can read fixed primitive fields.
 Predicates over symbolic values and general bodies remain gated.
+[P4.04](phase-04/P4.04.json) trait declarations are in progress: parser,
+resolver and checker accept method signatures, generic traits, supertraits
+and validate reserved names, cycles and conflicting inherited signatures.
+[P4.19](phase-04/P4.19.json) and [P4.20](phase-04/P4.20.json) are implemented
+at `68b6226` and independently accepted: trait contracts are type-checked
+universally, effective contracts combine inherited requires/ensures with
+additive implementation ensures, matching clauses are deduplicated, strengthened
+or added requires are rejected (`E2029`), and inherited checks run once in
+concrete and generic MIR with trait spans and concrete implementation names.
+Final gate (`20261231T090314Z-b7c6ee47577a`), focused release
+(`20261231T090314Z-e5871955a2fc`) and
+[Windows/Linux native conformance](https://github.com/yom-lang/yom-lang/actions/runs/52936191192)
+(Linux 163890840250, Windows 163890840707, comparison 163898327238) passed.
+[P4.05](phase-04/P4.05.json) trait declarations, concrete/generic trait
+implementations, primitive and user-enum receivers, and module-qualified
+cross-package project types/traits/bounds are implemented at `859ec98`, with
+independent review ACCEPT. Project modules with user items are merged before
+checking, giving whole-program coherence, orphan rejection, implementation
+availability and trait-import method visibility; bundled modules stay
+separate. Private declarations, dependency tests and predicate-helper
+locality are preserved. [P4.06](phase-04/P4.06.json) bounds, bound-driven
+dispatch and generic struct implementations passed independent review ACCEPT
+at the same commit: `Self` in impl bounds, single root header diagnostics,
+tri-state proof-limit handling (only `E2032` on depth exhaustion),
+visible concrete+generic/generic+generic ambiguity and primitive/enum target
+rules are covered by 44 driver trait tests and 12 project transport tests.
+Final gate and focused release passed; Windows/Linux native conformance
+passed in https://github.com/yom-lang/yom-lang/actions/runs/52919039670
+(Linux 163834455384, Windows 163834455052, comparison 163838398512).
 
 **Windows first:** use this workstation's native VS Code, ordinary PowerShell
 and per-user `%LOCALAPPDATA%\Programs\Yom\bin\yom.exe` layout as the reference

@@ -1116,6 +1116,29 @@ char *yom_int_to_string(int64_t value, int64_t line, int64_t column) {
     return yom_string_new(buffer, (uint64_t)length, line, column);
 }
 
+char *yom_uint_to_string(uint64_t value, int64_t line, int64_t column) {
+    char buffer[32];
+    int length = snprintf(buffer, sizeof(buffer), "%" PRIu64, value);
+    if (length < 0 || (size_t)length >= sizeof(buffer)) {
+        yom_trap(6, line, column);
+    }
+    return yom_string_new(buffer, (uint64_t)length, line, column);
+}
+
+char *yom_bool_to_string(int64_t value, int64_t line, int64_t column) {
+    const char *text = value != 0 ? "true" : "false";
+    return yom_string_new(text, (uint64_t)strlen(text), line, column);
+}
+
+char *yom_f64_to_string(double value, int64_t line, int64_t column) {
+    char buffer[64];
+    int length = snprintf(buffer, sizeof(buffer), "%g", value);
+    if (length < 0 || (size_t)length >= sizeof(buffer)) {
+        yom_trap(6, line, column);
+    }
+    return yom_string_new(buffer, (uint64_t)length, line, column);
+}
+
 /* Phase 2 dynamic byte buffers. */
 typedef struct {
     uint8_t *data;

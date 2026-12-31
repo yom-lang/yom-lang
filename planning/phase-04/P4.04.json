@@ -2,7 +2,7 @@
   "id": "P4.04",
   "phase": 4,
   "title": "Trait declarations",
-  "status": "pending",
+  "status": "in_progress",
   "dependencies": [
     "P4.03"
   ],
@@ -37,6 +37,17 @@
     "cargo clippy --workspace --all-targets -- -D warnings",
     "cargo test --workspace",
     "cargo build --workspace"
+  ],
+  "fixtures": [
+    "Trait declaration slice: parse `trait`/`pub trait`, generic type parameters, `extends A + B` supertraits, `self`/`mut self` signatures and indented requires/ensures; reject trailing-colon bodies and misplaced contracts. Resolve trait and trait-method symbols and contract self/result. Type-check reserved protocol/compiler names, duplicate methods, missing receivers, unknown signature types, supertrait arity, cycles (including generic cycles), conflicting inherited signatures (including substituted trait arguments and repeated declarations) and module-namespace duplicates. Keep executable behavior unchanged.",
+    "Later trait slices: P4.05 `impl Trait for Type` checking and method resolution; P4.06 bounds; P4.19-P4.20 effective contract inheritance."
+  ],
+  "evidence": [
+    "Trait declaration slice: parser/resolver/driver focused tests passed in rbuild 20261230T121717Z-6bf8c5265c0d (3 parser trait tests, 2 resolver trait tests, 20 resolution tests, 4 driver trait tests). Full remote `rbuild --profile check` passed in 20261230T122225Z-d5bfb934f67f with build_exit=0 job=passed.",
+    "Trait declaration polish: Result[void, E] signature validation, supertrait name resolution, and own-method/inherited signature conflict checks. Focused trait tests passed in 20261230T123308Z-fda30b908e3c. Full remote `rbuild --profile check` passed in 20261230T123946Z-d35abb1bbe61 (build_exit=0, job=passed), including all new trait parser/resolver/driver tests.",
+    "Trait declaration native conformance: https://github.com/yom-lang/yom-lang/actions/runs/52753079615 at 3698163a0b30625767b74764e2e95a65ef52dd8c passed Linux 163274659826, Windows 163274660141 and comparison 163281004798.",
+    "Existing fixture `struct Ordered` in crates/yom-driver/tests/phase2.rs renamed `Sequential` because protocol trait names are reserved in the type namespace (ADR-032 U-9).",
+    "P4.05 later implemented `impl` blocks and concrete method dispatch. Independent review of the combined trait declaration/implementation changes at cd79073e725ed4d853c47b26ccd07d7ae433d457 returned ACCEPT with no remaining blocking defects. Remaining trait work: generic bounds (`P4.06`), generic/protocol/primitive implementation targets, trait contract typing and inheritance (`P4.19`-`P4.20`), and cross-package transport."
   ],
   "review_required": true
 }

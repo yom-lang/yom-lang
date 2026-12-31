@@ -11,3 +11,6 @@ mod expr;
 mod parser;
 
 pub use parser::{ParseResult, parse};
+
+/// Syntax tree consumed and produced by the parser.
+pub use yom_ast;

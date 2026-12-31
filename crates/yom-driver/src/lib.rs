@@ -19,6 +19,7 @@ pub(crate) mod modules;
 mod msvc;
 pub(crate) mod native;
 mod pipeline;
+mod program;
 mod project;
 pub mod target;
 mod test_runner;

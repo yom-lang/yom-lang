@@ -1,17 +1,24 @@
 //! Type inference and checking for the Phase 1 foundation.
 
+mod contracts;
 mod generics;
+mod protocols;
+mod traits;
+pub use contracts::{EffectiveContractClause, EffectiveContracts};
 pub use generics::{GenericInstance, GenericParameter, GenericSlot, MAX_GENERIC_INSTANCES};
+use protocols::Protocol;
+pub use protocols::{ProtocolPrimitiveFunction, ProtocolPrimitiveOp};
 
 use std::collections::{HashMap, HashSet};
 
 use yom_ast::{
     AssignOp, BinaryOp, Block, ContractClause, ContractKind, Expr, ExprKind, FieldInit, Function,
-    Ident, MatchArm, Module, ParamMode, ResultSelector, Stmt, StmtKind, TypeExpr, UnaryOp,
+    Ident, MatchArm, Module, ParamMode, ResultSelector, Stmt, StmtKind, TraitDecl, TypeExpr,
+    UnaryOp,
 };
 use yom_diagnostics::{Diagnostic, DiagnosticCode, RelatedDiagnostic, Severity};
 use yom_resolve::{Resolution, SymbolId, SymbolKind, TrustedPrivateOp};
-use yom_source::SourceSpan;
+use yom_source::{SourceId, SourceSpan};
 
 use crate::ops::{negative_literal_fits, unsigned_literal_fits};
 use crate::primitive::{ArrayElement, Layout, OwnershipCategory, Primitive, Type};
@@ -168,6 +175,25 @@ fn os_enum_from_name(name: &str) -> Option<OsEnum> {
 /// constructor syntax at all.
 fn is_reserved_sealed_type(name: &str) -> bool {
     matches!(name, "Arguments" | "ProcessOutput" | "JsonValue" | "Child")
+}
+
+/// Compiler-known protocol trait names reserved in the type namespace
+/// (ADR-032, owner decision U-9).
+pub const PROTOCOL_TRAIT_NAMES: [&str; 9] = [
+    "Copy",
+    "Clone",
+    "Transfer",
+    "ShareSafe",
+    "Equatable",
+    "Hashable",
+    "Ordered",
+    "Iterator",
+    "Display",
+];
+
+/// Returns whether `name` is a reserved protocol trait name.
+pub fn is_protocol_trait_name(name: &str) -> bool {
+    PROTOCOL_TRAIT_NAMES.contains(&name)
 }
 
 /// Returns the sealed owned type named `name` (ADR-029/ADR-030/
@@ -951,6 +977,18 @@ impl EnvOp {
     }
 }
 
+/// Returns whether `name` is reserved for a built-in or compiler-provided type,
+/// sealed owner, compiler enum, or protocol trait.
+pub fn is_reserved_type_name(name: &str) -> bool {
+    name == "Self"
+        || name == "InputError"
+        || name == "JsonError"
+        || os_enum_from_name(name).is_some()
+        || is_reserved_sealed_type(name)
+        || is_protocol_trait_name(name)
+        || Primitive::from_name(name).is_some()
+}
+
 /// Returns the trusted operation bound to the private source
 /// spelling `name`, if any (ADR-029/ADR-030). Dispatch is always by
 /// resolved builtin identity at the call sites; this lookup only
@@ -1044,7 +1082,11 @@ pub struct TypeInfo {
     function_infos: Vec<(SymbolId, FunctionInfo)>,
     structs: Vec<StructInfo>,
     enums: Vec<EnumInfo>,
+    effective_contracts: HashMap<SymbolId, EffectiveContracts>,
     method_targets: Vec<(SourceSpan, SymbolId)>,
+    protocol_functions: Vec<ProtocolPrimitiveFunction>,
+    display_targets: Vec<(SourceSpan, SymbolId)>,
+    template_display_prints: HashSet<SourceSpan>,
     /// Number of compiler-interned enum and generic instance/parameter
     /// symbols allocated past the resolution symbol
     /// table (P3.08/P3.09, ADR-016). The driver adds this to the
@@ -1064,6 +1106,12 @@ impl TypeInfo {
         &self.instances
     }
 
+    /// Effective contract of a trait implementation method, when inherited or
+    /// refined clauses exist.
+    pub fn effective_contracts(&self, symbol: SymbolId) -> Option<&EffectiveContracts> {
+        self.effective_contracts.get(&symbol)
+    }
+
     /// Concrete arguments in declaration order for a resolved generic call.
     pub fn generic_arguments(&self, span: SourceSpan) -> Option<&[Type]> {
         self.generic_calls.get(&span).map(Vec::as_slice)
@@ -1076,6 +1124,31 @@ impl TypeInfo {
             .rev()
             .find(|(recorded, _)| *recorded == span)
             .map(|(_, ty)| *ty)
+    }
+
+    /// Synthesized primitive protocol method functions used by HIR lowering.
+    pub fn protocol_functions(&self) -> &[ProtocolPrimitiveFunction] {
+        &self.protocol_functions
+    }
+
+    /// User `Display.to_text` method target recorded for a `print` or
+    /// `to_string` call expression.
+    pub fn display_target(&self, span: SourceSpan) -> Option<SymbolId> {
+        self.display_targets
+            .iter()
+            .rev()
+            .find(|(recorded, _)| *recorded == span)
+            .map(|(_, symbol)| *symbol)
+    }
+
+    fn mark_template_display_print(&mut self, span: SourceSpan) {
+        self.template_display_prints.insert(span);
+    }
+
+    /// Returns whether a generic `print(x)` call is the builtin Display
+    /// printing form rather than a shadowing user function.
+    pub fn is_template_display_print(&self, span: SourceSpan) -> bool {
+        self.template_display_prints.contains(&span)
     }
 
     /// Returns the inferred/declared type of a local, parameter or symbol.
@@ -1246,6 +1319,10 @@ impl TypeInfo {
     fn record_method_target(&mut self, span: SourceSpan, symbol: SymbolId) {
         self.method_targets.push((span, symbol));
     }
+
+    fn record_display_target(&mut self, span: SourceSpan, symbol: SymbolId) {
+        self.display_targets.push((span, symbol));
+    }
 }
 
 /// The result of type checking one module.
@@ -1303,7 +1380,8 @@ pub fn check_module_with_external(
             )
         })
         .collect();
-    checker.check_module(module);
+    let methods = module.generic_impl_methods();
+    checker.check_module(module, &methods);
     TypeCheckResult {
         info: checker.info,
         diagnostics: checker.diagnostics,
@@ -1346,7 +1424,8 @@ pub fn check_module_with_external_canonical(
             },
         );
     }
-    checker.check_module(module);
+    let methods = module.generic_impl_methods();
+    checker.check_module(module, &methods);
     TypeCheckResult {
         info: checker.info,
         diagnostics: checker.diagnostics,
@@ -1442,6 +1521,32 @@ struct TypeChecker<'a, 'm> {
     struct_symbols: HashMap<String, SymbolId>,
     struct_templates: HashMap<SymbolId, &'m yom_ast::StructDecl>,
     enum_templates: HashMap<SymbolId, (&'m yom_ast::EnumDecl, Vec<u32>)>,
+    trait_symbols: HashMap<String, SymbolId>,
+    trait_declarations: HashMap<SymbolId, TraitDecl>,
+    protocol_traits: HashMap<SymbolId, protocols::Protocol>,
+    protocol_symbols: HashMap<protocols::Protocol, SymbolId>,
+    protocol_function_symbols: HashMap<(protocols::Protocol, Type, ProtocolPrimitiveOp), SymbolId>,
+    trait_method_types: HashMap<SourceSpan, (Vec<Type>, Type)>,
+    invalid_trait_methods: HashSet<SourceSpan>,
+    /// Primitive and enum receivers have no inherent struct method table.
+    non_struct_methods: HashMap<Type, HashMap<String, MethodInfo>>,
+    /// Trait-provided methods by concrete receiver and name, for import visibility.
+    trait_method_candidates: HashMap<(Type, String), Vec<(SymbolId, MethodInfo)>>,
+    /// Imported module paths by source file, for concrete trait lookup scope.
+    file_imports: HashMap<SourceId, HashSet<String>>,
+    ambiguous_methods: HashSet<(Type, String)>,
+    /// Checked trait implementation headers for generic bound satisfaction.
+    trait_implementations: Vec<TraitImplementationRecord>,
+    generic_impls: Vec<generics::ImplHeader<'m>>,
+    generic_overlap_headers: Vec<generics::ImplHeader<'m>>,
+    rejected_impl_spans: Vec<SourceSpan>,
+    impl_proof: generics::ImplProof,
+    /// Concrete trait implementation methods for bound-driven dispatch.
+    trait_method_symbols: HashMap<TraitMethodKey, SymbolId>,
+    /// First source span for each nominal specialization (for deferred bounds).
+    nominal_instance_spans: HashMap<(SymbolId, Vec<Type>), SourceSpan>,
+    /// Receiver modes of trait methods called through bounded type parameters.
+    template_method_receivers: HashMap<(SourceSpan, String), yom_ast::ReceiverMode>,
     nominal_instances: HashMap<(SymbolId, Vec<Type>), SymbolId>,
     nominal_arguments: HashMap<SymbolId, (SymbolId, Vec<Type>)>,
     // During declaration resolution, fields may refer to incomplete types.
@@ -1467,6 +1572,8 @@ struct TypeChecker<'a, 'm> {
     /// borrowed read/`mut` one when a value is moved or mutated through.
     current_param_modes: HashMap<SymbolId, ParamMode>,
     symbolic_roots: HashSet<SymbolId>,
+    /// Template field projections whose concrete type depends on a parameter.
+    symbolic_projections: HashSet<SourceSpan>,
     /// Resolved symbols introduced by `with` bindings in the current
     /// function (P3.12, ADR-023). A use resolving to one of these
     /// symbols is a whole-owner use of a scoped owner, which the
@@ -1523,6 +1630,43 @@ struct TypeChecker<'a, 'm> {
     next_synthetic: usize,
 }
 
+/// Type-parameter and `Self` substitution context for one signature or body.
+#[derive(Clone, Copy)]
+struct TypeBindings<'a> {
+    self_type: Option<Type>,
+    params: &'a [Ident],
+    args: &'a [Type],
+    validate_only: bool,
+}
+
+impl TypeBindings<'_> {
+    fn plain() -> Self {
+        Self {
+            self_type: None,
+            params: &[],
+            args: &[],
+            validate_only: false,
+        }
+    }
+}
+
+/// One checked trait implementation header used to satisfy generic bounds.
+#[derive(Clone, Debug)]
+struct TraitImplementationRecord {
+    trait_symbol: SymbolId,
+    trait_args: Vec<Type>,
+    target: Type,
+}
+
+/// Identity of one concrete trait implementation method for bound dispatch.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct TraitMethodKey {
+    trait_symbol: SymbolId,
+    trait_args: Vec<Type>,
+    target: Type,
+    method: String,
+}
+
 impl<'a, 'm> TypeChecker<'a, 'm> {
     fn new(resolution: &'a Resolution) -> Self {
         Self {
@@ -1537,6 +1681,25 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             struct_symbols: HashMap::new(),
             struct_templates: HashMap::new(),
             enum_templates: HashMap::new(),
+            trait_symbols: HashMap::new(),
+            trait_declarations: HashMap::new(),
+            protocol_traits: HashMap::new(),
+            protocol_symbols: HashMap::new(),
+            protocol_function_symbols: HashMap::new(),
+            trait_method_types: HashMap::new(),
+            invalid_trait_methods: HashSet::new(),
+            non_struct_methods: HashMap::new(),
+            trait_method_candidates: HashMap::new(),
+            file_imports: HashMap::new(),
+            ambiguous_methods: HashSet::new(),
+            trait_implementations: Vec::new(),
+            generic_impls: Vec::new(),
+            generic_overlap_headers: Vec::new(),
+            rejected_impl_spans: Vec::new(),
+            impl_proof: generics::ImplProof::default(),
+            trait_method_symbols: HashMap::new(),
+            nominal_instance_spans: HashMap::new(),
+            template_method_receivers: HashMap::new(),
             nominal_instances: HashMap::new(),
             nominal_arguments: HashMap::new(),
             pending_structs: Some(Vec::new()),
@@ -1547,6 +1710,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             local_types: HashMap::new(),
             current_param_modes: HashMap::new(),
             symbolic_roots: HashSet::new(),
+            symbolic_projections: HashSet::new(),
             scoped_symbols: HashSet::new(),
             current_return: Type::void(),
             loop_depth: 0,
@@ -1754,10 +1918,12 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         // `JsonValue` / `JsonError` are reserved the same way
         // (ADR-029/ADR-030): existing programs declaring such types
         // must rename them.
-        if name.name == "InputError"
+        if name.name == "Self"
+            || name.name == "InputError"
             || name.name == "JsonError"
             || os_enum_from_name(&name.name).is_some()
             || is_reserved_sealed_type(&name.name)
+            || is_protocol_trait_name(&name.name)
         {
             self.error(
                 DiagnosticCode::BUILTIN_TYPE_REDEFINED,
@@ -1782,7 +1948,19 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         }
     }
 
-    fn check_module(&mut self, module: &'m Module) {
+    fn check_module(&mut self, module: &'m Module, methods: &'m [Function]) {
+        for import in &module.imports {
+            let path = import
+                .path
+                .iter()
+                .map(|part| part.name.as_str())
+                .collect::<Vec<_>>()
+                .join(".");
+            self.file_imports
+                .entry(import.span.file())
+                .or_default()
+                .insert(path);
+        }
         for structure in &module.structs {
             self.reject_builtin_type_name(&structure.name);
             if let Some(symbol) = self.resolution.symbol_at(structure.name.span) {
@@ -1824,19 +2002,35 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             if let Some(symbol) = self.resolution.symbol_at(enumeration.name.span) {
                 self.enum_symbols
                     .insert(enumeration.name.name.clone(), symbol);
+                if !enumeration.type_params.is_empty() {
+                    // Signatures and traits may refer to generic enums before
+                    // the layout pass computes their discriminants.
+                    self.enum_templates
+                        .insert(symbol, (enumeration, Vec::new()));
+                }
             }
         }
-        // Display names are available before any field/payload type is
-        // resolved so interned `Option[T]` specializations created
-        // during that resolution get readable names (`Option[int]`,
-        // `Option[SomeStruct]`, ...) from the start.
+        for declaration in &module.traits {
+            if let Some(symbol) = self.resolution.symbol_at(declaration.name.span) {
+                self.trait_symbols
+                    .insert(declaration.name.name.clone(), symbol);
+                self.trait_declarations.insert(symbol, declaration.clone());
+            }
+        }
+        // A cyclic declaration graph can produce infinitely many distinct
+        // substitutions (Loop[T] extends Loop[Option[T]]).
+        if self.report_supertrait_cycles(module) {
+            return;
+        }
+        // Display names are available before trait signatures and any
+        // field/payload types resolve, so diagnostics always show user names.
         for (name, symbol) in &self.struct_symbols {
             self.nominal_names.insert(*symbol, name.clone());
         }
         for (name, symbol) in &self.enum_symbols {
             self.nominal_names.insert(*symbol, name.clone());
         }
-        self.check_nominal_layouts_and_bodies(module);
+        self.check_nominal_layouts_and_bodies(module, methods);
     }
 
     fn resolve_fields(&mut self, module: &Module) -> HashMap<SymbolId, Vec<Type>> {
@@ -1879,7 +2073,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         field_types_by_symbol
     }
 
-    fn check_nominal_layouts_and_bodies(&mut self, module: &'m Module) {
+    fn check_nominal_layouts_and_bodies(&mut self, module: &'m Module, methods: &'m [Function]) {
         // Enum payload types per symbol (per variant, in declaration
         // order) plus discriminant resolution (ADR-012): implicit values
         // start at 0 and increment by one; explicit values must fit the
@@ -2248,7 +2442,11 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         // was still unresolved) become exact before bodies are checked.
         self.finalize_synthetic_enums();
 
-        for function in &module.functions {
+        self.collect_impl_patterns(module);
+        for function in module.functions.iter().chain(methods) {
+            if self.in_rejected_impl(function) {
+                continue;
+            }
             if function.type_params.is_empty() {
                 self.declare_function_signature(function);
             } else {
@@ -2298,6 +2496,11 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 );
             }
         }
+        let (valid_impls, concrete_headers) = self.validate_trait_implementations(module);
+        self.check_impl_overlaps(module, &concrete_headers);
+        self.validate_impl_patterns();
+        self.validate_trait_declarations(module);
+        self.validate_type_parameter_bounds(module);
 
         // Checked predicate helper eligibility (P3.19, ADR-024
         // section C) is computed from the resolved declarations here,
@@ -2305,11 +2508,15 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         // invariant or selected default in a predicate is checked, so
         // declaration order never matters for a helper use.
         self.compute_predicate_helpers(module);
+        for declaration in &module.traits {
+            self.check_trait_contracts(declaration);
+        }
+        self.prepare_trait_contracts(module);
 
         self.validate_default_expansion(module);
 
-        for function in &module.functions {
-            if !function.type_params.is_empty() {
+        for function in module.functions.iter().chain(methods) {
+            if !function.type_params.is_empty() && !self.in_rejected_impl(function) {
                 self.check_generic_body(function);
             }
         }
@@ -2356,6 +2563,25 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.check_function_body(method, Some(struct_symbol));
             }
         }
+        for (index, implementation) in module.impls.iter().enumerate() {
+            if !valid_impls[index] {
+                continue;
+            }
+            for method in &implementation.methods {
+                let Some(target) = method
+                    .receiver
+                    .and_then(|r| self.resolution.symbol_at(r.span))
+                    .and_then(|id| self.info.symbol_type(id))
+                else {
+                    continue;
+                };
+                let owner = match target {
+                    Type::Struct(id) => Some(id),
+                    _ => None,
+                };
+                self.check_function_body(method, owner);
+            }
+        }
         for function in &module.functions {
             if function.type_params.is_empty() {
                 self.check_function_body(function, None);
@@ -2367,16 +2593,28 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             self.check_block(&test.body);
             self.check_borrow_overlaps_block(&test.body);
         }
+        self.validate_nominal_instance_bounds();
         self.finalize_synthetic_enums();
         self.info.synthetic_symbols = self.next_synthetic - self.synthetic_base;
         // Never lower an unchecked template, including an unused one.
-        for function in &module.functions {
+        for function in module.functions.iter().chain(methods) {
+            if self.in_rejected_impl(function) {
+                continue;
+            }
             if let Some(first) = function.type_params.first()
                 && self
                     .resolution
                     .symbol_at(function.name.span)
                     .and_then(|symbol| self.generics.get(&symbol))
                     .is_none_or(|sig| sig.checked_body.is_none())
+                && !self.diagnostics.iter().any(|diagnostic| {
+                    diagnostic.severity == Severity::Error
+                        && diagnostic.span.is_some_and(|span| {
+                            span.file() == function.span.file()
+                                && span.start() >= function.span.start()
+                                && span.end() <= function.span.end()
+                        })
+                })
             {
                 self.error(
                     DiagnosticCode::INVALID_GENERIC,
@@ -2387,11 +2625,21 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         }
     }
 
+    fn in_rejected_impl(&self, function: &Function) -> bool {
+        self.rejected_impl_spans.iter().any(|span| {
+            span.file() == function.span.file()
+                && function.span.start() >= span.start()
+                && function.span.end() <= span.end()
+        })
+    }
+
     fn begin_context(&mut self, return_type: Type, self_struct: Option<SymbolId>) {
         self.current_return = return_type;
         self.local_types.clear();
         self.current_param_modes.clear();
         self.symbolic_roots.clear();
+        self.symbolic_projections.clear();
+        self.template_method_receivers.clear();
         self.scoped_symbols.clear();
         self.loop_depth = 0;
         self.current_self_struct = self_struct;
@@ -2678,19 +2926,101 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     }
 
     fn resolve_type(&mut self, ty: &TypeExpr, allow_void: bool) -> Type {
+        self.resolve_type_with(ty, allow_void, &TypeBindings::plain())
+    }
+
+    fn resolve_type_with(
+        &mut self,
+        ty: &TypeExpr,
+        allow_void: bool,
+        bindings: &TypeBindings<'_>,
+    ) -> Type {
         if let Some(array) = &ty.array {
-            let element = self.resolve_type(&array.element, false);
+            let element = self.resolve_type_with(&array.element, false, bindings);
+            if bindings.validate_only {
+                return self.validation_array_type(
+                    element,
+                    &array.element,
+                    array.length,
+                    ty.span,
+                    bindings,
+                );
+            }
             return self.array_type(element, array.length, array.element.span, ty.span);
+        }
+        if ty.name.name == "Self"
+            && let Some(self_type) = bindings.self_type
+        {
+            if ty.type_args.is_some() {
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    "`Self` does not take type arguments",
+                    ty.span,
+                );
+                return Type::Error;
+            }
+            return self_type;
+        }
+        if let Some(index) = bindings
+            .params
+            .iter()
+            .position(|param| param.name == ty.name.name)
+        {
+            if ty.type_args.is_some() {
+                self.error(
+                    DiagnosticCode::INVALID_GENERIC,
+                    "a type parameter takes no arguments",
+                    ty.span,
+                );
+                return Type::Error;
+            }
+            return bindings.args.get(index).copied().unwrap_or(Type::Error);
         }
         if let Some(&symbol) = self.struct_symbols.get(&ty.name.name)
             && let Some(&decl) = self.struct_templates.get(&symbol)
         {
-            return self.resolve_nominal_instance(symbol, &decl.name, &decl.type_params, ty);
+            if bindings.validate_only {
+                if !self.validate_nominal_bindings(
+                    &decl.name,
+                    &decl.type_params,
+                    false,
+                    ty,
+                    bindings,
+                ) {
+                    return Type::Error;
+                }
+                return Type::Struct(symbol);
+            }
+            return self.resolve_nominal_instance(
+                symbol,
+                &decl.name,
+                &decl.type_params,
+                ty,
+                bindings,
+            );
         }
         if let Some(&symbol) = self.enum_symbols.get(&ty.name.name)
             && let Some(&(decl, _)) = self.enum_templates.get(&symbol)
         {
-            return self.resolve_nominal_instance(symbol, &decl.name, &decl.type_params, ty);
+            if bindings.validate_only {
+                if !self.validate_nominal_bindings(
+                    &decl.name,
+                    &decl.type_params,
+                    true,
+                    ty,
+                    bindings,
+                ) {
+                    return Type::Error;
+                }
+                return Type::Enum(symbol);
+            }
+            return self.resolve_nominal_instance(
+                symbol,
+                &decl.name,
+                &decl.type_params,
+                ty,
+                bindings,
+            );
         }
         // User declarations, including generic structs handled above,
         // shadow the compiler-known `Option[T]` fallback (ADR-016).
@@ -2709,7 +3039,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             };
             if args.len() != 1 {
                 for arg in args {
-                    let _ = self.resolve_type(arg, false);
+                    let _ = self.resolve_type_with(arg, false, bindings);
                 }
                 self.error(
                     DiagnosticCode::UNKNOWN_TYPE,
@@ -2730,13 +3060,20 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 );
                 return Type::Error;
             }
-            let payload = self.resolve_type(arg, false);
+            let payload = self.resolve_type_with(arg, false, bindings);
             if payload.is_error() {
-                return Type::Error;
+                return if bindings.validate_only {
+                    Self::validation_enum_type()
+                } else {
+                    Type::Error
+                };
             }
             if self.is_resource_ty(payload) {
                 self.error_resource_storage(payload, arg.span, "an `Option` payload");
                 return Type::Error;
+            }
+            if bindings.validate_only {
+                return Self::validation_enum_type();
             }
             return self.intern_option(payload, ty.span);
         }
@@ -2768,7 +3105,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     if index == 0 && is_bare_void_type(arg) {
                         continue;
                     }
-                    let _ = self.resolve_type(arg, false);
+                    let _ = self.resolve_type_with(arg, false, bindings);
                 }
                 self.error(
                     DiagnosticCode::UNKNOWN_TYPE,
@@ -2785,7 +3122,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             let ok_ty = if is_bare_void_type(ok_arg) {
                 Type::void()
             } else {
-                self.resolve_type(ok_arg, false)
+                self.resolve_type_with(ok_arg, false, bindings)
             };
             if is_bare_void_type(err_arg) {
                 self.error(
@@ -2796,7 +3133,23 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 );
                 return Type::Error;
             }
-            let err_ty = self.resolve_type(err_arg, false);
+            let err_ty = self.resolve_type_with(err_arg, false, bindings);
+            if bindings.validate_only {
+                let mut resource_payload = false;
+                if self.is_resource_ty(ok_ty) {
+                    self.error_resource_storage(ok_ty, ok_arg.span, "a `Result` success payload");
+                    resource_payload = true;
+                }
+                if self.is_resource_ty(err_ty) {
+                    self.error_resource_storage(err_ty, err_arg.span, "a `Result` error payload");
+                    resource_payload = true;
+                }
+                return if resource_payload {
+                    Type::Error
+                } else {
+                    Self::validation_enum_type()
+                };
+            }
             if ok_ty.is_error() || err_ty.is_error() {
                 return Type::Error;
             }
@@ -2822,7 +3175,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         if ty.name.name == "InputError" {
             if let Some(args) = &ty.type_args {
                 for arg in args {
-                    let _ = self.resolve_type(arg, false);
+                    let _ = self.resolve_type_with(arg, false, bindings);
                 }
                 self.error(
                     DiagnosticCode::UNKNOWN_TYPE,
@@ -2835,7 +3188,11 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 );
                 return Type::Error;
             }
-            return self.intern_input_error(ty.span);
+            return if bindings.validate_only {
+                Self::validation_enum_type()
+            } else {
+                self.intern_input_error(ty.span)
+            };
         }
         // Compiler-provided OS enums (ADR-029): available in type
         // position everywhere, even without imports, and reserved
@@ -2845,7 +3202,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         if let Some(os) = os_enum_from_name(&ty.name.name) {
             if let Some(args) = &ty.type_args {
                 for arg in args {
-                    let _ = self.resolve_type(arg, false);
+                    let _ = self.resolve_type_with(arg, false, bindings);
                 }
                 self.error(
                     DiagnosticCode::UNKNOWN_TYPE,
@@ -2860,7 +3217,11 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 );
                 return Type::Error;
             }
-            return self.intern_os_enum(os, ty.span);
+            return if bindings.validate_only {
+                Self::validation_enum_type()
+            } else {
+                self.intern_os_enum(os, ty.span)
+            };
         }
         // Compiler-provided `JsonError` (ADR-030): available in type
         // position everywhere, even without imports, and reserved
@@ -2870,7 +3231,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         if ty.name.name == "JsonError" {
             if let Some(args) = &ty.type_args {
                 for arg in args {
-                    let _ = self.resolve_type(arg, false);
+                    let _ = self.resolve_type_with(arg, false, bindings);
                 }
                 self.error(
                     DiagnosticCode::UNKNOWN_TYPE,
@@ -2883,7 +3244,11 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 );
                 return Type::Error;
             }
-            return self.intern_json_error(ty.span);
+            return if bindings.validate_only {
+                Self::validation_enum_type()
+            } else {
+                self.intern_json_error(ty.span)
+            };
         }
         // Sealed owned types (ADR-029/ADR-030/ADR-031):
         // `Arguments`, `ProcessOutput`, `JsonValue` and `Child`
@@ -2902,7 +3267,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         if let Some(sealed_ty) = sealed_type_from_name(&ty.name.name) {
             if let Some(args) = &ty.type_args {
                 for arg in args {
-                    let _ = self.resolve_type(arg, false);
+                    let _ = self.resolve_type_with(arg, false, bindings);
                 }
                 self.error(
                     DiagnosticCode::UNKNOWN_TYPE,
@@ -2921,7 +3286,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         }
         if let Some(args) = &ty.type_args {
             for arg in args {
-                let _ = self.resolve_type(arg, false);
+                let _ = self.resolve_type_with(arg, false, bindings);
             }
             if ty.name.name == "Option" {
                 self.error(
@@ -2977,9 +3342,339 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         }
     }
 
+    fn validation_enum_type() -> Type {
+        Type::Enum(SymbolId::from_index(u32::MAX as usize))
+    }
+
+    fn validation_array_type(
+        &mut self,
+        element: Type,
+        element_expr: &TypeExpr,
+        length: usize,
+        span: SourceSpan,
+        bindings: &TypeBindings<'_>,
+    ) -> Type {
+        if element.is_error() {
+            return Type::Error;
+        }
+        if self.is_resource_ty(element) {
+            self.error_resource_storage(element, element_expr.span, "an array element");
+            return Type::Error;
+        }
+        let array_element = match element {
+            Type::Primitive(primitive) if primitive != Primitive::Void => {
+                ArrayElement::Primitive(primitive)
+            }
+            Type::Struct(symbol) => ArrayElement::Struct(symbol),
+            _ => {
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    "array element type must be a primitive or struct type",
+                    element_expr.span,
+                );
+                return Type::Error;
+            }
+        };
+        let element_layout = match array_element {
+            ArrayElement::Primitive(primitive) => Some(primitive.layout()),
+            ArrayElement::Struct(symbol) => match self.info.struct_by_symbol(symbol) {
+                Some(info) => Some(info.layout),
+                None => match self.validation_layout(element_expr, bindings) {
+                    Some(Ok(layout)) => Some(layout),
+                    Some(Err(message)) => {
+                        self.error(DiagnosticCode::LITERAL_OUT_OF_RANGE, message, span);
+                        return Type::Error;
+                    }
+                    None => None,
+                },
+            },
+        };
+        if !self.validate_array_layout_value(element_layout, length, span) {
+            return Type::Error;
+        }
+        Type::Array {
+            element: array_element,
+            length,
+        }
+    }
+
+    fn validation_type(&self, ty: &TypeExpr, bindings: &TypeBindings<'_>) -> Option<Type> {
+        if let Some(array) = &ty.array {
+            return Some(Type::Array {
+                element: ArrayElement::Primitive(Primitive::Bool),
+                length: array.length,
+            });
+        }
+        if ty.name.name == "Self" {
+            return bindings.self_type.filter(|ty| !ty.is_error());
+        }
+        if let Some(index) = bindings
+            .params
+            .iter()
+            .position(|param| param.name == ty.name.name)
+        {
+            return bindings
+                .args
+                .get(index)
+                .copied()
+                .filter(|ty| !ty.is_error());
+        }
+        if let Some(primitive) = Primitive::from_name(&ty.name.name) {
+            return Some(Type::Primitive(primitive));
+        }
+        if let Some(symbol) = self.struct_symbols.get(&ty.name.name).copied() {
+            return Some(Type::Struct(symbol));
+        }
+        if let Some(symbol) = self.enum_symbols.get(&ty.name.name).copied() {
+            return Some(Type::Enum(symbol));
+        }
+        if ty.name.name == "Option"
+            || ty.name.name == "Result"
+            || ty.name.name == "InputError"
+            || ty.name.name == "JsonError"
+            || os_enum_from_name(&ty.name.name).is_some()
+        {
+            return Some(Self::validation_enum_type());
+        }
+        sealed_type_from_name(&ty.name.name)
+    }
+
+    fn validation_layout(
+        &self,
+        ty: &TypeExpr,
+        bindings: &TypeBindings<'_>,
+    ) -> Option<Result<Layout, String>> {
+        if let Some(array) = &ty.array {
+            let element = match self.validation_layout(&array.element, bindings)? {
+                Ok(layout) => layout,
+                Err(message) => return Some(Err(message)),
+            };
+            return Some(
+                array_layout(element, array.length)
+                    .map_err(|_| "array layout overflows the target size".to_owned()),
+            );
+        }
+        if ty.name.name == "Self" {
+            let ty = bindings.self_type.filter(|ty| !ty.is_error())?;
+            return self.info.layout_of(ty).map(Ok);
+        }
+        if let Some(index) = bindings
+            .params
+            .iter()
+            .position(|param| param.name == ty.name.name)
+        {
+            let ty = bindings
+                .args
+                .get(index)
+                .copied()
+                .filter(|ty| !ty.is_error())?;
+            return self.info.layout_of(ty).map(Ok);
+        }
+        if let Some(primitive) = Primitive::from_name(&ty.name.name) {
+            return Some(Ok(primitive.layout()));
+        }
+        if let Some(symbol) = self.struct_symbols.get(&ty.name.name).copied() {
+            if let Some(decl) = self.struct_templates.get(&symbol).copied() {
+                let args = ty.type_args.as_deref().unwrap_or_default();
+                if args.len() != decl.type_params.len() {
+                    return None;
+                }
+                let mut layouts = Vec::with_capacity(decl.fields.len());
+                for field in &decl.fields {
+                    let layout = if let Some(index) = decl
+                        .type_params
+                        .iter()
+                        .position(|param| param.name == field.ty.name.name)
+                    {
+                        match self.validation_layout(&args[index], bindings)? {
+                            Ok(layout) => layout,
+                            Err(message) => return Some(Err(message)),
+                        }
+                    } else if field.ty.array.is_none() && field.ty.type_args.is_none() {
+                        Primitive::from_name(&field.ty.name.name)?.layout()
+                    } else {
+                        return None;
+                    };
+                    layouts.push(layout);
+                }
+                return Some(
+                    crate::layout::struct_layout(&layouts)
+                        .map(|(layout, _)| layout)
+                        .map_err(|_| "struct size overflows the target".to_owned()),
+                );
+            }
+            return self
+                .info
+                .struct_by_symbol(symbol)
+                .map(|info| Ok(info.layout));
+        }
+        if let Some(symbol) = self.enum_symbols.get(&ty.name.name).copied() {
+            if let Some((decl, _)) = self.enum_templates.get(&symbol).cloned() {
+                let args = ty.type_args.as_deref().unwrap_or_default();
+                if args.len() != decl.type_params.len() {
+                    return None;
+                }
+                let mut payloads = Vec::with_capacity(decl.variants.len());
+                for variant in &decl.variants {
+                    let mut payload = Vec::with_capacity(variant.payload.len());
+                    for payload_ty in &variant.payload {
+                        let resolved = if let Some(index) = decl
+                            .type_params
+                            .iter()
+                            .position(|param| param.name == payload_ty.name.name)
+                        {
+                            self.validation_type(&args[index], bindings)?
+                        } else {
+                            self.validation_type(payload_ty, bindings)?
+                        };
+                        payload.push(resolved);
+                    }
+                    payloads.push(payload);
+                }
+                return Some(match enum_layout_from_payloads(&payloads) {
+                    Ok((layout, _, _)) => Ok(layout),
+                    Err(LayoutCheckError::Layout(message)) => Err(message),
+                    Err(LayoutCheckError::Cycle { name }) => {
+                        Err(format!("enum layout cycle involving `{name}`"))
+                    }
+                });
+            }
+            return self.info.enum_by_symbol(symbol).map(|info| Ok(info.layout));
+        }
+        if ty.name.name == "Option"
+            && !self.struct_symbols.contains_key("Option")
+            && !self.enum_symbols.contains_key("Option")
+        {
+            let args = ty.type_args.as_deref().unwrap_or_default();
+            let [payload] = args else {
+                return None;
+            };
+            let payload = self.validation_type(payload, bindings)?;
+            if payload == Type::Primitive(Primitive::Void) {
+                return None;
+            }
+            return Some(match enum_layout_from_payloads(&[vec![], vec![payload]]) {
+                Ok((layout, _, _)) => Ok(layout),
+                Err(LayoutCheckError::Layout(message)) => Err(message),
+                Err(LayoutCheckError::Cycle { name }) => {
+                    Err(format!("enum layout cycle involving `{name}`"))
+                }
+            });
+        }
+        if ty.name.name == "Result"
+            && !self.struct_symbols.contains_key("Result")
+            && !self.enum_symbols.contains_key("Result")
+        {
+            let args = ty.type_args.as_deref().unwrap_or_default();
+            let [ok, err] = args else {
+                return None;
+            };
+            let ok = self.validation_type(ok, bindings)?;
+            let err = self.validation_type(err, bindings)?;
+            let ok_payload = if ok == Type::Primitive(Primitive::Void) {
+                Vec::new()
+            } else {
+                vec![ok]
+            };
+            return Some(match enum_layout_from_payloads(&[ok_payload, vec![err]]) {
+                Ok((layout, _, _)) => Ok(layout),
+                Err(LayoutCheckError::Layout(message)) => Err(message),
+                Err(LayoutCheckError::Cycle { name }) => {
+                    Err(format!("enum layout cycle involving `{name}`"))
+                }
+            });
+        }
+        if let Some(layout) = compiler_enum_layout(&ty.name.name) {
+            return Some(layout);
+        }
+        sealed_type_from_name(&ty.name.name).map(|_| Ok(Layout { size: 8, align: 8 }))
+    }
+
+    fn validate_nominal_bindings(
+        &mut self,
+        name: &Ident,
+        type_params: &[Ident],
+        is_enum: bool,
+        ty: &TypeExpr,
+        bindings: &TypeBindings<'_>,
+    ) -> bool {
+        let arity = type_params.len();
+        let args = ty.type_args.as_deref().unwrap_or_default();
+        if args.len() != arity {
+            self.error(
+                DiagnosticCode::INVALID_GENERIC,
+                format!(
+                    "`{}` expects {} type arguments, found {}",
+                    name.name,
+                    arity,
+                    args.len()
+                ),
+                ty.span,
+            );
+            return false;
+        }
+        let mut valid = true;
+        for arg in args {
+            let resolved = self.resolve_type_with(arg, false, bindings);
+            if self.is_resource_ty(resolved) {
+                self.error_resource_storage(resolved, arg.span, "a generic type argument");
+                valid = false;
+            }
+        }
+        if let Some(layout) = self.validation_layout(ty, bindings) {
+            match layout {
+                Ok(layout) if layout.size > MAX_AGGREGATE_BYTES => {
+                    if is_enum {
+                        self.error(
+                            DiagnosticCode::ENUM_ERROR,
+                            format!(
+                                "enum size {} exceeds the Phase 2 limit of {MAX_AGGREGATE_BYTES} bytes",
+                                layout.size
+                            ),
+                            ty.span,
+                        );
+                    } else {
+                        self.error(
+                            DiagnosticCode::STRUCT_ERROR,
+                            "generic struct exceeds the maximum layout size",
+                            ty.span,
+                        );
+                    }
+                    valid = false;
+                }
+                Ok(_) => {}
+                Err(message) => {
+                    let code = if is_enum {
+                        DiagnosticCode::ENUM_ERROR
+                    } else {
+                        DiagnosticCode::STRUCT_ERROR
+                    };
+                    self.error(code, message, ty.span);
+                    valid = false;
+                }
+            }
+        }
+        valid
+    }
+
     fn validate_array_layout(
         &mut self,
         element: ArrayElement,
+        length: usize,
+        span: SourceSpan,
+    ) -> bool {
+        let element_layout = match element {
+            ArrayElement::Primitive(primitive) => Some(primitive.layout()),
+            ArrayElement::Struct(symbol) => {
+                self.info.struct_by_symbol(symbol).map(|info| info.layout)
+            }
+        };
+        self.validate_array_layout_value(element_layout, length, span)
+    }
+
+    fn validate_array_layout_value(
+        &mut self,
+        element_layout: Option<Layout>,
         length: usize,
         span: SourceSpan,
     ) -> bool {
@@ -2993,12 +3688,6 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             );
             return false;
         }
-        let element_layout = match element {
-            ArrayElement::Primitive(primitive) => Some(primitive.layout()),
-            ArrayElement::Struct(symbol) => {
-                self.info.struct_by_symbol(symbol).map(|info| info.layout)
-            }
-        };
         let Some(element_layout) = element_layout else {
             // Struct layouts are not available yet while resolving struct field
             // types; the struct layout pass validates the aggregate size.
@@ -3267,11 +3956,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         let Some(symbol) = self.resolution.symbol_at(ident.span) else {
             return false;
         };
-        self.resolution
-            .symbols()
-            .get(symbol)
-            .is_some_and(|entry| entry.kind == SymbolKind::Function)
-            && self.predicate_helpers.contains(&symbol)
+        self.resolution.symbols().get(symbol).is_some_and(|entry| {
+            entry.kind == SymbolKind::Function
+                && self.predicate_helpers.contains(&symbol)
+                && entry
+                    .span
+                    .is_some_and(|declaration| declaration.file() == callee.span.file())
+        })
     }
 
     /// Whether `callee` resolves by identity to a compiler builtin.
@@ -3458,7 +4149,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.collect_contract_calls(object, spans, resource_spans, visited);
                 self.collect_contract_calls(index, spans, resource_spans, visited);
             }
-            ExprKind::StructLit { type_name, fields } => {
+            ExprKind::StructLit {
+                type_name, fields, ..
+            } => {
                 // ADR-021: constructing a resource in a predicate would
                 // run its destruction hook on cleanup, an effect, so it
                 // is impure exactly like a call (E2013/E2020 via the
@@ -3746,7 +4439,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         let mut stack = vec![expr];
         while let Some(expr) = stack.pop() {
             match &expr.kind {
-                ExprKind::StructLit { type_name, fields } => {
+                ExprKind::StructLit {
+                    type_name, fields, ..
+                } => {
                     if let Some(symbol) = self.struct_symbols.get(&type_name.name).copied() {
                         events.push(SelectEvent {
                             symbol,
@@ -3964,7 +4659,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     cap_expansion_path(object_path.max(index_path).saturating_add(1)),
                 )
             }
-            ExprKind::StructLit { type_name, fields } => {
+            ExprKind::StructLit {
+                type_name, fields, ..
+            } => {
                 let mut size = 1usize;
                 let mut path = 1usize;
                 for field in fields {
@@ -4028,7 +4725,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         while let Some((expr, prefix)) = stack.pop() {
             let here = prefix.saturating_add(1);
             match &expr.kind {
-                ExprKind::StructLit { type_name, fields } => {
+                ExprKind::StructLit {
+                    type_name, fields, ..
+                } => {
                     for (symbol, index, _default) in self.selected_defaults(type_name, fields) {
                         let (_, child_path) =
                             costs.get(&(symbol, index)).copied().unwrap_or((0, 0));
@@ -4333,7 +5032,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         total: &mut usize,
     ) -> Option<SourceSpan> {
         match &expr.kind {
-            ExprKind::StructLit { type_name, fields } => {
+            ExprKind::StructLit {
+                type_name, fields, ..
+            } => {
                 // Charge this literal's own selections first, in field
                 // declaration order, stopping as soon as the budget breaks.
                 if let Some(symbol) = self.struct_symbols.get(&type_name.name).copied()
@@ -5589,19 +6290,26 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         let mut operand_base = 0usize;
         match &callee.kind {
             ExprKind::Member { object, field } => {
-                let Some(Type::Struct(symbol)) = self.place_type(object) else {
-                    return;
-                };
-                let Some(method) = self
-                    .info
-                    .struct_by_symbol(symbol)
-                    .and_then(|info| info.methods.get(&field.name))
-                else {
-                    return;
-                };
-                let mode = match method.receiver {
-                    Some(yom_ast::ReceiverMode::Mut) => ParamMode::MutReceiver,
-                    _ => ParamMode::Read,
+                let mode = if let Some(receiver_mode) = self
+                    .template_method_receivers
+                    .get(&(object.span, field.name.clone()))
+                    .copied()
+                {
+                    match receiver_mode {
+                        yom_ast::ReceiverMode::Mut => ParamMode::MutReceiver,
+                        yom_ast::ReceiverMode::Value => ParamMode::Read,
+                    }
+                } else {
+                    let Some(method) = self
+                        .place_type(object)
+                        .and_then(|ty| self.receiver_method(ty, &field.name))
+                    else {
+                        return;
+                    };
+                    match method.receiver {
+                        Some(yom_ast::ReceiverMode::Mut) => ParamMode::MutReceiver,
+                        _ => ParamMode::Read,
+                    }
                 };
                 operand_base = 1;
                 self.collect_read_roots(object, 0, &mut read_roots);
@@ -5718,19 +6426,6 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         operand_index: usize,
         out: &mut Vec<(SymbolId, SourceSpan, usize)>,
     ) {
-        fn is_handle(ty: Type) -> bool {
-            matches!(
-                ty,
-                Type::Struct(_)
-                    | Type::Enum(_)
-                    | Type::Arguments
-                    | Type::ProcessOutput
-                    | Type::JsonValue
-                    | Type::Child
-                    | Type::Array { .. }
-                    | Type::Primitive(Primitive::String | Primitive::Buffer)
-            )
-        }
         match &expr.kind {
             ExprKind::Name(ident) => {
                 if let Some(symbol) = self.resolution.symbol_at(ident.span)
@@ -5746,8 +6441,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 // computed indices inside the object chain always
                 // count as reads (review R3.1), even when the whole
                 // projection is a completed scalar load.
-                if let Some(ty) = self.info.expr_type(expr.span)
-                    && is_handle(ty)
+                if self.is_handle_projection(expr)
                     && let Some(root) = self.place_root(expr)
                 {
                     out.push((root, expr.span, operand_index));
@@ -5755,8 +6449,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.collect_place_indices(object, operand_index, out);
             }
             ExprKind::Index { object, index } => {
-                if let Some(ty) = self.info.expr_type(expr.span)
-                    && is_handle(ty)
+                if self.is_handle_projection(expr)
                     && let Some(root) = self.place_root(expr)
                 {
                     out.push((root, expr.span, operand_index));
@@ -5956,18 +6649,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     return Some(root);
                 }
                 let ty = self.place_type(operand)?;
-                let is_handle = matches!(
-                    ty,
-                    Type::Struct(_)
-                        | Type::Enum(_)
-                        | Type::Arguments
-                        | Type::ProcessOutput
-                        | Type::JsonValue
-                        | Type::Child
-                        | Type::Array { .. }
-                        | Type::Primitive(Primitive::String | Primitive::Buffer)
-                );
-                if is_handle || argument_mode(expr) == ParamMode::Mut {
+                if is_handle_type(ty) || argument_mode(expr) == ParamMode::Mut {
                     Some(root)
                 } else {
                     None
@@ -5986,27 +6668,15 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         if !matches!(expr.kind, ExprKind::Member { .. } | ExprKind::Index { .. }) {
             return None;
         }
-        let Some(ty) = self.info.expr_type(expr.span) else {
-            // A symbolic field may remain borrowed until the call completes.
-            return self
-                .place_root(expr)
-                .filter(|id| self.symbolic_roots.contains(id));
-        };
-        let is_handle = matches!(
-            ty,
-            Type::Struct(_)
-                | Type::Enum(_)
-                | Type::Arguments
-                | Type::ProcessOutput
-                | Type::JsonValue
-                | Type::Child
-                | Type::Array { .. }
-                | Type::Primitive(Primitive::String | Primitive::Buffer)
-        );
-        if !is_handle {
+        if !self.is_handle_projection(expr) {
             return None;
         }
         self.place_root(expr)
+    }
+
+    fn is_handle_projection(&self, expr: &Expr) -> bool {
+        self.symbolic_projections.contains(&expr.span)
+            || self.info.expr_type(expr.span).is_some_and(is_handle_type)
     }
 
     /// Returns the root binding symbol of a place expression, following
@@ -6121,13 +6791,22 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         }
     }
 
+    fn receiver_method(&self, ty: Type, name: &str) -> Option<&MethodInfo> {
+        match ty {
+            Type::Struct(id) => self.info.struct_by_symbol(id)?.methods.get(name),
+            _ => self.non_struct_methods.get(&ty)?.get(name),
+        }
+    }
+
     fn is_mut_method_receiver(&self, object: &Expr, field: &str) -> bool {
-        let Some(Type::Struct(symbol)) = self.place_type(object) else {
-            return false;
-        };
-        self.info
-            .struct_by_symbol(symbol)
-            .and_then(|info| info.methods.get(field))
+        if let Some(receiver_mode) = self
+            .template_method_receivers
+            .get(&(object.span, field.to_owned()))
+        {
+            return *receiver_mode == yom_ast::ReceiverMode::Mut;
+        }
+        self.place_type(object)
+            .and_then(|ty| self.receiver_method(ty, field))
             .is_some_and(|method| method.receiver == Some(yom_ast::ReceiverMode::Mut))
     }
 
@@ -6228,12 +6907,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                         .get(&placeholder)
                         .map(|signature| signature.params.len());
                 }
-                let Type::Struct(symbol) = self.place_type(object)? else {
-                    return None;
-                };
-                self.info
-                    .struct_by_symbol(symbol)
-                    .and_then(|info| info.methods.get(&field.name))
+                self.receiver_method(self.place_type(object)?, &field.name)
                     .map(|method| method.params.len())
             }
             _ => None,
@@ -6427,9 +7101,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     }
                 }
             }
-            ExprKind::StructLit { type_name, fields } => {
-                self.infer_struct_literal(type_name, fields, expr.span, expected)
-            }
+            ExprKind::StructLit {
+                type_name, fields, ..
+            } => self.infer_struct_literal(type_name, fields, expr.span, expected),
             ExprKind::ArrayLit(elements) => self.infer_array_literal(elements, expected, expr.span),
             ExprKind::ArrayRepeat { value, count } => {
                 self.infer_array_repeat(value, *count, expected, expr.span)
@@ -8334,7 +9008,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             | SymbolKind::Function
             | SymbolKind::Struct
             | SymbolKind::Enum
-            | SymbolKind::Method => {
+            | SymbolKind::Trait
+            | SymbolKind::Method
+            | SymbolKind::TraitMethod => {
                 self.error(
                     DiagnosticCode::INVALID_CALL,
                     format!(
@@ -8875,19 +9551,82 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     return return_type;
                 }
                 let object_ty = self.infer_expr(object, None);
+                let protocol_candidate = if matches!(object_ty, Type::Primitive(_)) {
+                    self.protocol_primitive_method(object_ty, &field.name, span)
+                } else {
+                    None
+                };
                 match object_ty {
-                    Type::Struct(struct_symbol) => {
-                        let method = self
-                            .info
-                            .struct_by_symbol(struct_symbol)
-                            .and_then(|info| info.methods.get(&field.name))
-                            .cloned();
-                        let Some(method) = method else {
+                    Type::Struct(_) | Type::Enum(_) | Type::Primitive(_)
+                        if matches!(object_ty, Type::Struct(_))
+                            || self.receiver_method(object_ty, &field.name).is_some()
+                            || protocol_candidate.is_some() =>
+                    {
+                        let attach_failed = if let Type::Struct(id) = object_ty {
+                            self.attach_impl_method(id, &field.name, span)
+                        } else {
+                            false
+                        };
+                        let mut candidates = self
+                            .trait_method_candidates
+                            .get(&(object_ty, field.name.clone()))
+                            .cloned()
+                            .unwrap_or_default();
+                        if let Some(candidate) = protocol_candidate {
+                            candidates.push(candidate);
+                        }
+                        let method = if !candidates.is_empty() {
+                            let caller = span.file();
+                            let visible = candidates
+                                .into_iter()
+                                .filter(|(trait_symbol, _)| {
+                                    self.trait_visible_to(*trait_symbol, caller)
+                                })
+                                .collect::<Vec<_>>();
+                            if visible.len() > 1 {
+                                self.error(
+                                    DiagnosticCode::AMBIGUOUS_METHOD,
+                                    format!(
+                                        "ambiguous call to method `{}` on `{}`; multiple trait implementations provide it",
+                                        field.name,
+                                        self.display_type(object_ty)
+                                    ),
+                                    span,
+                                );
+                                for arg in args {
+                                    let _ = self.infer_expr(arg, None);
+                                }
+                                return Type::Error;
+                            }
+                            visible.first().map(|(_, method)| method.clone())
+                        } else if self
+                            .ambiguous_methods
+                            .contains(&(object_ty, field.name.clone()))
+                        {
                             self.error(
-                                DiagnosticCode::INVALID_CALL,
-                                format!("struct has no method `{}`", field.name),
-                                field.span,
+                                DiagnosticCode::AMBIGUOUS_METHOD,
+                                format!(
+                                    "ambiguous call to method `{}` on `{}`; multiple trait implementations provide it",
+                                    field.name,
+                                    self.display_type(object_ty)
+                                ),
+                                span,
                             );
+                            for arg in args {
+                                let _ = self.infer_expr(arg, None);
+                            }
+                            return Type::Error;
+                        } else {
+                            self.receiver_method(object_ty, &field.name).cloned()
+                        };
+                        let Some(method) = method else {
+                            if !attach_failed {
+                                self.error(
+                                    DiagnosticCode::INVALID_CALL,
+                                    format!("struct has no method `{}`", field.name),
+                                    field.span,
+                                );
+                            }
                             for arg in args {
                                 let _ = self.infer_expr(arg, None);
                             }
@@ -9168,7 +9907,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             | SymbolKind::Result
             | SymbolKind::Struct
             | SymbolKind::Enum
+            | SymbolKind::Trait
             | SymbolKind::Method
+            | SymbolKind::TraitMethod
             | SymbolKind::Module => {
                 self.error(
                     DiagnosticCode::INVALID_CALL,
@@ -9284,7 +10025,10 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 check_arity(self, 1);
                 for arg in args {
                     let arg_ty = self.infer_expr(arg, None);
-                    if !arg_ty.is_error() && !arg_ty.is_printable() {
+                    if !arg_ty.is_error()
+                        && !arg_ty.is_printable()
+                        && !self.record_display_builtin(arg_ty, span, arg.span)
+                    {
                         let arg_display = self.display_type(arg_ty);
                         self.error(
                             DiagnosticCode::INVALID_CALL,
@@ -9452,7 +10196,15 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             "to_string" => {
                 check_arity(self, 1);
                 if let Some(arg) = args.first() {
-                    let _ = self.infer_expr(arg, Some(Type::int()));
+                    let arg_ty = self.infer_expr(arg, None);
+                    if !arg_ty.is_error() && !self.record_display_builtin(arg_ty, span, arg.span) {
+                        let arg_display = self.display_type(arg_ty);
+                        self.error(
+                            DiagnosticCode::TYPE_MISMATCH,
+                            format!("`to_string` expects a `Display` value, found `{arg_display}`"),
+                            arg.span,
+                        );
+                    }
                 }
                 for arg in args.iter().skip(1) {
                     let _ = self.infer_expr(arg, None);
@@ -9709,6 +10461,21 @@ fn is_bare_void_type(ty: &yom_ast::TypeExpr) -> bool {
     ty.array.is_none() && ty.type_args.is_none() && ty.name.name == "void"
 }
 
+/// Types whose value is a live handle for borrow-overlap purposes.
+fn is_handle_type(ty: Type) -> bool {
+    matches!(
+        ty,
+        Type::Struct(_)
+            | Type::Enum(_)
+            | Type::Arguments
+            | Type::ProcessOutput
+            | Type::JsonValue
+            | Type::Child
+            | Type::Array { .. }
+            | Type::Primitive(Primitive::String | Primitive::Buffer)
+    )
+}
+
 /// The operand expression under an explicit `mut`/`move` argument
 /// wrapper, or the expression itself for a plain argument.
 fn unwrap_argument(expr: &Expr) -> &Expr {
@@ -9788,6 +10555,29 @@ fn enum_layout_from_payloads(
         )));
     }
     Ok((Layout { size, align }, payload_offset, all_offsets))
+}
+
+/// Physical layout of a compiler-provided enum without interning metadata.
+fn compiler_enum_layout(name: &str) -> Option<Result<Layout, String>> {
+    let payloads: Vec<Vec<Type>> = if name == "InputError" {
+        vec![Vec::new(); INPUT_ERROR_VARIANTS.len()]
+    } else if name == "JsonError" {
+        (0..JSON_ERROR_VARIANTS.len())
+            .map(json_error_variant_payload)
+            .collect()
+    } else {
+        let os = os_enum_from_name(name)?;
+        (0..os.variants().len())
+            .map(|tag| os_variant_payload(os, tag))
+            .collect()
+    };
+    Some(match enum_layout_from_payloads(&payloads) {
+        Ok((layout, _, _)) => Ok(layout),
+        Err(LayoutCheckError::Layout(message)) => Err(message),
+        Err(LayoutCheckError::Cycle { name }) => {
+            Err(format!("enum layout cycle involving `{name}`"))
+        }
+    })
 }
 
 fn type_layout_and_copy(

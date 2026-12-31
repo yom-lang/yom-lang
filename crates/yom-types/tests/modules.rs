@@ -7,7 +7,8 @@ use std::collections::HashMap;
 use yom_lexer::lex;
 use yom_parser::parse;
 use yom_resolve::{
-    ImportedModule, ModuleExport, SymbolId, resolve_module, resolve_module_with_imports,
+    ImportedModule, ModuleExport, ModuleExportKind, SymbolId, resolve_module,
+    resolve_module_with_imports,
 };
 use yom_source::{SourceMap, SourceSpan};
 use yom_types::{FunctionInfo, TypeCheckResult, check_module_with_external};
@@ -51,6 +52,7 @@ fn checked_entry(entry_source: &str) -> Pipeline {
                     .symbol_at(function.name.span)
                     .expect("export symbol"),
                 span: function.name.span,
+                kind: ModuleExportKind::Function,
             })
             .collect(),
     };

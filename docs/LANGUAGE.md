@@ -666,11 +666,16 @@ This prints `3`, `Total (cents): -42`, then `middle`.
   to a projected field array such as `len(holder.values)` it returns
   that field array's count. `string_len` and `buffer_len` are unchanged
   and separate.
-- `to_string(n) -> string` reads one `int` and returns an owned decimal
-  string: minimal ASCII digits, no grouping, padding or plus sign, `0`
-  for zero and a leading minus for negatives including
-  `-9223372036854775808`. The result follows ordinary ownership
-  (concatenation, return, `take` transfer, automatic drop).
+- `to_string(x) -> string` reads one `Display` value (`int` widths,
+  `string`, `bool`, floats and user types implementing `Display`) and
+  returns a newly owned string. Integer values use decimal digits without
+  grouping, padding or a plus sign (`-9223372036854775808` included);
+  `bool` uses `true`/`false`; floats use canonical `%g` formatting;
+  `string` is cloned; user `Display` values call `to_text` once. A
+  non-`Display` argument is `E2005`. The result follows ordinary ownership
+  (concatenation, return, `take` transfer, automatic drop). `print(x)`
+  likewise accepts `Display` values, calling `to_text` once for user types,
+  with no implicit string conversion anywhere else.
 - `else if cond:` is the nested `if` inside `else:` spelled without the
   extra indentation. Conditions evaluate once in order until one
   succeeds; each arm has its own scope; legacy nested `else:` blocks

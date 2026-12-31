@@ -63,6 +63,12 @@ pub enum Keyword {
     Match,
     /// `case` (one match arm; P3.07)
     Case,
+    /// `trait` (trait declaration; ADR-032)
+    Trait,
+    /// `impl` (trait implementation; ADR-032)
+    Impl,
+    /// `extends` (supertrait list; ADR-032)
+    Extends,
 }
 
 impl Keyword {
@@ -97,6 +103,9 @@ impl Keyword {
             "self" => Some(Self::SelfParam),
             "match" => Some(Self::Match),
             "case" => Some(Self::Case),
+            "trait" => Some(Self::Trait),
+            "impl" => Some(Self::Impl),
+            "extends" => Some(Self::Extends),
             _ => None,
         }
     }
@@ -132,6 +141,9 @@ impl Keyword {
             Self::SelfParam => "self",
             Self::Match => "match",
             Self::Case => "case",
+            Self::Trait => "trait",
+            Self::Impl => "impl",
+            Self::Extends => "extends",
         }
     }
 }

@@ -2,7 +2,7 @@
   "id": "P4.19",
   "phase": 4,
   "title": "Generic and trait contracts",
-  "status": "pending",
+  "status": "in_progress",
   "dependencies": [
     "P4.18"
   ],
@@ -32,10 +32,18 @@
     "Independent review accepted"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild --profile check",
+    "rbuild cargo test --locked -p yom-driver --test traits --test contracts --test checked_predicates --test project_traits --test generics",
+    "rbuild cargo test --release --locked -p yom-parser --test traits -p yom-resolve --test traits --test resolution -p yom-driver --test traits --test project_traits --test contracts",
+    "gh workflow run windows-native.yml --repo yom-lang/yom-lang --ref dx/alpha5"
+  ],
+  "fixtures": [
+    "Trait contract declaration checking (yom-types/src/check/contracts.rs): type-check trait method requires/ensures in universal context, including concrete scalar parameters/results, old/result, Result selectors and checked predicate helpers. Reject non-bool (E2012), impure calls (E2013), invalid selectors (E2027) and generic or Self-dependent predicates (E2032). Cover valid helper/selector/result/old trait contracts in yom-driver/tests/traits.rs.",
+    "Trait contract execution fixtures cover inherited clauses on concrete and generic implementations and cross-package implementations; runtime failures keep trait spans and concrete function names."
+  ],
+  "evidence": [
+    "Initial implementation in yom-types/src/check/contracts.rs and check.rs wiring: trait contracts are checked after checked predicate helpers are computed; plans are built after trait declarations and before generic body checking. Covered by trait_contracts_* tests including checked helpers, selectors, old/result mapping, non-bool, impure, generic result rejection, and cross-package Shape trait ensures result >= 0 in project_traits. Final full/release/native validation and independent review pending.",
+    "Completed at 68b62267e02dd4f2f074679081b22af1fd373cee: trait contracts are type-checked once in universal context using contract-resolved signature types. Concrete nominal instantiations intern their substituted layout; generic struct templates preserve identity with explicit concreteness tracking so nested templates such as Outer[Inner[T]] stay uninstantiated; Self and trait-parameter dependencies become the error type. Fixed primitive fields on concrete structs, concrete generic instances, generic/nested templates are accepted while whole generic/Self values and dependent fields report E2032; selectors require a syntactically unshadowed compiler Result[T, E]; invalid signature types report one root diagnostic. Tests in yom-driver/tests/traits.rs cover concrete/generic/nested fixed fields for parameters and results, concrete and generic implementations, dependent and Self rejection, selector validity/rejection, and single E2006. Independent reviews of 713ba91 and 35a393c returned CHANGES_REQUESTED; ac0eb12 and 68b6226 addressed all blocking findings; re-review of 68b6226 returned ACCEPT. Final validation on 68b6226: rbuild --profile check 20261231T090314Z-b7c6ee47577a passed; focused release 20261231T090314Z-e5871955a2fc passed; native https://github.com/yom-lang/yom-lang/actions/runs/52936191192 passed Linux 163890840250, Windows 163890840707 and comparison 163898327238. Optional follow-ups: partially concrete template fields such as Pair[int, T].first, invalid generic implementation contract cascades, caller_bound_keys 4096-state diagnostic cascade and cross-package negative runtime contract coverage."
   ],
   "review_required": true
 }

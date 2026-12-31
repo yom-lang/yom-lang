@@ -416,10 +416,16 @@ impl Parser<'_> {
                 self.make_expr(ExprKind::Name(application.name), application.span)
             }
             TokenKind::Identifier(name) => {
+                if self.starts_qualified_struct_literal() {
+                    let qualifier = self.expect_identifier("a module qualifier");
+                    self.expect_kind(&TokenKind::Dot, "`'.'` after module qualifier");
+                    let type_name = self.expect_identifier("a struct type name");
+                    return self.parse_struct_literal(Some(qualifier), type_name);
+                }
                 let span = self.bump().span;
                 let ident = Ident::new(name, span);
                 if self.check(&TokenKind::LBrace) {
-                    self.parse_struct_literal(ident)
+                    self.parse_struct_literal(None, ident)
                 } else {
                     self.make_expr(ExprKind::Name(ident), span)
                 }
@@ -492,7 +498,14 @@ impl Parser<'_> {
         }
     }
 
-    fn parse_struct_literal(&mut self, type_name: Ident) -> Expr {
+    fn starts_qualified_struct_literal(&self) -> bool {
+        matches!(self.peek(0).kind, TokenKind::Identifier(_))
+            && matches!(self.peek(1).kind, TokenKind::Dot)
+            && matches!(self.peek(2).kind, TokenKind::Identifier(_))
+            && matches!(self.peek(3).kind, TokenKind::LBrace)
+    }
+
+    fn parse_struct_literal(&mut self, qualifier: Option<Ident>, type_name: Ident) -> Expr {
         let open = self.bump(); // `{`
         let mut fields = Vec::new();
         if !self.check(&TokenKind::RBrace) {
@@ -525,8 +538,18 @@ impl Parser<'_> {
             .map(|token| token.span)
             .or_else(|| fields.last().map(|field| field.span))
             .unwrap_or(open.span);
-        let span = self.make_span(type_name.span.start(), end.end());
-        self.make_expr(ExprKind::StructLit { type_name, fields }, span)
+        let start = qualifier
+            .as_ref()
+            .map_or(type_name.span.start(), |qualifier| qualifier.span.start());
+        let span = self.make_span(start, end.end());
+        self.make_expr(
+            ExprKind::StructLit {
+                qualifier,
+                type_name,
+                fields,
+            },
+            span,
+        )
     }
 
     fn parse_array_literal(&mut self) -> Expr {

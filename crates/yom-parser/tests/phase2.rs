@@ -80,7 +80,10 @@ fn parses_struct_literals_array_literals_types_and_empty_arrays() {
     else {
         panic!("expected let");
     };
-    let ExprKind::StructLit { type_name, fields } = &value.kind else {
+    let ExprKind::StructLit {
+        type_name, fields, ..
+    } = &value.kind
+    else {
         panic!("expected struct literal");
     };
     assert_eq!(type_name.name, "Point");

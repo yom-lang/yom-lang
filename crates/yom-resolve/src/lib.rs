@@ -21,6 +21,6 @@ pub use resolve::{
 };
 pub use scope::ScopeStack;
 pub use symbol::{
-    ExternalFunction, ImportedModule, ModuleExport, Resolution, ResolvedImport, ResolvedName,
-    Symbol, SymbolId, SymbolKind, SymbolTable,
+    ExternalFunction, ImportedModule, ModuleExport, ModuleExportKind, Resolution, ResolutionPart,
+    ResolvedImport, ResolvedName, Symbol, SymbolId, SymbolKind, SymbolTable,
 };

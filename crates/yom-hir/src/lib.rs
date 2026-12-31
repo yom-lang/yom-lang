@@ -57,6 +57,9 @@ pub enum TemplateValue {
     Local(usize, SourceSpan),
     /// Direct call identified by its expression span.
     Call(SourceSpan, Vec<TemplateValue>),
+    /// `Display` `print(x)`: the target at this span is the resolved
+    /// `to_text` method called once before printing its string result.
+    Print(SourceSpan, Box<TemplateValue>),
     /// Explicit transfer or exclusive borrow, retaining the modifier span.
     Argument(SourceSpan, yom_ast::ParamMode, Box<TemplateValue>),
     /// Checked field selection on a nominal binding.

@@ -546,25 +546,26 @@ fn unary_and_binary_instructions_are_type_checked() {
         "main",
         Some(SymbolId::from_index(0)),
         Vec::new(),
-        vec![local(Type::bool(), false)],
+        vec![local(Type::bool(), false), string_local(), string_local()],
         vec![block(
-            vec![instruction(InstructionKind::Binary {
-                dest: lid(0),
-                op: BinaryOp::Lt,
-                operand_ty: Type::primitive(Primitive::String),
-                lhs: Operand::Const(ConstValue::String("a".to_owned())),
-                rhs: Operand::Const(ConstValue::String("b".to_owned())),
-            })],
+            vec![
+                make_string(1),
+                make_string(2),
+                instruction(InstructionKind::Binary {
+                    dest: lid(0),
+                    op: BinaryOp::Lt,
+                    operand_ty: Type::primitive(Primitive::String),
+                    lhs: Operand::Local(lid(1)),
+                    rhs: Operand::Local(lid(2)),
+                }),
+            ],
             TerminatorKind::Return {
                 value: Some(Operand::Local(lid(0))),
             },
         )],
         Type::bool(),
     );
-    expect_invalid(
-        &module_of(vec![string_ordering]),
-        "not valid for operand type `string`",
-    );
+    assert!(verify_module(&module_of(vec![string_ordering])).is_ok());
 }
 
 fn call_module(main_locals: Vec<MirLocal>, call: InstructionKind, return_type: Type) -> MirModule {
@@ -2897,7 +2898,7 @@ fn verifier_rejects_malformed_to_string_calls() {
     let bool_arg = everyday_call_main(
         vec![lid(0)],
         vec![
-            param_local(Type::bool(), ParamMode::Read),
+            param_local(Type::primitive(Primitive::Buffer), ParamMode::Read),
             local(Type::primitive(Primitive::String), false),
         ],
         vec![instruction(InstructionKind::Call {
