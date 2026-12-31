@@ -64,6 +64,10 @@ Read both logs in `../Yom-coordination` at session start, before overlapping
 changes and at handoffs. Follow its README for help, blockers and accepted
 revisions. YNI writes `yni.md` only. First exchange: YNI-001 → A5-001 → YNI-002.
 
+Isolated `ni/alpha5-yni` starts from `cc7c62c` × `896f42f`, simulation
+tree `a725f40e0584b976c0da29f9b4810bc0f95e00f5`. [Dispatcher](native/F02-02B.json)
+and [mixed Point controls](native/F02-02C.json) await combined interface review.
+
 `cc7c62c` × `b90844e` still conflicts only in `pipeline.rs` (simulation tree
 `f0cae2bc90077d0b095374061c8926b8d0323a14`). Rerun the same test on integrated sources.
 The sole textual conflict is `public_exports`. The automatically combined
