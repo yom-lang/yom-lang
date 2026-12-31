@@ -44,3 +44,24 @@ evidence on 62c56ff, not a candidate oracle after accepted keyword changes
 Require applicable Linux/Windows conformance and comparison on exact SHA,
 individual and combined independent acceptance. No Alpha merge before
 INT-02 accepted PIN, declaration agreement and fresh combined qualification.
+
+## Combined evidence
+
+Clean `73e32ae7a1e30efa8f6724039132cd613e902aeb` checkout-index, only
+the dedicated YomYNI01 config substituted. All listed commands passed:
+
+| rbuild (after first sync use --no-sync) | Job | Result |
+|---|---|---|
+| default | 20261231T222604Z-168cd2705a94 | workspace check |
+| python3 -O native-lab/foundation/cases/F06/check.py | 20261231T222642Z-bad774d7ac7b | 80 cases, 4 rejected mutations, Linux reference only |
+| cargo test --locked -p yom-driver --lib native_plan | 20261231T222647Z-5c89621a90d5 | 12 including OWN-MATRIX |
+| cargo test --locked -p yom-driver | 20261231T222650Z-44f49404c18b | 846 |
+| cargo build --locked -p yom-cli | 20261231T222919Z-20a7d65b9ff0 | CLI |
+| python3 native-lab/sdk/yni/check.py | 20261231T222926Z-76c1870a97d2 | SDK |
+| --profile check | 20261231T222953Z-6d349708c142 | fmt, Clippy, build, 2,104 tests including focused suites |
+
+F04 desk inspection: N7a reservation versus N7b legal distinct declaration,
+unbound E2002 versus bound missing export E2024, unit enum tag 4/4;
+F09 desk inspection: active-slot traces, unknown 987 preservation, rollback
+through A3 then scratch, wrapper checks separate. F12-03 document carried
+from 25dd3ed unchanged. None is production qualification.
