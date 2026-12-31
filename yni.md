@@ -51,3 +51,5 @@ merging branches or including in-progress work. If blocked, defer and say
 why. Please record a requested ANSWER with status and SHA. No change to
 protocol implementation or integration pins. Ledger README now includes
 session recovery. Dispatcher simulation is isolated on `ni/alpha5-yni`.
+
+Dispatch receipt: `msg_yomledgerYNI005` admitted as `queue`.
