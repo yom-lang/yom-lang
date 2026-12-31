@@ -1637,23 +1637,34 @@ impl Verifier {
         initialized: Option<&[LocalFlow]>,
         span: SourceSpan,
     ) {
+        self.check_display_operand(function, operand, initialized, span, "print argument");
+    }
+
+    fn check_display_operand(
+        &mut self,
+        function: &MirFunction,
+        operand: &Operand,
+        initialized: Option<&[LocalFlow]>,
+        span: SourceSpan,
+        context: &str,
+    ) {
         match operand {
             Operand::Local(local) => {
                 let Some(entry) = function.locals.get(local.index()) else {
-                    self.error(span, format!("undefined local {local} in print argument"));
+                    self.error(span, format!("undefined local {local} in {context}"));
                     return;
                 };
                 if !entry.ty.is_printable() {
                     let ty = entry.ty;
                     self.error(
                         span,
-                        format!("print argument local {local} has non-printable type `{ty}`"),
+                        format!("{context} local {local} has non-printable type `{ty}`"),
                     );
                 }
-                self.check_use_state(*local, initialized, span, "print argument");
+                self.check_use_state(*local, initialized, span, context);
             }
             Operand::Const(_) => {
-                self.reject_raw_string_operand(operand, span, "print argument");
+                self.reject_raw_string_operand(operand, span, context);
             }
         }
     }
@@ -3153,7 +3164,13 @@ impl Verifier {
                         );
                     }
                     if let Some(arg) = args.first() {
-                        self.check_print_operand(function, arg, initialized, span);
+                        self.check_display_operand(
+                            function,
+                            arg,
+                            initialized,
+                            span,
+                            "to_string argument",
+                        );
                     }
                     if let Some(dest) = dest
                         && let Some(dest_ty) = self.local_type(function, *dest, span)
