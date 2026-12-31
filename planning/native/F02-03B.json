@@ -1,5 +1,6 @@
 {
-  "id":"F02-03B","title":"Intern project declaration identity for canonicalization and symbol remapping","phase":4,"required_phase_gate":"P3","status":"testing","owner":"Lead","review_required":true,
+  "id":"F02-03B","title":"Intern project declaration identity for canonicalization and symbol remapping","phase":4,"required_phase_gate":"P3","status":"review","owner":"Lead","review_required":true,
+  "joined_ci":"ed065f7978db193fba8b0d13e606a24d8a608a95 https://github.com/yom-lang/yom-lang/actions/runs/52999798981 passed Windows 164102880968 Linux 164102881412 comparison 164108472463. Integrated main 164102883109 skipped as expected.",
   "candidate":"3a45f49fd13d107197bcf2b79234e75499079695; pipeline.rs supplies borrowed project owners and program.rs maps keys to canonical spellings and merged symbols. Testing on join after baseline.",
   "joined":"ed065f7978db193fba8b0d13e606a24d8a608a95 = fd11805 plus 3a45f49, isolated ni/f02-03-join. Clean checkout-index snapshot, dedicated YomYNI01 config, no uncommitted source.",
   "joined_validation":"Both orders passed rbuild 20261231T162134Z-f4c7624ebf64, then --no-sync public_nominal 6 passed 20261231T162213Z-87418f267036, fmt 20261231T162228Z-0d0876267c21, driver 803 passed 20261231T162235Z-5a815a01d127, parser/resolve/types 432 passed 20261231T162511Z-c30245dfee5f, MIR foreign_calls/verify 45 passed 20261231T162535Z-3aafc47e4d60, --profile check 2042 passed 20261231T162539Z-02fbd21fa7cc. Counts overlap. https://github.com/yom-lang/yom-lang/actions/runs/52999798981 dispatched.",
