@@ -23,14 +23,22 @@ Predicates over symbolic values and general bodies remain gated.
 [P4.04](phase-04/P4.04.json) trait declarations are in progress: parser,
 resolver and checker accept method signatures, generic traits, supertraits
 and validate reserved names, cycles and conflicting inherited signatures.
-[P4.05](phase-04/P4.05.json) concrete trait implementations attach methods to
-concrete structs, validate method signatures and reject conflicts.
-[P4.06](phase-04/P4.06.json) bounds and bound-driven method dispatch passed
-independent review through `b299b28`. Generic struct implementations and
-structural overlap checks are under review through `964157b`. The workspace
-gate and 37 release trait tests passed, including direct and bound calls,
-mutable receivers, nested targets and concrete specializations. A concrete
-leaf no longer consumes a level of the 64-level generic proof budget.
+[P4.05](phase-04/P4.05.json) trait declarations, concrete/generic trait
+implementations, primitive and user-enum receivers, and module-qualified
+cross-package project types/traits/bounds are implemented at `859ec98`, with
+independent review ACCEPT. Project modules with user items are merged before
+checking, giving whole-program coherence, orphan rejection, implementation
+availability and trait-import method visibility; bundled modules stay
+separate. Private declarations, dependency tests and predicate-helper
+locality are preserved. [P4.06](phase-04/P4.06.json) bounds, bound-driven
+dispatch and generic struct implementations passed independent review ACCEPT
+at the same commit: `Self` in impl bounds, single root header diagnostics,
+tri-state proof-limit handling (only `E2032` on depth exhaustion),
+visible concrete+generic/generic+generic ambiguity and primitive/enum target
+rules are covered by 44 driver trait tests and 12 project transport tests.
+Final gate and focused release passed; Windows/Linux native conformance
+passed in https://github.com/yom-lang/yom-lang/actions/runs/52919039670
+(Linux 163834455384, Windows 163834455052, comparison 163838398512).
 
 **Windows first:** use this workstation's native VS Code, ordinary PowerShell
 and per-user `%LOCALAPPDATA%\Programs\Yom\bin\yom.exe` layout as the reference
