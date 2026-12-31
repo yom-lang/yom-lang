@@ -204,12 +204,179 @@ descriptor = "native.json"
         print(f"{name}/{archive.name}: {lines}", flush=True)
 
 
+def callable_names(root):
+    corpus = json.loads((HERE / "names.json").read_text(encoding="utf-8"))
+    keywords = corpus["yom_keywords"]
+    accepted = corpus["accepted"]
+    rejected = corpus["rejected"]
+    assert len(keywords) == 31 and len(set(keywords)) == 31
+    assert [entry["name"] for entry in rejected
+            if entry["reason"] == "Yom keyword"] == keywords
+    assert len({entry["name"] for entry in rejected}) == len(rejected)
+    assert not {entry["name"] for entry in rejected} & set(accepted)
+    reasons = ["invalid name shape", "Yom keyword", "reserved prefix",
+               "reserved typedef", "C provider keyword", "Rust provider keyword"]
+    baseline = json.loads((FIX / "measurements.json").read_text(encoding="utf-8"))
+    source = root / "names-input.json"
+
+    def attempt(doc, dest, reject=False):
+        text = doc if isinstance(doc, str) else json.dumps(doc)
+        source.write_text(text, encoding="utf-8")
+        return run(root, sys.executable, HERE / "generate.py", source, dest,
+                   reject=reject)
+
+    def described(package, exports):
+        return {**baseline, "package": package, "exports": exports}
+
+    def spec(package, name, profile=None):
+        return {"symbol": f"yni_{package}_v1_{name}",
+                "profile": ["int"] if profile is None else profile}
+
+    def assert_rejection(output, name, reason):
+        assert reason in reasons, (name, reason)
+        assert reason in output, f"{name!r}: {output}"
+        for fragment in reasons:
+            if fragment != reason:
+                assert fragment not in output, f"{name!r}: {output}"
+        if reason == "Yom keyword":
+            for fragment in ("is not a callable Yom name",
+                             f"Yom keyword `{name}`", "renamed", "regenerated",
+                             "no alias"):
+                assert fragment in output, f"{name!r}: {output}"
+
+    for index, name in enumerate(accepted):
+        dest = root / f"accepted-export-{index}"
+        attempt(described(baseline["package"],
+                          {name: spec(baseline["package"], name)}), dest)
+        assert f"extern int32_t {name}(" in (dest / "adapter.c").read_text(
+            encoding="utf-8")
+        assert f"provider::{name}" in (dest / "adapter.rs").read_text(
+            encoding="utf-8")
+        fragment = json.loads((dest / "exports.json").read_text(encoding="utf-8"))
+        assert fragment["exports"][name]["symbol"] == (
+            f"yni_{baseline['package']}_v1_{name}")
+        package_dest = root / f"accepted-package-{index}"
+        attempt(described(name, {"ok": spec(name, "ok")}), package_dest)
+        fragment = json.loads((package_dest / "exports.json").read_text(
+            encoding="utf-8"))
+        assert fragment["package"] == name
+
+    multi = {name: spec(baseline["package"], name, ["string", "int"])
+             for name in accepted}
+    original = json.dumps(described(baseline["package"], multi))
+    reversed_doc = json.loads(
+        original, object_pairs_hook=lambda items: dict(reversed(items)))
+    first = root / "names-reversed-first"
+    second = root / "names-reversed-second"
+    attempt(original, first)
+    attempt(json.dumps(reversed_doc), second)
+    for filename in ("adapter.c", "adapter.rs", "exports.json"):
+        assert (first / filename).read_bytes() == (second / filename).read_bytes()
+        assert b"\r" not in (first / filename).read_bytes()
+    fragment = json.loads((first / "exports.json").read_text(encoding="utf-8"))
+    assert list(fragment["exports"]) == sorted(accepted)
+    for name in accepted:
+        assert fragment["exports"][name]["profile"] == ["string", "int"]
+
+    rejected_export = root / "rejected-export"
+    rejected_package = root / "rejected-package"
+    for entry in rejected:
+        name, reason = entry["name"], entry["reason"]
+        assert not rejected_export.exists() and not rejected_package.exists()
+        output = attempt(described(baseline["package"],
+                                   {name: spec(baseline["package"], name)}),
+                         rejected_export, reject=True)
+        assert not rejected_export.exists()
+        if name.isascii():
+            assert f"exports.{name}" in output, f"{name!r}: {output}"
+        else:
+            assert "exports." in output, f"{name!r}: {output}"
+        assert_rejection(output, name, reason)
+        output = attempt(described(name, {"ok": spec(name, "ok")}),
+                         rejected_package, reject=True)
+        assert not rejected_package.exists()
+        assert "package" in output, f"{name!r}: {output}"
+        if name and name.isascii():
+            assert name in output, f"{name!r}: {output}"
+        assert_rejection(output, name, reason)
+
+    bad_exports = {"test": spec(baseline["package"], "test"),
+                   "requires": spec(baseline["package"], "requires"),
+                   "ok": spec(baseline["package"], "ok")}
+    bad_original = json.dumps(described(baseline["package"], bad_exports))
+    bad_reversed = json.loads(
+        bad_original, object_pairs_hook=lambda items: dict(reversed(items)))
+    bad_first = root / "names-first-error-first"
+    bad_second = root / "names-first-error-second"
+    first_output = attempt(bad_original, bad_first, reject=True)
+    second_output = attempt(json.dumps(bad_reversed), bad_second, reject=True)
+    assert not bad_first.exists() and not bad_second.exists()
+    assert first_output == second_output
+    assert "exports.requires" in first_output
+    assert "exports.test" not in first_output
+    assert_rejection(first_output, "requires", "Yom keyword")
+
+    single = spec(baseline["package"], "requires")
+    duplicate_exports = ('{"requires": ' + json.dumps(single) +
+                         ', "requires": ' + json.dumps(single) + '}')
+    base = json.dumps({key: value for key, value in baseline.items()
+                       if key != "exports"})
+    duplicate_text = base[:-1] + ', "exports": ' + duplicate_exports + '}'
+    duplicate_dest = root / "names-duplicate"
+    output = attempt(duplicate_text, duplicate_dest, reject=True)
+    assert not duplicate_dest.exists()
+    assert "duplicate key" in output, output
+
+    wrong_dest = root / "names-wrong-symbol"
+    wrong = described(baseline["package"],
+                      {"ok": {"symbol": "yni_measurements_v2_ok",
+                              "profile": ["int"]}})
+    output = attempt(wrong, wrong_dest, reject=True)
+    assert not wrong_dest.exists()
+    assert "wrong symbol for ok" in output, output
+
+    seen = set()
+    for index, entry in enumerate(rejected):
+        if entry["reason"] in seen:
+            continue
+        seen.add(entry["reason"])
+        name = entry["name"]
+        empty_dest = root / f"names-empty-{index}"
+        empty_dest.mkdir()
+        output = attempt(described(baseline["package"],
+                                   {name: spec(baseline["package"], name)}),
+                         empty_dest, reject=True)
+        assert empty_dest.is_dir() and not list(empty_dest.iterdir())
+        assert_rejection(output, name, entry["reason"])
+        sentinel_dest = root / f"names-sentinel-{index}"
+        sentinel_dest.mkdir()
+        sentinel = sentinel_dest / "keep"
+        sentinel.write_bytes(b"original")
+        attempt(described(baseline["package"],
+                          {name: spec(baseline["package"], name)}),
+                sentinel_dest, reject=True)
+        assert list(sentinel_dest.iterdir()) == [sentinel]
+        assert sentinel.read_bytes() == b"original"
+    assert seen == set(reasons)
+    package_sentinel_dest = root / "names-package-sentinel"
+    package_sentinel_dest.mkdir()
+    package_sentinel = package_sentinel_dest / "keep"
+    package_sentinel.write_bytes(b"original")
+    output = attempt(described("requires", {"ok": spec("requires", "ok")}),
+                     package_sentinel_dest, reject=True)
+    assert list(package_sentinel_dest.iterdir()) == [package_sentinel]
+    assert package_sentinel.read_bytes() == b"original"
+    assert_rejection(output, "requires", "Yom keyword")
+
+
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("qualification requires Python assertions")
     metadata = json.loads(run(HERE.parents[2], "cargo", "metadata", "--locked",
                               "--no-deps", "--format-version", "1"))
     cli = Path(metadata["target_directory"]) / "debug" / ("yom" + EXE)
+    with tempfile.TemporaryDirectory() as tmp:
+        callable_names(Path(tmp))
     for owned in (False, True):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -74,7 +74,7 @@ pub(crate) struct NativePackage {
     pub artifact_kind: NativeArtifactKind,
     /// Declared host system libraries in descriptor order (ADR-035).
     pub system_libraries: Vec<String>,
-    /// Exports in descriptor order.
+    /// Exports in sorted public-name order.
     pub exports: Vec<NativeExport>,
 }
 
@@ -173,6 +173,215 @@ fn is_ascii_identifier(text: &str) -> bool {
     }
     chars.all(|character| {
         character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_'
+    })
+}
+
+/// Frozen normative Yom hard keywords (names.md section 2.2). This
+/// list is deliberately not derived from the local lexer alone, so
+/// the rejection applies identically on pre-merge branches; the
+/// driver tests check lexer parity against the shared corpus.
+const YOM_KEYWORDS: &[&str] = &[
+    "import",
+    "pub",
+    "fn",
+    "test",
+    "let",
+    "var",
+    "return",
+    "assert",
+    "if",
+    "else",
+    "while",
+    "break",
+    "continue",
+    "and",
+    "or",
+    "not",
+    "true",
+    "false",
+    "requires",
+    "ensures",
+    "invariant",
+    "old",
+    "struct",
+    "enum",
+    "mut",
+    "self",
+    "match",
+    "case",
+    "trait",
+    "impl",
+    "extends",
+];
+
+/// C provider keywords (names.md section 5).
+const C_PROVIDER_KEYWORDS: &[&str] = &[
+    "auto",
+    "break",
+    "case",
+    "char",
+    "const",
+    "continue",
+    "default",
+    "do",
+    "double",
+    "else",
+    "enum",
+    "extern",
+    "float",
+    "for",
+    "goto",
+    "if",
+    "inline",
+    "int",
+    "long",
+    "register",
+    "restrict",
+    "return",
+    "short",
+    "signed",
+    "sizeof",
+    "static",
+    "struct",
+    "switch",
+    "typedef",
+    "union",
+    "unsigned",
+    "void",
+    "volatile",
+    "while",
+];
+
+/// Rust provider keywords, including reserved-for-future words and
+/// `main` (names.md section 5).
+const RUST_PROVIDER_KEYWORDS: &[&str] = &[
+    "as",
+    "async",
+    "await",
+    "crate",
+    "dyn",
+    "false",
+    "fn",
+    "impl",
+    "in",
+    "let",
+    "loop",
+    "match",
+    "mod",
+    "move",
+    "mut",
+    "pub",
+    "ref",
+    "self",
+    "super",
+    "trait",
+    "true",
+    "type",
+    "unsafe",
+    "use",
+    "where",
+    "abstract",
+    "become",
+    "box",
+    "final",
+    "macro",
+    "override",
+    "priv",
+    "typeof",
+    "unsized",
+    "virtual",
+    "yield",
+    "try",
+    "main",
+];
+
+/// Stdint typedef names that the pattern below does not spell out.
+const RESERVED_TYPEDEF_NAMES: &[&str] = &["intptr_t", "uintptr_t", "intmax_t", "uintmax_t"];
+
+fn is_reserved_typedef(name: &str) -> bool {
+    if RESERVED_TYPEDEF_NAMES.contains(&name) {
+        return true;
+    }
+    let mut rest = name;
+    if let Some(stripped) = rest.strip_prefix('u') {
+        if stripped.starts_with("int") {
+            rest = stripped;
+        }
+    }
+    let Some(mut rest) = rest.strip_prefix("int") else {
+        return false;
+    };
+    for prefix in ["_fast", "_least"] {
+        if let Some(stripped) = rest.strip_prefix(prefix) {
+            rest = stripped;
+            break;
+        }
+    }
+    let digits = rest.bytes().take_while(|&byte| byte.is_ascii_digit()).count();
+    digits > 0 && &rest[digits..] == "_t"
+}
+
+/// The first callable-name rejection for `name`, in the fixed
+/// precedence order shared with the SDK generator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CallableNameRejection {
+    InvalidShape,
+    YomKeyword,
+    ReservedPrefix,
+    ReservedTypedef,
+    CProviderKeyword,
+    RustProviderKeyword,
+}
+
+fn callable_name_rejection(name: &str) -> Option<CallableNameRejection> {
+    if !is_ascii_identifier(name) {
+        return Some(CallableNameRejection::InvalidShape);
+    }
+    if YOM_KEYWORDS.contains(&name) {
+        return Some(CallableNameRejection::YomKeyword);
+    }
+    if name.starts_with("yni_") || name.starts_with("yni3_") || name.starts_with("yom_") {
+        return Some(CallableNameRejection::ReservedPrefix);
+    }
+    if is_reserved_typedef(name) {
+        return Some(CallableNameRejection::ReservedTypedef);
+    }
+    if C_PROVIDER_KEYWORDS.contains(&name) {
+        return Some(CallableNameRejection::CProviderKeyword);
+    }
+    if RUST_PROVIDER_KEYWORDS.contains(&name) {
+        return Some(CallableNameRejection::RustProviderKeyword);
+    }
+    None
+}
+
+fn check_callable_name(field: &str, name: &str, noun: &str) -> Result<(), String> {
+    let Some(rejection) = callable_name_rejection(name) else {
+        return Ok(());
+    };
+    Err(match rejection {
+        CallableNameRejection::InvalidShape => format!(
+            "field `{field}` `{name}` is not a valid {noun} name \
+             (invalid name shape: [a-z][a-z0-9_]*)"
+        ),
+        CallableNameRejection::YomKeyword => format!(
+            "field `{field}`: {noun} `{name}` is not a callable Yom name \
+             (Yom keyword `{name}`); publish a new descriptor with a renamed {noun}, \
+             a regenerated provider symbol and provider function; no alias was created"
+        ),
+        CallableNameRejection::ReservedPrefix => format!(
+            "field `{field}` `{name}` uses a reserved prefix (yni_, yni3_, yom_)"
+        ),
+        CallableNameRejection::ReservedTypedef => format!(
+            "field `{field}` `{name}` is a reserved typedef name \
+             (u?int(_fast|_least)?[0-9]+_t, intptr_t, uintptr_t, intmax_t or uintmax_t)"
+        ),
+        CallableNameRejection::CProviderKeyword => format!(
+            "field `{field}` `{name}` is a C provider keyword"
+        ),
+        CallableNameRejection::RustProviderKeyword => format!(
+            "field `{field}` `{name}` is a Rust provider keyword"
+        ),
     })
 }
 
@@ -623,14 +832,15 @@ pub(crate) fn validate_native_package(
     if !(1..=3).contains(&schema) {
         return Err("field `schema` must be integer 1, 2 or 3".to_owned());
     }
+    if expect_integer(&raw.abi_major, "abi_major")? != 1 {
+        return Err("field `abi_major` must be integer 1".to_owned());
+    }
     let package = expect_string(&raw.package, "package")?;
+    check_callable_name("package", package, "package")?;
     if package != expected_package {
         return Err(format!(
             "field `package` must equal the manifest package name `{expected_package}`, got `{package}`"
         ));
-    }
-    if expect_integer(&raw.abi_major, "abi_major")? != 1 {
-        return Err("field `abi_major` must be integer 1".to_owned());
     }
     let host_target = crate::target::DEFAULT_TARGET.triple();
     let target = expect_string(&raw.target, "target")?;
@@ -661,13 +871,15 @@ pub(crate) fn validate_native_package(
     if raw.exports.0.is_empty() {
         return Err("field `exports` must be a nonempty object".to_owned());
     }
+    // Semantic validation and the accepted projection follow sorted
+    // export names, and virtual names are minted only after sorting,
+    // so descriptor key order cannot change the first error, the
+    // projection, or any span. Profile arrays keep their order.
+    let mut sorted_exports: Vec<&(String, RawExport)> = raw.exports.0.iter().collect();
+    sorted_exports.sort_by(|left, right| left.0.cmp(&right.0));
     let mut exports = Vec::with_capacity(raw.exports.0.len());
-    for (name, export) in &raw.exports.0 {
-        if !is_ascii_identifier(name) {
-            return Err(format!(
-                "field `exports.{name}` is not a valid export name ([a-z][a-z0-9_]*)"
-            ));
-        }
+    for (name, export) in sorted_exports {
+        check_callable_name(&format!("exports.{name}"), name, "export")?;
         let symbol = expect_string(&export.symbol, &format!("exports.{name}.symbol"))?;
         if schema != 3 && (export.result.is_some() || export.capacity.is_some()) {
             return Err(format!(
@@ -931,6 +1143,199 @@ mod tests {
             error.contains("field `system_library` is unknown"),
             "{error}"
         );
+    }
+
+    fn native_validator_root(label: &str) -> PathBuf {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "yom-driver-native-validator-{label}-{}-{counter}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("validator package root creates");
+        root
+    }
+
+    fn write_native_descriptor(root: &Path, package: &str, exports_object: &str) -> PathBuf {
+        fs::write(root.join("artifact.a"), b"native artifact").expect("artifact writes");
+        let descriptor = format!(
+            "{{\"schema\":2,\"package\":{},\"abi_major\":1,\"target\":{},\
+             \"artifact\":{{\"path\":\"artifact.a\",\"sha256\":\"{}\"}},\
+             \"exports\":{}}}",
+            serde_json::to_string(package).expect("package quotes"),
+            serde_json::to_string(crate::target::DEFAULT_TARGET.triple())
+                .expect("target quotes"),
+            sha256_hex(b"native artifact"),
+            exports_object,
+        );
+        let path = root.join("native.json");
+        fs::write(&path, descriptor).expect("validator descriptor writes");
+        path
+    }
+
+    #[test]
+    fn invalid_package_names_are_rejected_directly_by_the_validator() {
+        // Direct validator coverage for names a Yom source cannot
+        // import (Yom keywords and shape violations included). The
+        // corpus is test-only: production validation never reads it.
+        let corpus_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../native-lab/sdk/yni/names.json");
+        let corpus_text = fs::read_to_string(&corpus_path).expect("shared names corpus reads");
+        let corpus: serde_json::Value = serde_json::from_str(&corpus_text)
+            .expect("shared names corpus parses");
+        let rejected = corpus["rejected"]
+            .as_array()
+            .expect("shared names corpus rejected list");
+        let fragments = [
+            "invalid name shape",
+            "Yom keyword",
+            "reserved prefix",
+            "reserved typedef",
+            "C provider keyword",
+            "Rust provider keyword",
+        ];
+        for (index, entry) in rejected.iter().enumerate() {
+            let name = entry["name"].as_str().expect("corpus name is a string");
+            let reason = entry["reason"].as_str().expect("corpus reason is a string");
+            let root = native_validator_root(&format!("package-{index}"));
+            let symbol = format!("yni_{name}_v1_ok");
+            let exports_object = format!(
+                "{{\"ok\":{{\"symbol\":{},\"profile\":[\"string\"]}}}}",
+                serde_json::to_string(&symbol).expect("symbol quotes"),
+            );
+            let descriptor_path = write_native_descriptor(&root, name, &exports_object);
+            let mut sources = SourceMap::new();
+            let error = validate_native_package(&root, &descriptor_path, name, &mut sources)
+                .expect_err("invalid package name must reject");
+            assert!(error.contains("package"), "{name:?}: {error}");
+            if !name.is_empty() {
+                assert!(error.contains(name), "{name:?}: {error}");
+            }
+            assert!(error.contains(reason), "{name:?}: {error}");
+            for fragment in fragments {
+                if fragment != reason {
+                    assert!(!error.contains(fragment), "{name:?}: {error}");
+                }
+            }
+            let _ = fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
+    fn sorted_exports_project_deterministically() {
+        let forward = "{\"status\":{\"symbol\":\"yni_bytecount_v1_status\",\
+            \"profile\":[\"int\"]},\
+            \"offset\":{\"symbol\":\"yni_bytecount_v1_offset\",\
+            \"profile\":[\"string\",\"int\"]},\
+            \"mix\":{\"symbol\":\"yni_bytecount_v1_mix\",\
+            \"profile\":[\"int\",\"string\",\"int\",\"string\"]}}";
+        let reverse = "{\"mix\":{\"symbol\":\"yni_bytecount_v1_mix\",\
+            \"profile\":[\"int\",\"string\",\"int\",\"string\"]},\
+            \"offset\":{\"symbol\":\"yni_bytecount_v1_offset\",\
+            \"profile\":[\"string\",\"int\"]},\
+            \"status\":{\"symbol\":\"yni_bytecount_v1_status\",\
+            \"profile\":[\"int\"]}}";
+        let mut projections = Vec::new();
+        for (label, exports_object) in [("forward", forward), ("reverse", reverse)] {
+            let root = native_validator_root(label);
+            let descriptor_path = write_native_descriptor(&root, "bytecount", exports_object);
+            let mut sources = SourceMap::new();
+            let package = validate_native_package(
+                &root,
+                &descriptor_path,
+                "bytecount",
+                &mut sources,
+            )
+            .expect("valid descriptor validates");
+            let projection: Vec<(String, Vec<&str>, String, String)> = package
+                .exports
+                .iter()
+                .enumerate()
+                .map(|(index, export)| {
+                    let file = sources
+                        .file(export.symbol_span.file())
+                        .expect("virtual file exists");
+                    let params: Vec<&str> = export
+                        .signature
+                        .params()
+                        .iter()
+                        .map(|param| match *param {
+                            yom_types::Primitive::Int => "int",
+                            yom_types::Primitive::String => "string",
+                            yom_types::Primitive::Buffer => "buffer",
+                            _ => "unsupported",
+                        })
+                        .collect();
+                    assert_eq!(
+                        file.name(),
+                        format!("__native_bytecount_{}_{index}", export.name),
+                    );
+                    (
+                        export.name.clone(),
+                        params,
+                        file.name().to_owned(),
+                        file.text().to_owned(),
+                    )
+                })
+                .collect();
+            projections.push(projection);
+            let _ = fs::remove_dir_all(&root);
+        }
+        assert_eq!(projections.len(), 2);
+        assert_eq!(projections[0], projections[1]);
+        assert_eq!(projections[0][0].0, "mix");
+        assert_eq!(projections[0][0].1, ["int", "string", "int", "string"]);
+        assert_eq!(projections[0][1].0, "offset");
+        assert_eq!(projections[0][1].1, ["string", "int"]);
+        assert_eq!(projections[0][2].0, "status");
+    }
+
+    #[test]
+    fn sorted_first_error_is_stable_under_key_reversal() {
+        let cases = [
+            "{\"test\":{\"symbol\":\"yni_bytecount_v1_test\",\
+             \"profile\":[\"int\"]},\
+             \"requires\":{\"symbol\":\"yni_bytecount_v1_requires\",\
+             \"profile\":[\"int\"]}}",
+            "{\"requires\":{\"symbol\":\"yni_bytecount_v1_requires\",\
+             \"profile\":[\"int\"]},\
+             \"test\":{\"symbol\":\"yni_bytecount_v1_test\",\
+             \"profile\":[\"int\"]}}",
+        ];
+        let mut errors = Vec::new();
+        for (index, exports_object) in cases.iter().enumerate() {
+            let root = native_validator_root(&format!("first-error-{index}"));
+            let descriptor_path = write_native_descriptor(&root, "bytecount", exports_object);
+            let mut sources = SourceMap::new();
+            let error = validate_native_package(
+                &root,
+                &descriptor_path,
+                "bytecount",
+                &mut sources,
+            )
+            .expect_err("invalid exports must reject");
+            errors.push(error);
+            let _ = fs::remove_dir_all(&root);
+        }
+        assert_eq!(errors.len(), 2);
+        assert_eq!(errors[0], errors[1]);
+        assert!(errors[0].contains("exports.requires"), "{}", errors[0]);
+        assert!(errors[0].contains("Yom keyword"), "{}", errors[0]);
+        assert!(!errors[0].contains("exports.test"), "{}", errors[0]);
+
+        let root = native_validator_root("duplicate-exports");
+        let duplicate = "{\"ok\":{\"symbol\":\"yni_bytecount_v1_ok\",\
+            \"profile\":[\"int\"]},\
+            \"ok\":{\"symbol\":\"yni_bytecount_v1_ok\",\"profile\":[\"int\"]}}";
+        let descriptor_path = write_native_descriptor(&root, "bytecount", duplicate);
+        let mut sources = SourceMap::new();
+        let error = validate_native_package(&root, &descriptor_path, "bytecount", &mut sources)
+            .expect_err("duplicate export keys must reject");
+        assert!(error.contains("duplicate key `ok`"), "{error}");
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -8,20 +8,63 @@ import shutil
 import tempfile
 
 
-RESERVED = set("""
-auto break case char const continue default do double else enum extern float for goto
-if inline int long register restrict return short signed sizeof static struct switch
-typedef union unsigned void volatile while as async await crate dyn false fn impl in
-let loop match mod move mut pub ref self super trait true type unsafe use where
-abstract become box final macro override priv typeof unsized virtual yield try main
-intptr_t uintptr_t intmax_t uintmax_t
+# Frozen normative sets (names.md sections 2.2 and 5). These are
+# deliberately not read from names.json or the local lexer at run
+# time: the corpus in names.json is a test-only mirror checked by
+# both suites, and the 31-word Yom set applies on every branch.
+YOM_KEYWORDS = set("""
+import pub fn test let var return assert if else while break continue and or not true
+false requires ensures invariant old struct enum mut self match case trait impl extends
 """.split())
 
+C_PROVIDER_KEYWORDS = set("""
+auto break case char const continue default do double else enum extern float for goto if
+inline int long register restrict return short signed sizeof static struct switch typedef
+union unsigned void volatile while
+""".split())
 
-def identifier(name):
-    return (isinstance(name, str) and re.fullmatch("[a-z][a-z0-9_]*", name)
-            and name not in RESERVED and not name.startswith(("yni_", "yni3_", "yom_"))
-            and not re.fullmatch(r"u?int(?:_fast|_least)?[0-9]+_t", name))
+RUST_PROVIDER_KEYWORDS = set("""
+as async await crate dyn false fn impl in let loop match mod move mut pub ref self super
+trait true type unsafe use where abstract become box final macro override priv typeof
+unsized virtual yield try main
+""".split())
+
+RESERVED_TYPEDEF_NAMES = {"intptr_t", "uintptr_t", "intmax_t", "uintmax_t"}
+RESERVED_PREFIXES = ("yni_", "yni3_", "yom_")
+
+
+def callable_name_error(field, name, noun):
+    """First rejection reason for a package/export name, or None.
+
+    Precedence is fixed: invalid name shape, Yom keyword, reserved
+    prefix, reserved typedef, C provider keyword, Rust provider
+    keyword. Names are preserved verbatim; nothing is renamed.
+    """
+    if not isinstance(name, str) or not re.fullmatch("[a-z][a-z0-9_]*", name):
+        return (f"field `{field}` `{name}` is not a valid {noun} name "
+                "(invalid name shape: [a-z][a-z0-9_]*)")
+    if name in YOM_KEYWORDS:
+        return (f"field `{field}`: {noun} `{name}` is not a callable Yom name "
+                f"(Yom keyword `{name}`); publish a new descriptor with a "
+                f"renamed {noun}, a regenerated provider symbol and provider "
+                "function; no alias was created")
+    if name.startswith(RESERVED_PREFIXES):
+        return f"field `{field}` `{name}` uses a reserved prefix (yni_, yni3_, yom_)"
+    if name in RESERVED_TYPEDEF_NAMES or re.fullmatch(r"u?int(?:_fast|_least)?[0-9]+_t", name):
+        return (f"field `{field}` `{name}` is a reserved typedef name "
+                "(u?int(_fast|_least)?[0-9]+_t, intptr_t, uintptr_t, "
+                "intmax_t or uintmax_t)")
+    if name in C_PROVIDER_KEYWORDS:
+        return f"field `{field}` `{name}` is a C provider keyword"
+    if name in RUST_PROVIDER_KEYWORDS:
+        return f"field `{field}` `{name}` is a Rust provider keyword"
+    return None
+
+
+def check_callable_name(field, name, noun):
+    error = callable_name_error(field, name, noun)
+    if error:
+        raise ValueError(error)
 
 
 def unique(pairs):
@@ -43,13 +86,20 @@ def validate(text):
         if type(doc[key]) is not type(expected) or doc[key] != expected:
             raise ValueError(f"expected {key} = {expected!r}")
     package, exports = doc["package"], doc["exports"]
-    if not identifier(package) or not isinstance(exports, dict) or not exports:
-        raise ValueError("invalid package or empty exports")
+    if not isinstance(exports, dict) or not exports:
+        raise ValueError("field `exports` must be a nonempty object")
+    check_callable_name("package", package, "package")
     fields = {"symbol", "profile", "result", "capacity"} if owned else {"symbol", "profile"}
     kinds = ("int", "string", "buffer") if owned else ("int", "string")
     prefix = "yni3" if owned else "yni"
-    for name, spec in exports.items():
-        if not identifier(name) or not isinstance(spec, dict) or set(spec) != fields:
+    # Semantic validation and the accepted projection follow sorted
+    # export names, so JSON key order cannot change the first error
+    # or any output byte. Profile arrays keep their given order.
+    ordered_exports = {}
+    for name in sorted(exports):
+        spec = exports[name]
+        check_callable_name(f"exports.{name}", name, "export")
+        if not isinstance(spec, dict) or set(spec) != fields:
             raise ValueError(f"invalid export {name!r}")
         if spec["symbol"] != f"{prefix}_{package}_v1_{name}":
             raise ValueError(f"wrong symbol for {name}")
@@ -61,7 +111,9 @@ def validate(text):
         if (not isinstance(params, list) or not 1 <= len(params) <= 4
                 or any(t not in kinds for t in params)):
             raise ValueError(f"invalid profile for {name}")
-    return {k: doc[k] for k in ("schema", "abi_major", "package", "exports")}
+        ordered_exports[name] = spec
+    return {"schema": doc["schema"], "abi_major": doc["abi_major"],
+            "package": package, "exports": ordered_exports}
 
 
 def c_adapter(name, symbol, profile, result=None, capacity=None):

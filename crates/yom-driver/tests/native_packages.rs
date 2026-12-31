@@ -275,6 +275,110 @@ fn has_code(diagnostics: &[yom_diagnostics::Diagnostic], code: &str) -> bool {
         .any(|diagnostic| diagnostic.code.as_str() == code)
 }
 
+const NAME_REASON_FRAGMENTS: &[&str] = &[
+    "invalid name shape",
+    "Yom keyword",
+    "reserved prefix",
+    "reserved typedef",
+    "C provider keyword",
+    "Rust provider keyword",
+];
+
+struct NamesCorpus {
+    yom_keywords: Vec<String>,
+    accepted: Vec<String>,
+    rejected: Vec<(String, String)>,
+}
+
+fn load_names_corpus() -> NamesCorpus {
+    let path = repo_root()
+        .join("native-lab")
+        .join("sdk")
+        .join("yni")
+        .join("names.json");
+    let text = fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("names corpus reads ({}): {error}", path.display()));
+    let value: serde_json::Value = serde_json::from_str(&text)
+        .expect("shared names corpus parses");
+    let string_list = |field: &str| -> Vec<String> {
+        value[field]
+            .as_array()
+            .unwrap_or_else(|| panic!("names corpus field `{field}` is an array"))
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .unwrap_or_else(|| panic!("names corpus field `{field}` holds strings"))
+                    .to_owned()
+            })
+            .collect()
+    };
+    let rejected = value["rejected"]
+        .as_array()
+        .expect("names corpus rejected list")
+        .iter()
+        .map(|entry| {
+            (
+                entry["name"]
+                    .as_str()
+                    .expect("corpus rejected name is a string")
+                    .to_owned(),
+                entry["reason"]
+                    .as_str()
+                    .expect("corpus rejected reason is a string")
+                    .to_owned(),
+            )
+        })
+        .collect();
+    NamesCorpus {
+        yom_keywords: string_list("yom_keywords"),
+        accepted: string_list("accepted"),
+        rejected,
+    }
+}
+
+fn assert_name_rejection(message: &str, name: &str, reason: &str, context: &str) {
+    assert!(
+        message.contains(reason),
+        "{context} {name:?}: {message}"
+    );
+    for fragment in NAME_REASON_FRAGMENTS {
+        if *fragment != reason {
+            assert!(
+                !message.contains(fragment),
+                "{context} {name:?}: {message}"
+            );
+        }
+    }
+    if reason == "Yom keyword" {
+        assert!(
+            message.contains(&format!("Yom keyword `{name}`")),
+            "{context} {name:?}: {message}"
+        );
+        for fragment in [
+            "is not a callable Yom name",
+            "renamed",
+            "regenerated",
+            "no alias",
+        ] {
+            assert!(
+                message.contains(fragment),
+                "{context} {name:?}: {message}"
+            );
+        }
+    }
+}
+
+fn e2024_diagnostic(
+    diagnostics: &[yom_diagnostics::Diagnostic],
+    context: &str,
+) -> yom_diagnostics::Diagnostic {
+    diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.code.as_str() == "E2024")
+        .unwrap_or_else(|| panic!("{context}: expected E2024: {diagnostics:?}"))
+        .clone()
+}
+
 fn snapshot_files(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     fn collect(dir: &Path, root: &Path, snapshot: &mut Vec<(PathBuf, Vec<u8>)>) {
         let mut entries: Vec<PathBuf> = fs::read_dir(dir)
@@ -1243,6 +1347,272 @@ fn build_output_aliasing_the_native_artifact_is_refused_e0104() {
         fs::read(&artifact_path).expect("artifact remains"),
         artifact_before,
         "artifact bytes must be unchanged"
+    );
+}
+
+#[test]
+fn names_corpus_lexes_with_the_integrated_keyword_table() {
+    let corpus = load_names_corpus();
+    assert_eq!(corpus.yom_keywords.len(), 31);
+    let mut seen = std::collections::HashSet::new();
+    for keyword in &corpus.yom_keywords {
+        assert!(seen.insert(keyword.as_str()), "duplicate corpus keyword {keyword:?}");
+        let found = yom_lexer::Keyword::lookup(keyword)
+            .unwrap_or_else(|| panic!("lexer parity: {keyword:?} must be a Yom keyword"));
+        assert_eq!(found.as_str(), keyword.as_str());
+    }
+    for name in &corpus.accepted {
+        assert!(
+            yom_lexer::Keyword::lookup(name).is_none(),
+            "accepted name {name:?} must not lex as a Yom keyword"
+        );
+    }
+    let rejected_yom: Vec<&str> = corpus
+        .rejected
+        .iter()
+        .filter(|(_, reason)| reason.as_str() == "Yom keyword")
+        .map(|(name, _)| name.as_str())
+        .collect();
+    let expected_yom: Vec<&str> = corpus.yom_keywords.iter().map(String::as_str).collect();
+    assert_eq!(rejected_yom, expected_yom);
+}
+
+#[test]
+fn callable_ok_export_calls_real_string_byte_length_provider() {
+    let root = TempDir::new("callable-ok");
+    let package_dir = root.join("bytecount");
+    let source = root.join("bytecount-app/main.yom");
+    let source_text = concat!(
+        "import bytecount\n",
+        "\n",
+        "fn main():\n",
+        "    match bytecount.ok(\"café\"):\n",
+        "        case Result.Ok(n):\n",
+        "            print(n)\n",
+        "        case Result.Err(error):\n",
+        "            print(error)\n",
+    );
+    assert_eq!(source_text.matches("bytecount.ok").count(), 1);
+    write_text(&root.join("bytecount-app/yom.toml"), APP_MANIFEST);
+    write_text(&package_dir.join("yom.toml"), NATIVE_MANIFEST);
+    write_text(&source, source_text);
+    let provider_source = root.join("ok_provider.c");
+    write_text(
+        &provider_source,
+        concat!(
+            "#include <stdint.h>\n",
+            "\n",
+            "int32_t yni_bytecount_v1_ok(const uint8_t *data, uint64_t len,\n",
+            "                              int64_t *out)\n",
+            "{\n",
+            "    if (!data && len) return 1;\n",
+            "    *out = (int64_t)len;\n",
+            "    return 0;\n",
+            "}\n",
+        ),
+    );
+    let artifact_relative = c_artifact_relative();
+    let artifact_path = package_dir.join(artifact_relative);
+    if let Some(parent) = artifact_path.parent() {
+        fs::create_dir_all(parent).expect("artifact dir creates");
+    }
+    compile_c_provider(
+        &provider_source,
+        &root.path,
+        &artifact_path,
+        "compile callable ok provider",
+    );
+    let descriptor = serde_json::json!({
+        "package": "bytecount",
+        "schema": 2,
+        "abi_major": 1,
+        "target": host_target(),
+        "artifact": {
+            "path": artifact_relative,
+            "sha256": sha256_hex(&fs::read(&artifact_path).expect("artifact reads")),
+        },
+        "exports": {
+            "ok": {"symbol": "yni_bytecount_v1_ok", "profile": ["string"]},
+        },
+    });
+    write_text(&package_dir.join("native.json"), &descriptor.to_string());
+    let executable = root.join(&executable_name("program"));
+    let outcome = build_file(&source, &executable);
+    assert!(
+        !outcome.has_errors(),
+        "callable ok build failed: {:?}",
+        outcome.diagnostics
+    );
+    assert!(!outcome.internal);
+    assert!(outcome.diagnostics.is_empty(), "{:?}", outcome.diagnostics);
+    assert_eq!(outcome.artifact.as_deref(), Some(executable.as_path()));
+    let output = Command::new(&executable)
+        .output()
+        .expect("callable ok program runs");
+    assert_eq!(output.status.code(), Some(0), "{:?}", output.status);
+    assert_eq!(output.stdout, b"5\n".to_vec());
+    assert!(output.stderr.is_empty(), "{:?}", output.stderr);
+}
+
+#[test]
+fn descriptor_rejects_noncallable_corpus_names_for_both_roles() {
+    let corpus = load_names_corpus();
+    let fixture = prepare_fixture("callable-names", ProviderKind::C, ACCEPTANCE_SOURCE);
+    let descriptor_for = |package: &str, export_name: &str| {
+        let mut descriptor = serde_json::json!({
+            "package": package,
+            "schema": 2,
+            "abi_major": 1,
+            "target": host_target(),
+            "artifact": {
+                "path": fixture.artifact_relative,
+                "sha256": fixture.artifact_sha256,
+            },
+            "exports": {},
+        });
+        let symbol = format!("yni_{package}_v1_{export_name}");
+        descriptor["exports"]
+            .as_object_mut()
+            .expect("exports object")
+            .insert(
+                export_name.to_owned(),
+                serde_json::json!({"symbol": symbol, "profile": ["string"]}),
+            );
+        descriptor.to_string()
+    };
+
+    for name in &corpus.accepted {
+        write_text(&fixture.descriptor_path, &descriptor_for("bytecount", name));
+        write_text(
+            &fixture.source,
+            &format!(
+                "import bytecount\n\nfn main():\n    match bytecount.{name}(\"x\"):\n        case Result.Ok(n):\n            print(n)\n        case Result.Err(error):\n            print(error)\n"
+            ),
+        );
+        let checked = check_file(&fixture.source);
+        assert!(
+            !checked.has_errors() && !checked.internal,
+            "accepted export {name:?}: {:?}",
+            checked.diagnostics
+        );
+        assert!(
+            checked.diagnostics.is_empty(),
+            "accepted export {name:?}: {:?}",
+            checked.diagnostics
+        );
+    }
+    write_text(&fixture.source, ACCEPTANCE_SOURCE);
+
+    for (name, reason) in &corpus.rejected {
+        write_text(&fixture.descriptor_path, &descriptor_for("bytecount", name));
+        let checked = check_file(&fixture.source);
+        assert!(!checked.internal, "export {name:?}: {:?}", checked.diagnostics);
+        let diagnostic = e2024_diagnostic(&checked.diagnostics, "descriptor export");
+        assert!(
+            diagnostic.message.contains(&format!("exports.{name}")),
+            "export {name:?}: {}",
+            diagnostic.message
+        );
+        assert_name_rejection(&diagnostic.message, name, reason, "export");
+    }
+
+    // Package names share the export policy. The manifest keeps the
+    // importable name `bytecount`; policy is checked before manifest
+    // equality, and unimportable package names are additionally
+    // covered directly at the validator in native.rs unit tests.
+    for (name, reason) in &corpus.rejected {
+        write_text(&fixture.descriptor_path, &descriptor_for(name, "ok"));
+        let checked = check_file(&fixture.source);
+        assert!(!checked.internal, "package {name:?}: {:?}", checked.diagnostics);
+        let diagnostic = e2024_diagnostic(&checked.diagnostics, "descriptor package");
+        assert!(
+            diagnostic.message.contains("package"),
+            "package {name:?}: {}",
+            diagnostic.message
+        );
+        if !name.is_empty() {
+            assert!(
+                diagnostic.message.contains(name.as_str()),
+                "package {name:?}: {}",
+                diagnostic.message
+            );
+        }
+        assert_name_rejection(&diagnostic.message, name, reason, "package");
+    }
+
+    let descriptor_with_exports = |exports_object: &str| {
+        format!(
+            "{{\"package\":{},\"schema\":2,\"abi_major\":1,\"target\":{},\
+             \"artifact\":{{\"path\":{},\"sha256\":{}}},\
+             \"exports\":{}}}",
+            serde_json::to_string("bytecount").expect("package quotes"),
+            serde_json::to_string(host_target()).expect("target quotes"),
+            serde_json::to_string(fixture.artifact_relative).expect("path quotes"),
+            serde_json::to_string(&fixture.artifact_sha256).expect("sha quotes"),
+            exports_object,
+        )
+    };
+    let bad_exports = [
+        "{\"test\":{\"symbol\":\"yni_bytecount_v1_test\",\"profile\":[\"int\"]},\
+         \"requires\":{\"symbol\":\"yni_bytecount_v1_requires\",\"profile\":[\"int\"]},\
+         \"ok\":{\"symbol\":\"yni_bytecount_v1_ok\",\"profile\":[\"int\"]}}",
+        "{\"ok\":{\"profile\":[\"int\"],\"symbol\":\"yni_bytecount_v1_ok\"},\
+         \"requires\":{\"profile\":[\"int\"],\"symbol\":\"yni_bytecount_v1_requires\"},\
+         \"test\":{\"profile\":[\"int\"],\"symbol\":\"yni_bytecount_v1_test\"}}",
+    ];
+    let mut first_errors = Vec::new();
+    for exports_object in bad_exports {
+        write_text(&fixture.descriptor_path, &descriptor_with_exports(exports_object));
+        let checked = check_file(&fixture.source);
+        let diagnostic = e2024_diagnostic(&checked.diagnostics, "reversed exports");
+        first_errors.push(diagnostic.message.clone());
+    }
+    assert_eq!(first_errors.len(), 2);
+    assert_eq!(first_errors[0], first_errors[1]);
+    assert!(first_errors[0].contains("exports.requires"), "{}", first_errors[0]);
+    assert!(!first_errors[0].contains("exports.test"), "{}", first_errors[0]);
+    assert_name_rejection(&first_errors[0], "requires", "Yom keyword", "reversed export");
+
+    write_text(&fixture.descriptor_path, &descriptor_with_exports(bad_exports[0]));
+    let checked = check_file(&fixture.source);
+    let diagnostic = e2024_diagnostic(&checked.diagnostics, "descriptor export");
+    let span = diagnostic.span.expect("E2024 carries the import span");
+    assert_eq!(span.start(), 0, "{diagnostic:?}");
+    assert!(span.end() <= "import bytecount\n".len(), "{diagnostic:?}");
+    let executable = fixture.root.join(&executable_name("program"));
+    let built = build_file(&fixture.source, &executable);
+    assert!(built.has_errors(), "{:?}", built.diagnostics);
+    assert!(!built.internal, "{:?}", built.diagnostics);
+    assert!(has_code(&built.diagnostics, "E2024"), "{:?}", built.diagnostics);
+    assert_eq!(built.artifact, None);
+    assert!(!executable.exists(), "no artifact may be produced");
+
+    let duplicate_exports = "{\"requires\":{\"symbol\":\"yni_bytecount_v1_requires\",\
+        \"profile\":[\"int\"]},\
+        \"requires\":{\"symbol\":\"yni_bytecount_v1_requires\",\"profile\":[\"int\"]}}";
+    write_text(&fixture.descriptor_path, &descriptor_with_exports(duplicate_exports));
+    let checked = check_file(&fixture.source);
+    let diagnostic = e2024_diagnostic(&checked.diagnostics, "duplicate export");
+    assert!(
+        diagnostic.message.contains("duplicate key `requires`"),
+        "{}",
+        diagnostic.message
+    );
+
+    let wrong_symbol = descriptor_for("bytecount", "ok")
+        .replace("yni_bytecount_v1_ok", "yni_bytecount_v2_ok");
+    write_text(&fixture.descriptor_path, &wrong_symbol);
+    let checked = check_file(&fixture.source);
+    let diagnostic = e2024_diagnostic(&checked.diagnostics, "wrong symbol");
+    assert!(
+        diagnostic.message.contains("exports.ok.symbol"),
+        "{}",
+        diagnostic.message
+    );
+    assert!(
+        diagnostic.message.contains("yni_bytecount_v1_ok"),
+        "{}",
+        diagnostic.message
     );
 }
 
