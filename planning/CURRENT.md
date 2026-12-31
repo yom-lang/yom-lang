@@ -21,7 +21,8 @@ accepted individually). Neither document authorizes new semantics.
 [F03-02B](native/F03-02B.json), [F05-03B](native/F05-03B.json) and
 [F08-01A](native/F08-01A.json) passed combined design review at `ef0abbf`.
 F03 and F05 passed all eight focused tests at `f670685` from `ce5d86c`;
-formatting corrections and F08 are now joined for testing at `a784a85`.
+joined `a784a85` passed SDK qualification and 209 driver/MIR tests.
+F08 formatting and Clippy corrections required before full qualification.
 Lead owns one integrated qualification on `ni/f03-f05-join`, including a
 fresh CLI build before the SDK check.
 The [Lead readiness audit](native/lead-audit-2026-12-31.md) records the

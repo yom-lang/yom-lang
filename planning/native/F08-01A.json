@@ -1,6 +1,7 @@
 {
   "id":"F08-01A","phase":4,"required_phase_gate":"P3","status":"testing","owner":"Lead","review_required":true,
   "candidate":"70022e0fa53acdfa13ed41faf6f57c902458922b on 7aae0fa as a784a85ba8611f0dab70abe4caeb7da93d7ced9a. Shared integrated qualification with F03 and F05.",
+  "preflight":"Clean a784a85ba8611f0dab70abe4caeb7da93d7ced9a YomYNI01 rbuild 20261231T151212Z-ce390cd00202 passed. --no-sync thereafter: fmt 20261231T151330Z-306271a87272 failed (20 hunks native.rs/native_packages.rs); four grants 20261231T151344Z-02db6d110e7a, four inherited 20261231T151357Z-fc680fce8fbc, CLI build 20261231T151413Z-ca45be14a125, SDK check 20261231T151428Z-4240fd7014aa, driver lib 143 + native_packages 21 20261231T151508Z-1bacb7bdcd26, MIR 45 one manual benchmark ignored 20261231T151533Z-678065ba64bf passed. --profile clippy 20261231T151633Z-faae497ba8f3 failed collapsible_if native.rs:306. Both failures returned together. Full driver, workspace and CI deferred until fixed.",
   "dispatch":"native-builder in ../Yom-yni-f08-01a. Lead owns joined remote validation.",
   "design_acceptance":"Independent F08 and combined ACCEPT ef0abbf after sequencing fix. P3 and predecessors confirmed.",
   "title":"Enforce callable public names in SDK and native descriptor reader",
