@@ -2,41 +2,97 @@
   "id": "P4.15",
   "phase": 4,
   "title": "Hash map and set",
-  "status": "pending",
+  "status": "completed",
   "dependencies": [
     "P4.14"
   ],
   "required_phase_gate": "P3",
   "specifications": [
+    "docs/ADR-040.md",
     "docs/MEMORY_MODEL.md",
     "docs/TYPE_SYSTEM.md",
     "docs/RUNTIME.md",
     "docs/STDLIB.md"
   ],
   "scope": [
-    "Hash map and set",
-    "Test hashing equality and destruction"
+    "Compiler-known Map[K, V] and Set[T] handles with K: Hashable / T: Hashable bound validation for concrete, generic signatures, constructors and methods.",
+    "Map operations len, is_empty, clear, insert (returns old Option[V]), remove, contains_key, get_copy (V: Copy); Set operations len, is_empty, clear, insert (bool), remove, contains.",
+    "Open-addressed runtime tables with states empty/occupied/deleted, linear probing, 75% growth, tombstones, parallel key/value storage and descriptor kinds 11/12 clone/drop.",
+    "Resolved Hashable.hash and Equatable.equals callbacks, custom user/generic protocol impls, Copy-vs-move key/value modes, collision correctness, and content-based primitive hashes for integers/bool/string.",
+    "Interpreter/native parity, ownership/cleanup, nested collection storage, malformed-MIR verifier checks and diagnostics."
   ],
   "out_of_scope": [
-    "Unrelated work packages",
-    "Unapproved semantic changes"
+    "Collection iteration and scoped borrow yields (Stage 6/ADR-041).",
+    "Custom hash algorithms beyond Hashable implementation, concurrent maps/sets, and generic impls on collection handles.",
+    "Unapproved semantic changes."
   ],
   "deliverables": [
-    "Implementation or reviewed design artifact",
-    "Applicable positive and negative fixtures",
-    "Review and validation report",
-    "Updated affected documentation"
+    "Stage 5 Map/Set implementation and ADR-040",
+    "Positive, negative, growth/tombstone, ownership, parity and malformed-MIR fixtures",
+    "Validation and independent review report",
+    "Updated affected documentation and planning evidence"
   ],
   "acceptance_criteria": [
-    "Test hashing equality and destruction",
-    "Applicable existing tests pass",
-    "Independent reviewer accepts changes"
+    "Map/Set operations, hashing/equality callbacks, growth/rehash/tombstones and clone/clear/drop cleanup work in interpreter and native execution.",
+    "Hashable bounds, Copy/move slot modes, borrowed/duplicate/immutable errors and forged MIR rejection are enforced and covered.",
+    "Applicable existing tests pass, including full workspace, focused release and Windows/Linux native conformance.",
+    "Independent reviewer accepts the implementation."
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild --profile check",
+    "rbuild cargo test --locked -p yom-driver --test collections --test protocols",
+    "rbuild cargo test --locked --release -p yom-driver --test collections --test protocols",
+    "rbuild cargo test --locked -p yom-mir --test collections",
+    "gh workflow run windows-native.yml --repo yom-lang/yom-lang --ref dx/alpha5"
+  ],
+  "allowed_files": [
+    "crates/yom-types/src/collection.rs",
+    "crates/yom-types/src/lib.rs",
+    "crates/yom-types/src/check.rs",
+    "crates/yom-types/src/check/collections.rs",
+    "crates/yom-types/src/check/generics.rs",
+    "crates/yom-types/src/check/generics/implementations.rs",
+    "crates/yom-types/src/check/traits.rs",
+    "crates/yom-resolve/src/resolve.rs",
+    "crates/yom-hir/src/lib.rs",
+    "crates/yom-hir/src/lower.rs",
+    "crates/yom-hir/src/monomorphize.rs",
+    "crates/yom-mir/src/ir.rs",
+    "crates/yom-mir/src/lower.rs",
+    "crates/yom-mir/src/interpret.rs",
+    "crates/yom-mir/src/verify.rs",
+    "crates/yom-mir/src/verify/collections.rs",
+    "crates/yom-mir/src/verify/borrow_lifetimes.rs",
+    "crates/yom-mir/tests/collections.rs",
+    "crates/yom-mir/tests/*.rs",
+    "crates/yom-ownership/src/lib.rs",
+    "crates/yom-ownership/tests/borrow_flags.rs",
+    "crates/yom-runtime/src/runtime.c",
+    "crates/yom-codegen/Cargo.toml",
+    "crates/yom-codegen/src/abi.rs",
+    "crates/yom-codegen/src/emit.rs",
+    "crates/yom-driver/src/modules.rs",
+    "crates/yom-driver/tests/collections.rs",
+    "crates/yom-driver/tests/protocols.rs",
+    "docs/ADR-040.md",
+    "docs/MEMORY_MODEL.md",
+    "docs/RUNTIME.md",
+    "docs/TYPE_SYSTEM.md",
+    "docs/STDLIB.md",
+    "docs/stdlib/collections.md",
+    "planning/phase-04/P4.14.json",
+    "planning/phase-04/P4.15.json",
+    "planning/CURRENT.md"
+  ],
+  "fixtures": [
+    "Map[int,int] and Map[string,string] insert/replace/remove/contains/get_count/clear parity; Set[int] and Set[string] duplicate/remove/clear parity; owned string maps/sets with 12 entries growth, clone independence and leak-balanced cleanup.",
+    "Growth past capacity 8/16 with removed tombstones, reinsertion and correlated values; mixed Copy/non-Copy key/value maps; Map[Key,int] and generic Box[int] keys using user/generic Hashable and Equatable impls; small primitive Map/Set storage.",
+    "Generic Map[K,V] and Set[T] helpers over Copy/non-Copy keys/values and Hashable/Copy bounds, callback resolution, expected-type constructors, forwarding/return, cross-project-module native execution; primitive hash determinism/content tests including FNV-1a string hash.",
+    "Negative Hashable key bounds for missing/incomplete impls, missing Hashable signature on generic collections, forged collection metadata, missing/mismatched callbacks and callbacks on unsupported ops, malformed growth/results, and MIR verifier mutation/mode/copy/borrow-marker/callback rejection."
+  ],
+  "evidence": [
+    "Candidate 5ae69b4 implemented Stage 5 Map/Set, open-addressed runtime, callbacks, primitive content hashes, generic collection support, verifier/ownership integration, tests and ADR-040; full debug gate 20261231T144046Z-29c167f027e0, focused release job 20261231T144358Z-cd709c2e199c and MIR release 20261231T144358Z-6bc575d9cabd passed. Independent review returned CHANGES_REQUESTED with B1-B5.",
+    "Candidate 72a9c36 corrects B1-B5 with regressions, including collection project-module boundary regression, receiver liveness malformed-MIR cases, canonical copy_a/copy_b verification and tests, recursive resource rejection in generic templates, and generic-enum Copy mode tests; Map/Set growth, callbacks, content hashes, clone/drop and parity remain green. Validation: full debug gate 20261231T152516Z-ed3f16a5033e passed; focused release driver collections 25/25 + protocols 21/21 job 20261231T152848Z-592037718d69, MIR collections 8/8 job 20261231T152848Z-4a71476978dc, driver lib interpreter test 1/1 job 20261231T152848Z-a8eebb77bb0e. Native CI run https://github.com/yom-lang/yom-lang/actions/runs/52991021400 at 72a9c367d37ba53fc11a77e5ae5fb84f79283a4c passed: Linux job 164073377782, Windows job 164073377210, comparison job 164080405997 (Integrated main skipped as expected on the feature branch). Independent re-review returned CHANGES_REQUESTED for B6-B8. Candidate a53f01d fixes all three: collection `Take` arguments (including all Map/Set take operations) are consumed in MIR flow transitions through a shared call-mode helper used by Env/Function/Collection; interpreter `List.clear` drops elements in reverse order with test-only drop-order traces covering clear and list drop; collection Option destinations require canonical `Option[...]` metadata in verifier, interpreter and codegen. New MIR regressions cover all non-Copy take operations with Drop/Print/Move reuse, Copy read controls, lowered temporary moves, user-like Option enums, and List clear/drop order. Validation at a53f01d: full debug gate rbuild --profile check 20261231T162606Z-1b2a0029cfb9; release driver collections 25 + protocols 21 job 20261231T162844Z-9503d370f166; release MIR collections 11 job 20261231T162844Z-9d0b13069988; driver interpreter collection project test 1 job 20261231T163004Z-a652f578d592. Native CI run https://github.com/yom-lang/yom-lang/actions/runs/52999947173 at a53f01d5fd72bae81eef6a1b83f0a53ea4bcf991 passed: Linux job 164103366608, Windows job 164103366046, comparison job 164109746123. Independent re-review returned ACCEPT at a53f01d with B1-B8 resolved and no blocking findings; P4.15 is completed (implementation review verdict only; no phase gate or release implied)."
   ],
   "review_required": true
 }

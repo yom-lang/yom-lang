@@ -66,6 +66,39 @@ Final gate (`20261231T113848Z-ba5f1caca850`), focused release
 (Linux 163963137218, Windows 163963137586, comparison 163969360473) passed.
 The joint Alpha/YNI integration proposal is agreed in `A5-004`/`YNI-007` and
 closed as `A5-005`; the protocol PIN will follow.
+**Stage 5 collections:** [P4.14](phase-04/P4.14.json) and
+[P4.15](phase-04/P4.15.json) implementation is at `72a9c36` under
+[ADR-040](../docs/ADR-040.md): compiler-known generic `List[T]`, `Map[K, V]`
+and `Set[T]` handles, generic `Pattern::Collection` support through
+monomorphization and module merge, explicit `CollectionOp` lowering,
+copy-vs-move storage modes, open-addressed Map/Set tables with growth and
+tombstones, descriptor kinds 10–12 recursive clone/drop, primitive
+content-based `Hashable` hashes, verifier/ownership integration, project-
+module collection signatures and 25 focused driver collection tests plus 8
+MIR malformed-call tests and a project interpreter test. The first review of
+`5ae69b4` requested changes; `72a9c36` fixes module-boundary routing, receiver
+liveness checks, canonical copy-slot verification, template resource
+rejection and generic-enum Copy classification with regressions. Full debug
+gate `20261231T152516Z-ed3f16a5033e` (`rbuild --profile check`) passed;
+focused release jobs passed `20261231T152848Z-592037718d69` (driver
+collections 25 + protocols 21), `20261231T152848Z-4a71476978dc` (MIR
+collections 8) and `20261231T152848Z-a8eebb77bb0e` (pipeline interpreter).
+Native conformance https://github.com/yom-lang/yom-lang/actions/runs/52991021400
+passed at `72a9c36`. Independent re-review returned CHANGES_REQUESTED for
+B6-B8; `a53f01d` fixes collection Take flow consumption, List.clear reverse
+drop-order parity and canonical Option-shell verification with new MIR and
+interpreter regressions. Validation at `a53f01d`: full debug gate
+`20261231T162606Z-1b2a0029cfb9`; release driver collections 25 + protocols 21
+`20261231T162844Z-9503d370f166`; release MIR collections 11
+`20261231T162844Z-9d0b13069988`; driver interpreter collection project test 1
+`20261231T163004Z-a652f578d592`. Native CI
+https://github.com/yom-lang/yom-lang/actions/runs/52999947173 passed at
+`a53f01d5fd72bae81eef6a1b83f0a53ea4bcf991` (Linux job 164103366608, Windows
+job 164103366046, comparison job 164109746123). Independent re-review returned
+ACCEPT at `a53f01d` with B1-B8 resolved and no blocking findings; P4.14 and
+P4.15 are completed (implementation review verdict only; no phase gate or
+release is implied). Next is Stage 6 P4.16 iteration/scoped borrows under
+ADR-041.
 [P4.05](phase-04/P4.05.json) trait declarations, concrete/generic trait
 implementations, primitive and user-enum receivers, and module-qualified
 cross-package project types/traits/bounds are implemented at `859ec98`, with
@@ -241,11 +274,12 @@ passed `rbuild --profile check` (`20261229T142801Z-05c9bd9a18b6`) and
 accepted the implementation with no blocking findings. Formal P5.15 acceptance
 awaits P5.14 and P4. Next: [project-aware editor support](phase-05/editor-project.md).
 
-**rbuild flagship:** The owner authorized [RB.01–06](phase-04/RB.01-06.json)
-as one planning package for Yom v0.1.0. No port, replacement or change to
+**rbuild flagship:** The owner authorized [RB.01–06](phase-10/RB.01-06.json)
+as one planning package for Yom v0.1.0 and moved it from Phase 4 into the
+dedicated Phase 10 (rbuild flagship). No port, replacement or change to
 the P5.22 subset or phase gates is authorized by this design work.
 
-**Progress:** 120/257 tasks completed. The owner approved Phase 3 on 2026-12-29
+**Progress:** 121/257 tasks completed. The owner approved Phase 3 on 2026-12-29
 after all 40 tasks passed. Phase 4 opens with seven [DX work orders](../docs/PHASES.md#phase-35--developer-experience).
 The Phase 4 exit gate is pending.
 
