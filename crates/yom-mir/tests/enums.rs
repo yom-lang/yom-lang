@@ -365,6 +365,7 @@ fn enum_cycles_are_rejected() {
         copyable: false,
         layout: Layout { size: 8, align: 8 },
         destruction_hook: None,
+        collection: None,
     };
     let enumeration = MirEnum {
         symbol: sym(7),
@@ -488,6 +489,7 @@ fn derived_view_stored_into_enum_payload_is_rejected() {
         copyable: false,
         layout: Layout { size: 8, align: 8 },
         destruction_hook: None,
+        collection: None,
     };
     let function = main_fn(
         vec![
@@ -943,6 +945,7 @@ fn holder_struct() -> MirStruct {
         copyable: false,
         layout: Layout { size: 8, align: 8 },
         destruction_hook: None,
+        collection: None,
     }
 }
 

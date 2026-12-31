@@ -1436,7 +1436,10 @@ impl Resolver {
                 || ident.name == "EnvError"
                 || ident.name == "ProcessError"
                 || ident.name == "JsonError"
-                || ident.name == "Termination" => {}
+                || ident.name == "Termination"
+                || ident.name == "List"
+                || ident.name == "Map"
+                || ident.name == "Set" => {}
             // Trusted private operation (ADR-020): only with the
             // explicit capability for this module, and only after the
             // lexical lookup above failed, so a user declaration of

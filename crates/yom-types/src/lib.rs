@@ -7,12 +7,14 @@
 //! produces [`TypeInfo`] side tables plus `E2xxx` diagnostics for HIR lowering.
 
 mod check;
+mod collection;
 mod layout;
 mod literal;
 mod ops;
 mod primitive;
 
 pub use check::{GenericInstance, GenericParameter, GenericSlot, MAX_GENERIC_INSTANCES};
+pub use collection::{CollectionCallInfo, CollectionInfo, CollectionKind, CollectionOp};
 
 pub use check::{
     CanonicalType, EffectiveContractClause, EffectiveContracts, EnumInfo, EnumPayloadFieldInfo,

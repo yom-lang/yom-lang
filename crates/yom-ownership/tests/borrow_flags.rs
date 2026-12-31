@@ -64,6 +64,7 @@ fn box_struct() -> MirStruct {
         copyable: false,
         layout: Layout { size: 16, align: 8 },
         destruction_hook: None,
+        collection: None,
     }
 }
 

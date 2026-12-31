@@ -375,6 +375,7 @@ fn sealed_aggregates_are_never_copy() {
                 destruction_hook: None,
                 copyable,
                 layout: Layout { size: 16, align: 8 },
+                collection: None,
             }],
             Vec::new(),
             vec![empty_main()],
@@ -650,6 +651,7 @@ fn child_clone_is_rejected_directly_and_transitively() {
         destruction_hook: None,
         copyable: false,
         layout: Layout { size: 16, align: 8 },
+        collection: None,
     };
     let outer = || MirStruct {
         symbol: SymbolId::from_index(11),
@@ -662,6 +664,7 @@ fn child_clone_is_rejected_directly_and_transitively() {
         destruction_hook: None,
         copyable: false,
         layout: Layout { size: 8, align: 8 },
+        collection: None,
     };
     let spawn_result = || MirEnum {
         symbol: SymbolId::from_index(20),
@@ -754,6 +757,7 @@ fn child_clone_is_rejected_directly_and_transitively() {
         destruction_hook: None,
         copyable: false,
         layout: Layout { size: 16, align: 8 },
+        collection: None,
     };
     assert!(
         verify_module(&clone_module(
@@ -797,6 +801,7 @@ fn child_aggregates_are_never_copy() {
                 destruction_hook: None,
                 copyable,
                 layout: Layout { size: 16, align: 8 },
+                collection: None,
             }],
             Vec::new(),
             vec![empty_main()],

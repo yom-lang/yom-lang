@@ -80,14 +80,46 @@ fn specialize_value(
             })
         }
         TemplateValue::Call(site, args) => {
+            if let Some(call) = instance.collection_call(*site) {
+                let modes = call.op.modes_with(call.copy_a, call.copy_b);
+                let lowered_args = args
+                    .iter()
+                    .enumerate()
+                    .map(|(index, arg)| {
+                        let arg = match (modes.get(index), arg) {
+                            (
+                                Some(yom_ast::ParamMode::Read),
+                                crate::TemplateValue::Argument(_, yom_ast::ParamMode::Take, inner),
+                            ) => inner.as_ref(),
+                            _ => arg,
+                        };
+                        specialize_value(arg, instance, params, results)
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                return Some(HirExpr {
+                    kind: HirExprKind::Call {
+                        target: CallTarget::Collection {
+                            op: call.op,
+                            hash: call.hash_method,
+                            equals: call.equals_method,
+                            copy_a: call.copy_a,
+                            copy_b: call.copy_b,
+                        },
+                        args: lowered_args,
+                    },
+                    ty: call.result,
+                    span: *site,
+                });
+            }
+            let lowered_args = args
+                .iter()
+                .map(|arg| specialize_value(arg, instance, params, results))
+                .collect::<Option<Vec<_>>>()?;
             let target = *instance.targets.get(site)?;
             Some(HirExpr {
                 kind: HirExprKind::Call {
                     target: CallTarget::Function(target),
-                    args: args
-                        .iter()
-                        .map(|arg| specialize_value(arg, instance, params, results))
-                        .collect::<Option<_>>()?,
+                    args: lowered_args,
                 },
                 ty: *results.get(&target)?,
                 span: *site,

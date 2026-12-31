@@ -27,7 +27,7 @@ error types require a reviewed work order before implementation.
 | `std.decimal` | Checked decimal arithmetic and explicit rounding | Loan payment rounding ties and overflow |
 | `std.random` | Seeded, bounded sampling | Reproducible simulations and invalid-range handling |
 | `std.sort` | Ordering and searching | Duplicate values and empty input |
-| `std.collections` | Owned lists, maps and sets | Add, replace and remove inventory records without leaks |
+| `std.collections` | Byte-set helpers; language-level `List`/`Map`/`Set` are compiler-known (ADR-040) | Add, replace and remove inventory records without leaks |
 | `std.path` | Join and inspect path components | Native Linux and Windows roots and separators |
 | `std.fs` | Read and write files with scoped cleanup | Missing file, invalid text and normal early return |
 | `std.env` | Arguments and environment lookup | Distinguish an unset variable from an empty one |

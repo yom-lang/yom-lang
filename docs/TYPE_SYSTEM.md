@@ -643,8 +643,13 @@ coherence and static dispatch:
 implemented explicitly for local user structs, enums and generic structs
 with the trait's exact method signatures; `Hashable` and `Ordered`
 implementations require an `Equatable` implementation for the same type.
-Primitive `Hashable` methods currently return a deterministic constant
-integer, which is law-compliant because unequal values may collide.
+Primitive `Hashable` methods compute deterministic content-based hashes:
+integer widths hash their widened raw 64-bit value (signed widths
+sign-extended, unsigned widths zero-extended), `bool` hashes `0`/`1`, and
+`string` hashes its UTF-8 bytes with FNV-1a 64-bit (offset basis
+`14695981039346656037`, prime `1099511628211`). Equal values therefore have
+equal hashes, collisions remain legal, and collection tables do not collapse
+all primitive keys onto one hash. Floats remain excluded from `Hashable`.
 Protocol traits cannot be manually implemented for primitives (package
 locality), whose conformance is compiler-provided:
 
@@ -665,6 +670,46 @@ primitive values format canonically (`int` widths decimal, `bool` true/false,
 `string` cloned, floats `%g`), and user `Display` values call `to_text` once
 per `print`/`to_string` call without consuming the receiver. Contract
 purity still rejects these calls inside predicates.
+
+### Generic collections (Stage 5; ADR-040)
+
+`List[T]`, `Map[K, V]` and `Set[T]` are compiler-known generic owned handle
+types, available without an import and reserved against user declarations.
+They are not user structs or trait objects; operations are compiler-known
+collection operations lowered explicitly through HIR/MIR.
+
+```yom
+var xs: List[int] = List[int]()
+var counts: Map[string, int] = Map[string, int]()
+var names: Set[string] = Set[string]()
+```
+
+Constructors take no arguments. Type arguments may be given explicitly or
+come from an expected collection type (`let xs: List[int] = List()`). In a
+generic body, the collection and its type arguments may be symbolic
+(`List[T]()`, `Map[K, V]()`), with the same inference, forwarding,
+monomorphization and diagnostics as other generic nominals. `Map` and `Set`
+require `Hashable` for their key/element type; `List` has no element bound.
+Resource types cannot be stored in a collection; nested collections are
+allowed.
+
+| Collection | Operations |
+|---|---|
+| `List[T]` | `len`, `is_empty`, `clear`, `push`, `pop -> Option[T]`, `remove_at(index) -> Option[T]`, `insert(index, value) -> bool`, `get_copy(index) -> Option[T]` (`T: Copy`), `set_copy(index, value) -> bool` (`T: Copy`), `contains(value) -> bool` (`T: Equatable`) |
+| `Map[K, V]` | `len`, `is_empty`, `clear`, `insert(key, value) -> Option[V]` (old value), `remove(key) -> Option[V]`, `contains_key(key) -> bool`, `get_copy(key) -> Option[V]` (`V: Copy`) |
+| `Set[T]` | `len`, `is_empty`, `clear`, `insert(value) -> bool` (newly inserted), `remove(value) -> Option[T]`, `contains(value) -> bool` |
+
+Collections are non-Copy owned handles; explicit `clone` deep-copies storage
+and owned contents, and drop releases storage and contents exactly once.
+`clear` drops contents while retaining capacity. Copy elements/keys/values
+are passed as read arguments and cloned into storage; non-Copy ones require
+explicit `move` ownership transfer. Returning operations (`pop`, `remove_at`,
+`remove`) transfer the stored value out. An invalid `List.insert` index
+returns `false` and still consumes/drops a moved value. Generic bodies use
+`move` for storage arguments whose type is not statically proven Copy; per
+specialization the checker uses read+clone for Copy slots and move for
+non-Copy slots. `Map.insert` replaces an existing value and returns the old
+value; key collisions never affect correctness.
 
 ### Cross-package types and traits (Stage 2b)
 

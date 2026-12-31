@@ -924,6 +924,23 @@ static const char *yom_os_name(const char *text) {
     return text;
 }
 
+int64_t yom_hash_int(int64_t value) {
+    return value;
+}
+
+int64_t yom_hash_string(const char *string) {
+    const unsigned char *bytes = (const unsigned char *)string;
+    int64_t length = yom_string_len(string);
+    uint64_t hash = 14695981039346656037ULL;
+    for (int64_t i = 0; i < length; i++) {
+        hash ^= (uint64_t)bytes[i];
+        hash *= 1099511628211ULL;
+    }
+    int64_t result = 0;
+    memcpy(&result, &hash, sizeof(result));
+    return result;
+}
+
 /*
  * Interactive line input (P3.23, ADR-020). `yom_read_line` flushes
  * stdout before it can block, then reads one line from stdin with a
@@ -3428,6 +3445,1038 @@ int64_t yom_json_is_null(const YomJsonValue *value) {
     return value->nodes[0].kind == YOM_JSON_KIND_NULL ? 1 : 0;
 }
 
+
+/*
+ * Stage 5 collections (ADR-040): runtime storage.
+ *
+ * A collection value is a single pointer-sized handle to a tracked header
+ * allocated with yom_alloc. Backing storage is one tracked allocation
+ * whenever the current capacity is nonzero; every growth replaces that
+ * allocation and frees the retired one, so allocation counters balance
+ * exactly on normal drops. Element slots use the same physical slot layout
+ * as Yom locals/fields (scalars inline, owned handles as 8-byte pointers).
+ * Element descriptors are supplied by generated code and by the collection
+ * descriptor (kinds 10 List, 11 Map, 12 Set).
+ */
+
+static uint32_t read_u32(const uint8_t *data);
+
+typedef struct YomList {
+    uint8_t *data;
+    uint64_t len;
+    uint64_t cap;
+} YomList;
+
+void *yom_clone_value(const void *payload, const uint8_t *descriptor,
+                      int64_t line, int64_t column);
+void yom_drop_value(void *payload, const uint8_t *descriptor);
+
+/* Descriptor slot record parsing for collection descriptors. */
+static int yom_collection_slot_info(const uint8_t *descriptor, uint32_t slot,
+                                    uint64_t *size, uint64_t *align,
+                                    const uint8_t **child, uint32_t *child_len) {
+    if (descriptor == NULL || descriptor[6] < 10 || descriptor[6] > 12) {
+        return 0;
+    }
+    uint32_t count = read_u32(descriptor + 8);
+    if (slot >= count) {
+        return 0;
+    }
+    const uint8_t *cursor = descriptor + 16;
+    for (uint32_t index = 0; index < count; index += 1) {
+        uint32_t slot_size = read_u32(cursor);
+        uint32_t slot_align = read_u32(cursor + 4);
+        uint32_t length = read_u32(cursor + 8);
+        const uint8_t *desc = cursor + 12;
+        if (index == slot) {
+            if (size != NULL) *size = slot_size;
+            if (align != NULL) *align = slot_align;
+            if (child != NULL) *child = desc;
+            if (child_len != NULL) *child_len = length;
+            return 1;
+        }
+        cursor = desc + length;
+    }
+    return 0;
+}
+
+static void yom_collection_slot_drop(uint8_t *slot, const uint8_t *child,
+                                     uint32_t child_len) {
+    if (child_len == 0) {
+        return;
+    }
+    void *handle = NULL;
+    memcpy(&handle, slot, sizeof(handle));
+    if (handle != NULL) {
+        yom_drop_value(handle, child);
+    }
+}
+
+static void yom_collection_slot_clone(const uint8_t *source, uint8_t *dest,
+                                      const uint8_t *child, uint32_t child_len,
+                                      int64_t line, int64_t column) {
+    if (child_len == 0) {
+        return;
+    }
+    void *handle = NULL;
+    memcpy(&handle, source, sizeof(handle));
+    if (handle != NULL) {
+        void *cloned = yom_clone_value(handle, child, line, column);
+        memcpy(dest, &cloned, sizeof(cloned));
+    }
+}
+
+YomList *yom_list_new(int64_t line, int64_t column) {
+    YomList *list = (YomList *)yom_alloc(sizeof(YomList), _Alignof(YomList),
+                                         line, column);
+    list->data = NULL;
+    list->len = 0;
+    list->cap = 0;
+    return list;
+}
+
+int64_t yom_list_len(const YomList *list) {
+    return list == NULL ? 0 : (int64_t)list->len;
+}
+
+static void yom_list_reserve(YomList *list, uint64_t needed,
+                             uint64_t elem_size, uint64_t elem_align,
+                             int64_t line, int64_t column) {
+    if (needed <= list->cap) {
+        return;
+    }
+    uint64_t capacity = list->cap == 0 ? 4 : list->cap;
+    while (capacity < needed) {
+        if (capacity > UINT64_MAX / 2) {
+            yom_trap(6, line, column);
+        }
+        capacity *= 2;
+    }
+    if (elem_size != 0 && capacity > UINT64_MAX / elem_size) {
+        yom_trap(6, line, column);
+    }
+    uint64_t bytes = capacity * elem_size;
+    uint64_t align = elem_align == 0 ? 1 : elem_align;
+    uint8_t *next = (uint8_t *)yom_alloc(bytes, align, line, column);
+    if (list->len > 0 && list->data != NULL) {
+        memcpy(next, list->data, (size_t)(list->len * elem_size));
+    }
+    if (list->data != NULL) {
+        yom_free(list->data);
+    }
+    list->data = next;
+    list->cap = capacity;
+}
+
+void yom_list_push(YomList *list, const void *value, uint64_t elem_size,
+                   uint64_t elem_align, int64_t copy, const uint8_t *elem_desc,
+                   uint32_t elem_desc_len, int64_t line, int64_t column) {
+    if (list == NULL || value == NULL) {
+        yom_trap(6, line, column);
+    }
+    if (list->len == UINT64_MAX) {
+        yom_trap(6, line, column);
+    }
+    yom_list_reserve(list, list->len + 1, elem_size, elem_align, line, column);
+    uint8_t *slot = list->data + list->len * elem_size;
+    if (copy && elem_desc != NULL && elem_desc_len > 0) {
+        memset(slot, 0, (size_t)elem_size);
+        yom_collection_slot_clone((const uint8_t *)value, slot, elem_desc,
+                                  elem_desc_len, line, column);
+    } else {
+        memcpy(slot, value, (size_t)elem_size);
+    }
+    list->len += 1;
+}
+
+int64_t yom_list_pop(YomList *list, void *out, uint64_t elem_size) {
+    if (list == NULL || out == NULL || list->len == 0) {
+        return 0;
+    }
+    list->len -= 1;
+    memcpy(out, list->data + list->len * elem_size, (size_t)elem_size);
+    return 1;
+}
+
+int64_t yom_list_remove_at(YomList *list, int64_t index, void *out,
+                           uint64_t elem_size) {
+    if (list == NULL || out == NULL || index < 0 ||
+        (uint64_t)index >= list->len) {
+        return 0;
+    }
+    uint64_t at = (uint64_t)index;
+    memcpy(out, list->data + at * elem_size, (size_t)elem_size);
+    if (at + 1 < list->len) {
+        memmove(list->data + at * elem_size,
+                list->data + (at + 1) * elem_size,
+                (size_t)((list->len - at - 1) * elem_size));
+    }
+    list->len -= 1;
+    return 1;
+}
+
+int64_t yom_list_insert(YomList *list, int64_t index, const void *value,
+                        uint64_t elem_size, uint64_t elem_align, int64_t copy,
+                        const uint8_t *elem_desc, uint32_t elem_desc_len,
+                        int64_t line, int64_t column) {
+    if (list == NULL || value == NULL) {
+        yom_trap(6, line, column);
+    }
+    if (index < 0 || (uint64_t)index > list->len) {
+        if (!copy && elem_desc != NULL && elem_desc_len > 0) {
+            yom_collection_slot_drop((uint8_t *)value, elem_desc, elem_desc_len);
+        }
+        return 0;
+    }
+    if (list->len == UINT64_MAX) {
+        yom_trap(6, line, column);
+    }
+    yom_list_reserve(list, list->len + 1, elem_size, elem_align, line, column);
+    uint64_t at = (uint64_t)index;
+    if (at < list->len) {
+        memmove(list->data + (at + 1) * elem_size,
+                list->data + at * elem_size,
+                (size_t)((list->len - at) * elem_size));
+    }
+    uint8_t *slot = list->data + at * elem_size;
+    if (copy && elem_desc != NULL && elem_desc_len > 0) {
+        memset(slot, 0, (size_t)elem_size);
+        yom_collection_slot_clone((const uint8_t *)value, slot, elem_desc,
+                                  elem_desc_len, line, column);
+    } else {
+        memcpy(slot, value, (size_t)elem_size);
+    }
+    list->len += 1;
+    return 1;
+}
+
+int64_t yom_list_get_copy(const YomList *list, int64_t index, void *out,
+                          uint64_t elem_size, const uint8_t *elem_desc,
+                          uint32_t elem_desc_len, int64_t line, int64_t column) {
+    if (list == NULL || out == NULL || index < 0 ||
+        (uint64_t)index >= list->len) {
+        return 0;
+    }
+    const uint8_t *slot = list->data + (uint64_t)index * elem_size;
+    if (elem_desc != NULL && elem_desc_len > 0) {
+        yom_collection_slot_clone(slot, (uint8_t *)out, elem_desc, elem_desc_len,
+                                  line, column);
+    } else {
+        memcpy(out, slot, (size_t)elem_size);
+    }
+    return 1;
+}
+
+int64_t yom_list_set_copy(YomList *list, int64_t index, const void *value,
+                          uint64_t elem_size, const uint8_t *elem_desc,
+                          uint32_t elem_desc_len, int64_t line, int64_t column) {
+    if (list == NULL || value == NULL || index < 0 ||
+        (uint64_t)index >= list->len) {
+        return 0;
+    }
+    uint8_t *slot = list->data + (uint64_t)index * elem_size;
+    if (elem_desc != NULL && elem_desc_len > 0) {
+        yom_collection_slot_drop(slot, elem_desc, elem_desc_len);
+        yom_collection_slot_clone((const uint8_t *)value, slot, elem_desc,
+                                  elem_desc_len, line, column);
+    } else {
+        memcpy(slot, value, (size_t)elem_size);
+    }
+    return 1;
+}
+
+typedef int64_t (*YomEqualsCallback)(const void *, const void *);
+
+int64_t yom_list_contains(const YomList *list, const void *value,
+                          uint64_t elem_size, YomEqualsCallback equals) {
+    if (list == NULL || value == NULL || equals == NULL) {
+        return 0;
+    }
+    for (uint64_t index = 0; index < list->len; index += 1) {
+        const void *slot = list->data + index * elem_size;
+        if (equals(slot, value) != 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void yom_list_clear(YomList *list, uint64_t elem_size, uint64_t elem_align,
+                    const uint8_t *elem_desc, uint32_t elem_desc_len) {
+    if (list == NULL) {
+        return;
+    }
+    if (elem_desc != NULL && elem_desc_len > 0) {
+        for (uint64_t index = list->len; index > 0; index -= 1) {
+            yom_collection_slot_drop(list->data + (index - 1) * elem_size,
+                                     elem_desc, elem_desc_len);
+        }
+    }
+    list->len = 0;
+    (void)elem_align;
+}
+
+void yom_list_drop(YomList *list, uint64_t elem_size,
+                   const uint8_t *elem_desc, uint32_t elem_desc_len) {
+    if (list == NULL) {
+        return;
+    }
+    if (list->data != NULL) {
+        if (elem_desc != NULL && elem_desc_len > 0) {
+            for (uint64_t index = list->len; index > 0; index -= 1) {
+                yom_collection_slot_drop(list->data + (index - 1) * elem_size,
+                                         elem_desc, elem_desc_len);
+            }
+        }
+        yom_free(list->data);
+    }
+    yom_free(list);
+}
+
+YomList *yom_list_clone(const YomList *list, uint64_t elem_size,
+                        uint64_t elem_align, const uint8_t *elem_desc,
+                        uint32_t elem_desc_len, int64_t line,
+                        int64_t column) {
+    YomList *copy = yom_list_new(line, column);
+    if (list == NULL) {
+        return copy;
+    }
+    copy->len = list->len;
+    copy->cap = list->cap;
+    if (list->cap > 0) {
+        if (elem_size != 0 && list->cap > UINT64_MAX / elem_size) {
+            yom_trap(6, line, column);
+        }
+        uint64_t bytes = list->cap * elem_size;
+        uint64_t align = elem_align == 0 ? 1 : elem_align;
+        copy->data = (uint8_t *)yom_alloc(bytes, align, line, column);
+        if (list->len > 0 && list->data != NULL) {
+            memcpy(copy->data, list->data, (size_t)(list->len * elem_size));
+            if (elem_desc != NULL && elem_desc_len > 0) {
+                for (uint64_t index = 0; index < list->len; index += 1) {
+                    yom_collection_slot_clone(
+                        list->data + index * elem_size,
+                        copy->data + index * elem_size, elem_desc,
+                        elem_desc_len, line, column);
+                }
+            }
+        }
+    }
+    return copy;
+}
+
+
+/*
+ * Map and Set storage (ADR-040): open-addressed hash table with linear
+ * probing, states 0 empty / 1 occupied / 2 deleted, and capacity growth
+ * when the used slots reach 75%. One tracked storage block holds state
+ * bytes followed by aligned key and (for Map) value slot arrays. Hash and
+ * equality callbacks receive slot pointers; codegen supplies thunks around
+ * the resolved Hashable.hash and Equatable.equals methods.
+ */
+typedef struct YomTable {
+    uint8_t *storage;
+    uint64_t cap;
+    uint64_t len;
+    uint64_t used;
+} YomTable;
+
+typedef int64_t (*YomHashCallback)(const void *);
+
+static uint64_t yom_collection_align_up(uint64_t value, uint64_t align,
+                                        int64_t line, int64_t column) {
+    if (align == 0 || (align & (align - 1)) != 0) {
+        yom_trap(6, line, column);
+    }
+    if (value > UINT64_MAX - (align - 1)) {
+        yom_trap(6, line, column);
+    }
+    return (value + align - 1) & ~(align - 1);
+}
+
+static void yom_table_layout(uint64_t cap, uint64_t key_size,
+                             uint64_t key_align, uint64_t value_size,
+                             uint64_t value_align, int64_t line, int64_t column,
+                             uint64_t *key_offset, uint64_t *value_offset,
+                             uint64_t *bytes, uint64_t *storage_align) {
+    uint64_t align = 1;
+    if (key_align > align) align = key_align;
+    if (value_size > 0 && value_align > align) align = value_align;
+    if (align == 0) align = 1;
+    uint64_t keys = yom_collection_align_up(cap, key_align == 0 ? 1 : key_align,
+                                            line, column);
+    if (key_size != 0 && cap > UINT64_MAX / key_size) {
+        yom_trap(6, line, column);
+    }
+    uint64_t key_bytes = cap * key_size;
+    if (keys > UINT64_MAX - key_bytes) {
+        yom_trap(6, line, column);
+    }
+    uint64_t after_keys = keys + key_bytes;
+    uint64_t values = after_keys;
+    uint64_t end = after_keys;
+    if (value_size > 0) {
+        values = yom_collection_align_up(after_keys,
+                                         value_align == 0 ? 1 : value_align,
+                                         line, column);
+        if (cap > UINT64_MAX / value_size) {
+            yom_trap(6, line, column);
+        }
+        uint64_t value_bytes = cap * value_size;
+        if (values > UINT64_MAX - value_bytes) {
+            yom_trap(6, line, column);
+        }
+        end = values + value_bytes;
+    }
+    if (key_offset != NULL) *key_offset = keys;
+    if (value_offset != NULL) *value_offset = values;
+    if (bytes != NULL) *bytes = end;
+    if (storage_align != NULL) *storage_align = align;
+}
+
+static uint8_t *yom_table_key_slot(YomTable *table, uint64_t index,
+                                   uint64_t key_size, uint64_t key_align,
+                                   uint64_t value_size, uint64_t value_align,
+                                   int64_t line, int64_t column) {
+    uint64_t key_offset = 0;
+    uint64_t value_offset = 0;
+    uint64_t bytes = 0;
+    uint64_t align = 1;
+    yom_table_layout(table->cap, key_size, key_align, value_size,
+                     value_align, line, column, &key_offset, &value_offset,
+                     &bytes, &align);
+    (void)value_offset;
+    (void)bytes;
+    (void)align;
+    return table->storage + key_offset + index * key_size;
+}
+
+static uint8_t *yom_table_value_slot(YomTable *table, uint64_t index,
+                                     uint64_t key_size, uint64_t key_align,
+                                     uint64_t value_size, uint64_t value_align,
+                                     int64_t line, int64_t column) {
+    uint64_t key_offset = 0;
+    uint64_t value_offset = 0;
+    uint64_t bytes = 0;
+    uint64_t align = 1;
+    yom_table_layout(table->cap, key_size, key_align, value_size,
+                     value_align, line, column, &key_offset, &value_offset,
+                     &bytes, &align);
+    (void)key_offset;
+    (void)bytes;
+    (void)align;
+    return table->storage + value_offset + index * value_size;
+}
+
+static YomTable *yom_table_new(int64_t line, int64_t column) {
+    YomTable *table =
+        (YomTable *)yom_alloc(sizeof(YomTable), _Alignof(YomTable), line,
+                              column);
+    table->storage = NULL;
+    table->cap = 0;
+    table->len = 0;
+    table->used = 0;
+    return table;
+}
+
+static void yom_table_grow(YomTable *table, uint64_t new_cap,
+                           uint64_t key_size, uint64_t key_align,
+                           uint64_t value_size, uint64_t value_align,
+                           YomHashCallback hash, int64_t line, int64_t column) {
+    uint64_t key_offset = 0;
+    uint64_t value_offset = 0;
+    uint64_t bytes = 0;
+    uint64_t storage_align = 1;
+    yom_table_layout(new_cap, key_size, key_align, value_size, value_align,
+                     line, column, &key_offset, &value_offset, &bytes,
+                     &storage_align);
+    uint8_t *storage =
+        (uint8_t *)yom_alloc(bytes, storage_align, line, column);
+    uint64_t old_cap = table->cap;
+    uint8_t *old_storage = table->storage;
+    uint64_t old_key_offset = 0;
+    uint64_t old_value_offset = 0;
+    if (old_cap > 0) {
+        uint64_t old_bytes = 0;
+        uint64_t old_align = 1;
+        yom_table_layout(old_cap, key_size, key_align, value_size, value_align,
+                         line, column, &old_key_offset, &old_value_offset,
+                         &old_bytes, &old_align);
+        (void)old_bytes;
+        (void)old_align;
+    }
+    uint64_t index;
+    for (index = 0; index < old_cap; index += 1) {
+        if (old_storage[index] != 1) {
+            continue;
+        }
+        uint8_t *old_key =
+            old_storage + old_key_offset + index * key_size;
+        int64_t hash_value = hash(old_key);
+        uint64_t slot = ((uint64_t)hash_value) & (new_cap - 1);
+        while (storage[slot] == 1) {
+            slot = (slot + 1) & (new_cap - 1);
+        }
+        storage[slot] = 1;
+        memcpy(storage + key_offset + slot * key_size, old_key,
+               (size_t)key_size);
+        if (value_size > 0) {
+            memcpy(storage + value_offset + slot * value_size,
+                   old_storage + old_value_offset + index * value_size,
+                   (size_t)value_size);
+        }
+    }
+    if (old_storage != NULL) {
+        yom_free(old_storage);
+    }
+    table->storage = storage;
+    table->cap = new_cap;
+    table->used = table->len;
+}
+
+static void yom_table_ensure(YomTable *table, uint64_t key_size,
+                             uint64_t key_align, uint64_t value_size,
+                             uint64_t value_align, YomHashCallback hash,
+                             int64_t line, int64_t column) {
+    if (table->cap == 0) {
+        yom_table_grow(table, 8, key_size, key_align, value_size, value_align,
+                       hash, line, column);
+        return;
+    }
+    if (table->used >= table->cap - table->cap / 4) {
+        uint64_t next = table->cap;
+        if (next > UINT64_MAX / 2) {
+            yom_trap(6, line, column);
+        }
+        next *= 2;
+        yom_table_grow(table, next, key_size, key_align, value_size,
+                       value_align, hash, line, column);
+    }
+}
+
+static int64_t yom_table_find(YomTable *table, const void *key,
+                              uint64_t key_size, uint64_t key_align,
+                              uint64_t value_size, uint64_t value_align,
+                              YomHashCallback hash, YomEqualsCallback equals,
+                              int64_t line, int64_t column,
+                              uint64_t *found_slot, uint64_t *insert_slot) {
+    if (table->cap == 0 || table->storage == NULL) {
+        if (found_slot != NULL) *found_slot = UINT64_MAX;
+        if (insert_slot != NULL) *insert_slot = UINT64_MAX;
+        return 0;
+    }
+    int64_t hash_value = hash(key);
+    uint64_t mask = table->cap - 1;
+    uint64_t slot = ((uint64_t)hash_value) & mask;
+    uint64_t first_deleted = UINT64_MAX;
+    uint64_t probes = 0;
+    while (probes < table->cap) {
+        uint8_t state = table->storage[slot];
+        if (state == 0) {
+            if (found_slot != NULL) *found_slot = UINT64_MAX;
+            if (insert_slot != NULL) {
+                *insert_slot =
+                    first_deleted != UINT64_MAX ? first_deleted : slot;
+            }
+            return 0;
+        }
+        if (state == 2) {
+            if (first_deleted == UINT64_MAX) {
+                first_deleted = slot;
+            }
+        } else if (state == 1) {
+            uint8_t *stored = yom_table_key_slot(
+                table, slot, key_size, key_align, value_size, value_align,
+                line, column);
+            if (equals(stored, key) != 0) {
+                if (found_slot != NULL) *found_slot = slot;
+                if (insert_slot != NULL) *insert_slot = slot;
+                return 1;
+            }
+        }
+        slot = (slot + 1) & mask;
+        probes += 1;
+    }
+    if (found_slot != NULL) *found_slot = UINT64_MAX;
+    if (insert_slot != NULL) *insert_slot = first_deleted;
+    return 0;
+}
+
+YomTable *yom_map_new(int64_t line, int64_t column) {
+    return yom_table_new(line, column);
+}
+
+int64_t yom_map_len(const YomTable *table) {
+    return table == NULL ? 0 : (int64_t)table->len;
+}
+
+int64_t yom_map_insert(
+    YomTable *table, const void *key, const void *value, uint64_t key_size,
+    uint64_t key_align, uint64_t value_size, uint64_t value_align,
+    int64_t copy_key, int64_t copy_value, const uint8_t *key_desc,
+    uint32_t key_desc_len, const uint8_t *value_desc, uint32_t value_desc_len,
+    YomHashCallback hash, YomEqualsCallback equals, void *out_old,
+    int64_t line, int64_t column) {
+    if (table == NULL || key == NULL || value == NULL || hash == NULL ||
+        equals == NULL) {
+        yom_trap(6, line, column);
+    }
+    yom_table_ensure(table, key_size, key_align, value_size, value_align,
+                     hash, line, column);
+    uint64_t found = UINT64_MAX;
+    uint64_t insert = UINT64_MAX;
+    int64_t exists = yom_table_find(table, key, key_size, key_align,
+                                    value_size, value_align, hash, equals,
+                                    line, column, &found, &insert);
+    if (exists) {
+        uint8_t *value_slot =
+            yom_table_value_slot(table, found, key_size, key_align, value_size,
+                                 value_align, line, column);
+        if (out_old != NULL) {
+            memcpy(out_old, value_slot, (size_t)value_size);
+        } else if (value_desc != NULL && value_desc_len > 0) {
+            yom_collection_slot_drop(value_slot, value_desc, value_desc_len);
+        }
+        memset(value_slot, 0, (size_t)value_size);
+        if (copy_value && value_desc != NULL && value_desc_len > 0) {
+            yom_collection_slot_clone((const uint8_t *)value, value_slot,
+                                      value_desc, value_desc_len, line, column);
+        } else {
+            memcpy(value_slot, value, (size_t)value_size);
+        }
+        if (!copy_key && key_desc != NULL && key_desc_len > 0) {
+            yom_collection_slot_drop((uint8_t *)key, key_desc, key_desc_len);
+        }
+        return 1;
+    }
+    uint64_t slot = insert;
+    if (slot == UINT64_MAX) {
+        yom_trap(6, line, column);
+    }
+    if (table->storage[slot] == 0) {
+        table->used += 1;
+    }
+    table->storage[slot] = 1;
+    uint8_t *key_slot =
+        yom_table_key_slot(table, slot, key_size, key_align, value_size,
+                           value_align, line, column);
+    memset(key_slot, 0, (size_t)key_size);
+    if (copy_key && key_desc != NULL && key_desc_len > 0) {
+        yom_collection_slot_clone((const uint8_t *)key, key_slot, key_desc,
+                                  key_desc_len, line, column);
+    } else {
+        memcpy(key_slot, key, (size_t)key_size);
+    }
+    uint8_t *value_slot =
+        yom_table_value_slot(table, slot, key_size, key_align, value_size,
+                             value_align, line, column);
+    memset(value_slot, 0, (size_t)value_size);
+    if (copy_value && value_desc != NULL && value_desc_len > 0) {
+        yom_collection_slot_clone((const uint8_t *)value, value_slot,
+                                  value_desc, value_desc_len, line, column);
+    } else {
+        memcpy(value_slot, value, (size_t)value_size);
+    }
+    table->len += 1;
+    return 0;
+}
+
+int64_t yom_map_remove(
+    YomTable *table, const void *key, uint64_t key_size, uint64_t key_align,
+    int64_t copy_key, const uint8_t *key_desc, uint32_t key_desc_len,
+    uint64_t value_size, uint64_t value_align, const uint8_t *value_desc,
+    uint32_t value_desc_len, YomHashCallback hash, YomEqualsCallback equals,
+    void *out_value, int64_t line, int64_t column) {
+    if (table == NULL || key == NULL || hash == NULL || equals == NULL) {
+        yom_trap(6, line, column);
+    }
+    uint64_t found = UINT64_MAX;
+    int64_t exists = 0;
+    if (table->cap != 0) {
+        exists = yom_table_find(table, key, key_size, key_align, value_size,
+                                value_align, hash, equals, line, column,
+                                &found, NULL);
+    }
+    if (!copy_key && key_desc != NULL && key_desc_len > 0) {
+        yom_collection_slot_drop((uint8_t *)key, key_desc, key_desc_len);
+    }
+    if (!exists || found == UINT64_MAX) {
+        return 0;
+    }
+    uint8_t *key_slot =
+        yom_table_key_slot(table, found, key_size, key_align, value_size,
+                           value_align, line, column);
+    uint8_t *value_slot =
+        yom_table_value_slot(table, found, key_size, key_align, value_size,
+                             value_align, line, column);
+    if (out_value != NULL && value_size > 0) {
+        memcpy(out_value, value_slot, (size_t)value_size);
+    } else if (value_desc != NULL && value_desc_len > 0) {
+        yom_collection_slot_drop(value_slot, value_desc, value_desc_len);
+    }
+    if (key_desc != NULL && key_desc_len > 0) {
+        yom_collection_slot_drop(key_slot, key_desc, key_desc_len);
+    }
+    table->storage[found] = 2;
+    table->len -= 1;
+    return 1;
+}
+
+int64_t yom_map_contains_key(YomTable *table, const void *key,
+                             uint64_t key_size, uint64_t key_align,
+                             YomHashCallback hash, YomEqualsCallback equals,
+                             int64_t line, int64_t column) {
+    if (table == NULL || key == NULL || hash == NULL || equals == NULL) {
+        return 0;
+    }
+    if (table->cap == 0) {
+        return 0;
+    }
+    return yom_table_find(table, key, key_size, key_align, 1, 1, hash, equals,
+                          line, column, NULL, NULL);
+}
+
+int64_t yom_map_get_copy(YomTable *table, const void *key, uint64_t key_size,
+                         uint64_t key_align, uint64_t value_size,
+                         uint64_t value_align, const uint8_t *value_desc,
+                         uint32_t value_desc_len, YomHashCallback hash,
+                         YomEqualsCallback equals, void *out, int64_t line,
+                         int64_t column) {
+    if (table == NULL || key == NULL || hash == NULL || equals == NULL) {
+        return 0;
+    }
+    if (table->cap == 0) {
+        return 0;
+    }
+    uint64_t found = UINT64_MAX;
+    if (!yom_table_find(table, key, key_size, key_align, value_size,
+                        value_align, hash, equals, line, column, &found,
+                        NULL)) {
+        return 0;
+    }
+    uint8_t *value_slot =
+        yom_table_value_slot(table, found, key_size, key_align, value_size,
+                             value_align, line, column);
+    if (value_desc != NULL && value_desc_len > 0) {
+        memset(out, 0, (size_t)value_size);
+        yom_collection_slot_clone(value_slot, (uint8_t *)out, value_desc,
+                                  value_desc_len, line, column);
+    } else {
+        memcpy(out, value_slot, (size_t)value_size);
+    }
+    return 1;
+}
+
+void yom_map_clear(YomTable *table, uint64_t key_size, uint64_t key_align,
+                   uint64_t value_size, uint64_t value_align,
+                   const uint8_t *key_desc, uint32_t key_desc_len,
+                   const uint8_t *value_desc, uint32_t value_desc_len) {
+    if (table == NULL || table->storage == NULL) {
+        return;
+    }
+    uint64_t key_offset = 0;
+    uint64_t value_offset = 0;
+    uint64_t bytes = 0;
+    uint64_t align = 1;
+    yom_table_layout(table->cap, key_size, key_align, value_size, value_align,
+                     0, 0, &key_offset, &value_offset, &bytes, &align);
+    uint64_t index;
+    for (index = table->cap; index > 0; index -= 1) {
+        uint64_t slot_index = index - 1;
+        if (table->storage[slot_index] != 1) {
+            continue;
+        }
+        if (value_desc != NULL && value_desc_len > 0) {
+            yom_collection_slot_drop(table->storage + value_offset +
+                                         slot_index * value_size,
+                                     value_desc, value_desc_len);
+        }
+        if (key_desc != NULL && key_desc_len > 0) {
+            yom_collection_slot_drop(table->storage + key_offset +
+                                         slot_index * key_size,
+                                     key_desc, key_desc_len);
+        }
+    }
+    memset(table->storage, 0, (size_t)table->cap);
+    table->len = 0;
+    table->used = 0;
+    (void)bytes;
+    (void)align;
+}
+
+void yom_map_drop(YomTable *table, uint64_t key_size, uint64_t key_align,
+                  const uint8_t *key_desc, uint32_t key_desc_len,
+                  uint64_t value_size, uint64_t value_align,
+                  const uint8_t *value_desc, uint32_t value_desc_len) {
+    if (table == NULL) {
+        return;
+    }
+    if (table->storage != NULL) {
+        uint64_t key_offset = 0;
+        uint64_t value_offset = 0;
+        uint64_t bytes = 0;
+        uint64_t align = 1;
+        yom_table_layout(table->cap, key_size, key_align, value_size,
+                         value_align, 0, 0, &key_offset, &value_offset, &bytes,
+                         &align);
+        uint64_t index;
+        for (index = table->cap; index > 0; index -= 1) {
+            uint64_t slot_index = index - 1;
+            if (table->storage[slot_index] != 1) {
+                continue;
+            }
+            if (value_desc != NULL && value_desc_len > 0) {
+                yom_collection_slot_drop(table->storage + value_offset +
+                                             slot_index * value_size,
+                                         value_desc, value_desc_len);
+            }
+            if (key_desc != NULL && key_desc_len > 0) {
+                yom_collection_slot_drop(table->storage + key_offset +
+                                             slot_index * key_size,
+                                         key_desc, key_desc_len);
+            }
+        }
+        yom_free(table->storage);
+    }
+    yom_free(table);
+}
+
+YomTable *yom_map_clone(const YomTable *source, uint64_t key_size,
+                        uint64_t key_align, const uint8_t *key_desc,
+                        uint32_t key_desc_len, uint64_t value_size,
+                        uint64_t value_align, const uint8_t *value_desc,
+                        uint32_t value_desc_len, int64_t line,
+                        int64_t column) {
+    YomTable *copy = yom_table_new(line, column);
+    if (source == NULL) {
+        return copy;
+    }
+    copy->cap = source->cap;
+    copy->len = source->len;
+    copy->used = source->used;
+    if (source->cap == 0 || source->storage == NULL) {
+        return copy;
+    }
+    uint64_t key_offset = 0;
+    uint64_t value_offset = 0;
+    uint64_t bytes = 0;
+    uint64_t align = 1;
+    yom_table_layout(source->cap, key_size, key_align, value_size,
+                     value_align, line, column, &key_offset, &value_offset,
+                     &bytes, &align);
+    copy->storage = (uint8_t *)yom_alloc(bytes, align, line, column);
+    memcpy(copy->storage, source->storage, (size_t)bytes);
+    uint64_t index;
+    for (index = 0; index < source->cap; index += 1) {
+        if (source->storage[index] != 1) {
+            continue;
+        }
+        if (key_desc != NULL && key_desc_len > 0) {
+            yom_collection_slot_clone(
+                source->storage + key_offset + index * key_size,
+                copy->storage + key_offset + index * key_size, key_desc,
+                key_desc_len, line, column);
+        }
+        if (value_size > 0 && value_desc != NULL && value_desc_len > 0) {
+            yom_collection_slot_clone(
+                source->storage + value_offset + index * value_size,
+                copy->storage + value_offset + index * value_size, value_desc,
+                value_desc_len, line, column);
+        }
+    }
+    return copy;
+}
+
+YomTable *yom_set_new(int64_t line, int64_t column) {
+    return yom_table_new(line, column);
+}
+
+int64_t yom_set_len(const YomTable *table) {
+    return table == NULL ? 0 : (int64_t)table->len;
+}
+
+int64_t yom_set_insert(YomTable *table, const void *value,
+                       uint64_t elem_size, uint64_t elem_align, int64_t copy,
+                       const uint8_t *elem_desc, uint32_t elem_desc_len,
+                       YomHashCallback hash, YomEqualsCallback equals,
+                       int64_t line, int64_t column) {
+    if (table == NULL || value == NULL || hash == NULL || equals == NULL) {
+        yom_trap(6, line, column);
+    }
+    yom_table_ensure(table, elem_size, elem_align, 0, 1, hash, line, column);
+    uint64_t found = UINT64_MAX;
+    uint64_t insert = UINT64_MAX;
+    if (yom_table_find(table, value, elem_size, elem_align, 0, 1, hash,
+                       equals, line, column, &found, &insert)) {
+        if (!copy && elem_desc != NULL && elem_desc_len > 0) {
+            yom_collection_slot_drop((uint8_t *)value, elem_desc,
+                                     elem_desc_len);
+        }
+        return 0;
+    }
+    uint64_t slot = insert;
+    if (slot == UINT64_MAX) {
+        yom_trap(6, line, column);
+    }
+    if (table->storage[slot] == 0) {
+        table->used += 1;
+    }
+    table->storage[slot] = 1;
+    uint8_t *key_slot = yom_table_key_slot(table, slot, elem_size, elem_align,
+                                           0, 1, line, column);
+    memset(key_slot, 0, (size_t)elem_size);
+    if (copy && elem_desc != NULL && elem_desc_len > 0) {
+        yom_collection_slot_clone((const uint8_t *)value, key_slot, elem_desc,
+                                  elem_desc_len, line, column);
+    } else {
+        memcpy(key_slot, value, (size_t)elem_size);
+    }
+    table->len += 1;
+    return 1;
+}
+
+int64_t yom_set_remove(YomTable *table, const void *value,
+                       uint64_t elem_size, uint64_t elem_align, int64_t copy,
+                       const uint8_t *elem_desc, uint32_t elem_desc_len,
+                       YomHashCallback hash, YomEqualsCallback equals,
+                       void *out_removed, int64_t line, int64_t column) {
+    if (table == NULL || value == NULL || hash == NULL || equals == NULL) {
+        yom_trap(6, line, column);
+    }
+    uint64_t found = UINT64_MAX;
+    int64_t exists = 0;
+    if (table->cap != 0) {
+        exists = yom_table_find(table, value, elem_size, elem_align, 0, 1,
+                                hash, equals, line, column, &found, NULL);
+    }
+    if (!copy && elem_desc != NULL && elem_desc_len > 0) {
+        yom_collection_slot_drop((uint8_t *)value, elem_desc, elem_desc_len);
+    }
+    if (!exists || found == UINT64_MAX) {
+        return 0;
+    }
+    uint8_t *key_slot = yom_table_key_slot(table, found, elem_size, elem_align,
+                                           0, 1, line, column);
+    if (out_removed != NULL) {
+        memcpy(out_removed, key_slot, (size_t)elem_size);
+    } else if (elem_desc != NULL && elem_desc_len > 0) {
+        yom_collection_slot_drop(key_slot, elem_desc, elem_desc_len);
+    }
+    table->storage[found] = 2;
+    table->len -= 1;
+    return 1;
+}
+
+int64_t yom_set_contains(YomTable *table, const void *value,
+                         uint64_t elem_size, uint64_t elem_align,
+                         YomHashCallback hash, YomEqualsCallback equals,
+                         int64_t line, int64_t column) {
+    if (table == NULL || value == NULL || hash == NULL || equals == NULL) {
+        return 0;
+    }
+    if (table->cap == 0) {
+        return 0;
+    }
+    return yom_table_find(table, value, elem_size, elem_align, 0, 1, hash,
+                          equals, line, column, NULL, NULL);
+}
+
+void yom_set_clear(YomTable *table, uint64_t elem_size, uint64_t elem_align,
+                   const uint8_t *elem_desc, uint32_t elem_desc_len) {
+    if (table == NULL || table->storage == NULL) {
+        return;
+    }
+    uint64_t key_offset = 0;
+    uint64_t value_offset = 0;
+    uint64_t bytes = 0;
+    uint64_t align = 1;
+    yom_table_layout(table->cap, elem_size, elem_align, 0, 1, 0, 0,
+                     &key_offset, &value_offset, &bytes, &align);
+    uint64_t index;
+    for (index = table->cap; index > 0; index -= 1) {
+        uint64_t slot_index = index - 1;
+        if (table->storage[slot_index] != 1) {
+            continue;
+        }
+        if (elem_desc != NULL && elem_desc_len > 0) {
+            yom_collection_slot_drop(table->storage + key_offset +
+                                         slot_index * elem_size,
+                                     elem_desc, elem_desc_len);
+        }
+    }
+    memset(table->storage, 0, (size_t)table->cap);
+    table->len = 0;
+    table->used = 0;
+    (void)value_offset;
+    (void)bytes;
+    (void)align;
+}
+
+void yom_set_drop(YomTable *table, uint64_t elem_size, uint64_t elem_align,
+                  const uint8_t *elem_desc, uint32_t elem_desc_len) {
+    if (table == NULL) {
+        return;
+    }
+    if (table->storage != NULL) {
+        uint64_t key_offset = 0;
+        uint64_t value_offset = 0;
+        uint64_t bytes = 0;
+        uint64_t align = 1;
+        yom_table_layout(table->cap, elem_size, elem_align, 0, 1, 0, 0,
+                         &key_offset, &value_offset, &bytes, &align);
+        uint64_t index;
+        for (index = table->cap; index > 0; index -= 1) {
+            uint64_t slot_index = index - 1;
+            if (table->storage[slot_index] != 1) {
+                continue;
+            }
+            if (elem_desc != NULL && elem_desc_len > 0) {
+                yom_collection_slot_drop(table->storage + key_offset +
+                                             slot_index * elem_size,
+                                         elem_desc, elem_desc_len);
+            }
+        }
+        yom_free(table->storage);
+    }
+    yom_free(table);
+}
+
+YomTable *yom_set_clone(const YomTable *source, uint64_t elem_size,
+                        uint64_t elem_align, const uint8_t *elem_desc,
+                        uint32_t elem_desc_len, int64_t line, int64_t column) {
+    YomTable *copy = yom_table_new(line, column);
+    if (source == NULL) {
+        return copy;
+    }
+    copy->cap = source->cap;
+    copy->len = source->len;
+    copy->used = source->used;
+    if (source->cap == 0 || source->storage == NULL) {
+        return copy;
+    }
+    uint64_t key_offset = 0;
+    uint64_t value_offset = 0;
+    uint64_t bytes = 0;
+    uint64_t align = 1;
+    yom_table_layout(source->cap, elem_size, elem_align, 0, 1, line, column,
+                     &key_offset, &value_offset, &bytes, &align);
+    copy->storage = (uint8_t *)yom_alloc(bytes, align, line, column);
+    memcpy(copy->storage, source->storage, (size_t)bytes);
+    uint64_t index;
+    for (index = 0; index < source->cap; index += 1) {
+        if (source->storage[index] != 1) {
+            continue;
+        }
+        if (elem_desc != NULL && elem_desc_len > 0) {
+            yom_collection_slot_clone(
+                source->storage + key_offset + index * elem_size,
+                copy->storage + key_offset + index * elem_size, elem_desc,
+                elem_desc_len, line, column);
+        }
+    }
+    return copy;
+}
+
 /*
  * Phase 2 self-contained type descriptors for recursive drop/clone.
  *
@@ -3494,6 +4543,37 @@ void yom_drop_value(void *payload, const uint8_t *descriptor) {
     }
     if (kind == 9) {
         yom_child_drop((YomChild *)payload);
+        return;
+    }
+    if (kind == 10) {
+        uint64_t elem_size = 0;
+        const uint8_t *child = NULL;
+        uint32_t child_len = 0;
+        yom_collection_slot_info(descriptor, 0, &elem_size, NULL, &child,
+                                 &child_len);
+        yom_list_drop((YomList *)payload, elem_size, child, child_len);
+        return;
+    }
+    if (kind == 11) {
+        uint64_t key_size = 0, key_align = 0, value_size = 0, value_align = 0;
+        const uint8_t *key_child = NULL, *value_child = NULL;
+        uint32_t key_len = 0, value_len = 0;
+        yom_collection_slot_info(descriptor, 0, &key_size, &key_align,
+                                 &key_child, &key_len);
+        yom_collection_slot_info(descriptor, 1, &value_size, &value_align,
+                                 &value_child, &value_len);
+        yom_map_drop((YomTable *)payload, key_size, key_align, key_child,
+                     key_len, value_size, value_align, value_child, value_len);
+        return;
+    }
+    if (kind == 12) {
+        uint64_t elem_size = 0, elem_align = 0;
+        const uint8_t *child = NULL;
+        uint32_t child_len = 0;
+        yom_collection_slot_info(descriptor, 0, &elem_size, &elem_align, &child,
+                                 &child_len);
+        yom_set_drop((YomTable *)payload, elem_size, elem_align, child,
+                     child_len);
         return;
     }
     if (kind == 3) {
@@ -3593,6 +4673,37 @@ void *yom_clone_value(const void *payload, const uint8_t *descriptor,
     if (kind == 9) {
         /* Unreachable in verified programs: ownership cannot be duplicated. */
         abort();
+    }
+    if (kind == 10) {
+        uint64_t elem_size = 0;
+        uint64_t elem_align = 0;
+        const uint8_t *child = NULL;
+        uint32_t child_len = 0;
+        yom_collection_slot_info(descriptor, 0, &elem_size, &elem_align, &child,
+                                 &child_len);
+        return yom_list_clone((const YomList *)payload, elem_size, elem_align,
+                              child, child_len, line, column);
+    }
+    if (kind == 11) {
+        uint64_t key_size = 0, key_align = 0, value_size = 0, value_align = 0;
+        const uint8_t *key_child = NULL, *value_child = NULL;
+        uint32_t key_len = 0, value_len = 0;
+        yom_collection_slot_info(descriptor, 0, &key_size, &key_align,
+                                 &key_child, &key_len);
+        yom_collection_slot_info(descriptor, 1, &value_size, &value_align,
+                                 &value_child, &value_len);
+        return yom_map_clone((const YomTable *)payload, key_size, key_align,
+                             key_child, key_len, value_size, value_align,
+                             value_child, value_len, line, column);
+    }
+    if (kind == 12) {
+        uint64_t elem_size = 0, elem_align = 0;
+        const uint8_t *child = NULL;
+        uint32_t child_len = 0;
+        yom_collection_slot_info(descriptor, 0, &elem_size, &elem_align, &child,
+                                 &child_len);
+        return yom_set_clone((const YomTable *)payload, elem_size, elem_align,
+                             child, child_len, line, column);
     }
     if (kind == 3 || kind == 4 || kind == 5) {
         uint8_t *copy = (uint8_t *)yom_alloc(size, align, line, column);

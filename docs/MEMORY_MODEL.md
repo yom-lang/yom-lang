@@ -6,6 +6,27 @@ Value-oriented, unique ownership by default for non-Copy values, explicit Shared
 ## Borrowing
 Parameters `x: T` borrow read-only for call duration (Copy scalars passed by value); `mut x: T` exclusive borrow, call `f(mut x)`; `take x: T` consumes, call `f(move x)`. Borrowed values cannot be returned, stored in aggregates, captured by escaping closures, or held across await. Copy/clone into owned return values. Reject overlapping mutable and read accesses; initially conservatively treat entire root binding as alias unit. No user lifetime parameters. Compiler must reject use after move, uninitialized access and invalid aliases at joins and loops. Bounds checks mandatory unless proven redundant.
 
+## Collections
+
+`List[T]`, `Map[K, V]` and `Set[T]` (ADR-040) are compiler-known, uniquely
+owned non-Copy handles. Their elements/keys/values are dropped in reverse
+storage order or stored order as appropriate, on `clear`, replacement,
+removal, collection drop and normal function cleanup; no collection allocation
+or element may escape its owner. `clone(collection)` is an explicit deep clone
+of the handle, storage and owned contents; dropping the copy is independent.
+`Copy` elements/keys/values are read and cloned into storage using their
+runtime descriptors. Non-Copy elements/keys/values require explicit `move`
+transfer; if an operation does not retain the value (duplicate set insert,
+map replacement, missing remove, invalid list insert), the moved value is
+consumed and dropped exactly once by that operation. `pop`, `remove_at` and
+`remove` transfer the stored value out in the returned `Option`. Resource
+types cannot be stored in collections because collection cleanup cannot run
+resource destruction hooks. A collection containing `Child` cannot be cloned,
+following the general `Child` rule. Nested collections are owned handles like
+any other non-Copy element. Generic collection operations resolve their Copy
+slot modes per specialization; a generic body cannot leave a non-Copy value
+implicitly copied or unconsumed.
+
 ## Shared objects
 Shared[T] requires deep immutability except approved synchronization primitives. Initial implementation uses atomic strong/weak counters for all Shared allocations; thread-local non-atomic optimization only after proof, never change representation while aliased. Strong count zero destroys payload once; allocation freed after final weak reference and implicit control-block weak reference are released. Weak upgrade atomically increments only a nonzero strong count; returns Option[Shared[T]]. Counter overflow traps before wrap. Acquire/release ordering and race tests required. Strong cycles may leak; use weak links or arenas. No claim of leak freedom.
 

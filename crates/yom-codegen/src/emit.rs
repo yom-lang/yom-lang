@@ -15,8 +15,12 @@ use yom_mir::{
     BinaryOp, CallTarget, ConstValue, Instruction, InstructionKind, LocalId, MirEnum, MirEnumField,
     MirFunction, MirModule, MirVariant, Operand, Terminator, TerminatorKind, TrapKind, UnaryOp,
 };
+use yom_resolve::SymbolId;
 use yom_source::{SourceMap, SourceSpan};
-use yom_types::{ArrayElement, EnvOp, Layout, Primitive, Type, array_slot_layout, slot_layout};
+use yom_types::{
+    ArrayElement, CollectionInfo, CollectionKind, CollectionOp, EnvOp, Layout, Primitive, Type,
+    array_slot_layout, slot_layout,
+};
 
 use crate::abi::{
     RuntimeSymbols, declare_foreign_import, declare_runtime_init, declare_startup_capture,
@@ -47,12 +51,35 @@ pub(crate) struct CodegenContext<'a> {
     contract_detail_labels: HashMap<String, DataId>,
     function_names: Vec<DataId>,
     descriptors: HashMap<Type, DataId>,
+    callbacks: HashMap<CollectionCallbackKey, CollectionCallback>,
+    callback_order: Vec<CollectionCallbackKey>,
     function_ids: Vec<FuncId>,
     /// Validated native-package foreign symbols declared so far in
     /// this module (ADR-034), so repeated calls share one import.
     foreign_symbols: HashMap<String, FuncId>,
     test_ids: Vec<FuncId>,
     target_config: TargetFrontendConfig,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum CollectionCallbackKind {
+    Hash,
+    Equals,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct CollectionCallbackKey {
+    kind: CollectionCallbackKind,
+    element: Type,
+    target: SymbolId,
+}
+
+#[derive(Clone)]
+struct CollectionCallback {
+    func_id: FuncId,
+    kind: CollectionCallbackKind,
+    element: Type,
+    target: SymbolId,
 }
 
 impl<'a> CodegenContext<'a> {
@@ -178,6 +205,8 @@ impl<'a> CodegenContext<'a> {
             descriptors.insert(ty, data_id);
         }
 
+        let (callbacks, callback_order) = declare_collection_callbacks(&mut module, target, mir)?;
+
         Ok(Self {
             module,
             target,
@@ -189,6 +218,8 @@ impl<'a> CodegenContext<'a> {
             contract_detail_labels,
             function_names,
             descriptors,
+            callbacks,
+            callback_order,
             function_ids,
             foreign_symbols: HashMap::new(),
             test_ids,
@@ -249,6 +280,83 @@ impl<'a> CodegenContext<'a> {
                 self.emit_entry_wrapper(test_id, None, false)?;
             }
             EntryPoint::None => {}
+        }
+        self.emit_collection_callbacks()?;
+        Ok(())
+    }
+
+    fn emit_collection_callbacks(&mut self) -> Result<(), CodegenError> {
+        for key in self.callback_order.clone() {
+            let Some(callback) = self.callbacks.get(&key).cloned() else {
+                continue;
+            };
+            let mut signature = self.module.make_signature();
+            signature.call_conv = crate::call_conv_for_target(self.target);
+            let param_count = if callback.kind == CollectionCallbackKind::Equals {
+                2
+            } else {
+                1
+            };
+            for _ in 0..param_count {
+                signature
+                    .params
+                    .push(cranelift_codegen::ir::AbiParam::new(types::I64));
+            }
+            signature
+                .returns
+                .push(cranelift_codegen::ir::AbiParam::new(types::I64));
+            let mut context = self.module.make_context();
+            context.func.signature = signature;
+            let mut builder_context = FunctionBuilderContext::new();
+            {
+                let mut builder = FunctionBuilder::new(&mut context.func, &mut builder_context);
+                let entry = builder.create_block();
+                builder.switch_to_block(entry);
+                builder.append_block_params_for_function_params(entry);
+                let params = builder.block_params(entry).to_vec();
+                let machine =
+                    machine_type_for_target(self.target, callback.element).ok_or_else(|| {
+                        CodegenError::Unsupported(format!(
+                            "collection callback element `{}` has no machine type",
+                            callback.element
+                        ))
+                    })?;
+                let load_slot = |builder: &mut FunctionBuilder, pointer: CraneliftValue| {
+                    builder.ins().load(machine, MemFlagsData::new(), pointer, 0)
+                };
+                let mut values = Vec::with_capacity(param_count);
+                values.push(load_slot(&mut builder, params[0]));
+                if param_count == 2 {
+                    values.push(load_slot(&mut builder, params[1]));
+                }
+                let callee_index = self
+                    .mir
+                    .functions
+                    .iter()
+                    .position(|function| function.symbol == Some(callback.target))
+                    .ok_or_else(|| {
+                        CodegenError::Unsupported(format!(
+                            "collection callback target symbol {} is missing",
+                            callback.target
+                        ))
+                    })?;
+                let callee_id = self.function_ids[callee_index];
+                let callee_ref = self.module.declare_func_in_func(callee_id, builder.func);
+                let call = builder.ins().call(callee_ref, &values);
+                let result = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported(format!(
+                        "collection callback target symbol {} returned no value",
+                        callback.target
+                    ))
+                })?;
+                let raw = to_i64(&mut builder, result, false);
+                builder.ins().return_(&[raw]);
+                builder.seal_all_blocks();
+                builder.finalize(self.target_config);
+            }
+            self.module
+                .define_function(callback.func_id, &mut context)
+                .map_err(|error| CodegenError::Module(error.to_string()))?;
         }
         Ok(())
     }
@@ -1706,6 +1814,15 @@ impl<'a> CodegenContext<'a> {
                 // front end and verifier use.
                 self.emit_env_call(builder, function, op, dest, args, span, slots)
             }
+            CallTarget::Collection {
+                op,
+                hash,
+                equals,
+                copy_a,
+                copy_b,
+            } => self.emit_collection_call(
+                builder, function, dest, op, hash, equals, copy_a, copy_b, args, span, slots,
+            ),
             CallTarget::DiscardResult => {
                 // Acknowledgement only (ADR-019): the argument was
                 // evaluated exactly once by preceding MIR instructions
@@ -1952,6 +2069,52 @@ impl<'a> CodegenContext<'a> {
                 let call = builder.ins().call(len_fn, &[string]);
                 let result = *builder.inst_results(call).first().ok_or_else(|| {
                     CodegenError::Unsupported("yom_string_len returned no value".to_owned())
+                })?;
+                if let Some(dest) = dest {
+                    store_local(builder, dest, slots, result)?;
+                }
+                Ok(())
+            }
+            CallTarget::HashValue => {
+                let Some(arg) = args.first() else {
+                    return Err(CodegenError::Unsupported(
+                        "primitive hash requires an argument".to_owned(),
+                    ));
+                };
+                let arg_ty = operand_type(function, arg)?;
+                let Some(primitive) = arg_ty.as_primitive() else {
+                    return Err(CodegenError::Unsupported(format!(
+                        "`hash` argument has invalid type `{arg_ty}`"
+                    )));
+                };
+                let value = self.emit_operand(builder, arg, arg_ty, function, slots)?;
+                let (hash_fn, argument) = match primitive {
+                    Primitive::String => (self.runtime.hash_string, value),
+                    Primitive::Bool => (self.runtime.hash_int, to_i64(builder, value, false)),
+                    Primitive::I8
+                    | Primitive::I16
+                    | Primitive::I32
+                    | Primitive::I64
+                    | Primitive::Int => (self.runtime.hash_int, to_i64(builder, value, true)),
+                    Primitive::U8
+                    | Primitive::U16
+                    | Primitive::U32
+                    | Primitive::U64
+                    | Primitive::Usize => (self.runtime.hash_int, to_i64(builder, value, false)),
+                    Primitive::F32
+                    | Primitive::F64
+                    | Primitive::Float
+                    | Primitive::Void
+                    | Primitive::Buffer => {
+                        return Err(CodegenError::Unsupported(format!(
+                            "`hash` argument has unsupported type `{arg_ty}`"
+                        )));
+                    }
+                };
+                let hash_ref = self.module.declare_func_in_func(hash_fn, builder.func);
+                let call = builder.ins().call(hash_ref, &[argument]);
+                let result = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("primitive hash returned no value".to_owned())
                 })?;
                 if let Some(dest) = dest {
                     store_local(builder, dest, slots, result)?;
@@ -4284,6 +4447,973 @@ impl<'a> CodegenContext<'a> {
         Ok(())
     }
 
+    fn collection_descriptor_ref(
+        &self,
+        builder: &mut FunctionBuilder,
+        ty: Type,
+    ) -> Result<(CraneliftValue, i64), CodegenError> {
+        if let Some(&data_id) = self.descriptors.get(&ty) {
+            let global = self.module.declare_data_in_func(data_id, builder.func);
+            let pointer = builder.ins().symbol_value(types::I64, global);
+            let len = descriptor_bytes(self.mir, ty)?
+                .map(|bytes| bytes.len() as i64)
+                .unwrap_or(0);
+            Ok((pointer, len))
+        } else {
+            Ok((builder.ins().iconst(types::I64, 0), 0))
+        }
+    }
+
+    fn collection_value_addr(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        operand: &Operand,
+        expected: Type,
+        function: &MirFunction,
+        slots: &[StackSlot],
+    ) -> Result<CraneliftValue, CodegenError> {
+        let value = self.emit_operand(builder, operand, expected, function, slots)?;
+        let temp = builder
+            .func
+            .create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
+                cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
+                8,
+                3,
+            ));
+        let zero = builder.ins().iconst(types::I64, 0);
+        builder.ins().stack_store(types::I64, zero, temp, 0);
+        builder.ins().stack_store(types::I64, value, temp, 0);
+        Ok(builder.ins().stack_addr(types::I64, temp, 0))
+    }
+
+    fn collection_out_slot(&self, builder: &mut FunctionBuilder) -> (StackSlot, CraneliftValue) {
+        let slot = builder
+            .func
+            .create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
+                cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
+                8,
+                3,
+            ));
+        let zero = builder.ins().iconst(types::I64, 0);
+        builder.ins().stack_store(types::I64, zero, slot, 0);
+        let addr = builder.ins().stack_addr(types::I64, slot, 0);
+        (slot, addr)
+    }
+
+    fn load_collection_slot(
+        &self,
+        builder: &mut FunctionBuilder,
+        slot: StackSlot,
+        ty: Type,
+    ) -> Result<CraneliftValue, CodegenError> {
+        let machine = machine_type_for_target(self.target, ty).ok_or_else(|| {
+            CodegenError::Unsupported(format!("collection value type `{ty}` has no machine type"))
+        })?;
+        Ok(builder.ins().stack_load(types::I64, machine, slot, 0))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_collection_option_result(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        dest: LocalId,
+        dest_ty: Type,
+        out_slot: StackSlot,
+        status: CraneliftValue,
+        payload: Type,
+        op_name: &str,
+        span: SourceSpan,
+        slots: &[StackSlot],
+    ) -> Result<(), CodegenError> {
+        let shell = resolve_option_payload_shell(self.mir, dest_ty, payload, op_name)?;
+        let some_block = builder.create_block();
+        let none_block = builder.create_block();
+        let continuation = builder.create_block();
+        let present = builder.ins().icmp_imm_s(IntCC::NotEqual, status, 0);
+        builder
+            .ins()
+            .brif(present, some_block, &[], none_block, &[]);
+        builder.switch_to_block(some_block);
+        let value = self.load_collection_slot(builder, out_slot, payload)?;
+        let some_ptr = self.emit_result_with_payload(
+            builder,
+            shell.layout,
+            shell.some_discriminant,
+            shell.some_offset,
+            value,
+            span,
+        )?;
+        store_local(builder, dest, slots, some_ptr)?;
+        builder.ins().jump(continuation, &[]);
+        builder.switch_to_block(none_block);
+        let none_ptr =
+            self.emit_tagged_shell(builder, shell.layout, shell.none_discriminant, span)?;
+        store_local(builder, dest, slots, none_ptr)?;
+        builder.ins().jump(continuation, &[]);
+        builder.switch_to_block(continuation);
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn collection_callback_addr(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        kind: CollectionCallbackKind,
+        element: Type,
+        symbol: Option<SymbolId>,
+        op_name: &str,
+    ) -> Result<CraneliftValue, CodegenError> {
+        let symbol = symbol.ok_or_else(|| {
+            CodegenError::Unsupported(format!("`{op_name}` has no resolved callback method"))
+        })?;
+        let key = CollectionCallbackKey {
+            kind,
+            element,
+            target: symbol,
+        };
+        let callback = self.callbacks.get(&key).cloned().ok_or_else(|| {
+            CodegenError::Unsupported(format!("`{op_name}` collection callback was not declared"))
+        })?;
+        let callback_ref = self
+            .module
+            .declare_func_in_func(callback.func_id, builder.func);
+        Ok(builder.ins().func_addr(types::I64, callback_ref))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_collection_call(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        function: &MirFunction,
+        dest: Option<LocalId>,
+        op: CollectionOp,
+        hash: Option<SymbolId>,
+        equals: Option<SymbolId>,
+        copy_a: bool,
+        copy_b: bool,
+        args: &[Operand],
+        span: SourceSpan,
+        slots: &[StackSlot],
+    ) -> Result<(), CodegenError> {
+        let collection_ty = if op == CollectionOp::New {
+            let dest = dest.ok_or_else(|| {
+                CodegenError::Unsupported("collection constructor has no destination".to_owned())
+            })?;
+            local_type(function, dest)?
+        } else {
+            let Some(Operand::Local(receiver)) = args.first() else {
+                return Err(CodegenError::Unsupported(
+                    "collection operation has no local receiver".to_owned(),
+                ));
+            };
+            local_type(function, *receiver)?
+        };
+        let info = collection_info_for_type(self.mir, collection_ty).ok_or_else(|| {
+            CodegenError::Unsupported(format!("missing collection metadata for `{collection_ty}`"))
+        })?;
+        let (line, column) = trap_location(self.sources, span);
+        let line_value = builder.ins().iconst(types::I64, line);
+        let column_value = builder.ins().iconst(types::I64, column);
+        let kind = info.kind;
+        let element = info.element();
+        let key_ty = info.key();
+        let value_ty = info.value();
+        let layout = |ty: Type| -> Result<(i64, i64, i64), CodegenError> {
+            let layout = slot_layout(ty).map_err(|error| {
+                CodegenError::Unsupported(format!("invalid collection slot type `{ty}`: {error}"))
+            })?;
+            Ok((layout.size as i64, layout.align as i64, layout.size as i64))
+        };
+        let (elem_size_value, elem_align_value) = match element {
+            Some(ty) => {
+                let (size, align, _) = layout(ty)?;
+                (
+                    builder.ins().iconst(types::I64, size),
+                    builder.ins().iconst(types::I64, align),
+                )
+            }
+            None => {
+                let zero = builder.ins().iconst(types::I64, 0);
+                (zero, zero)
+            }
+        };
+        let (key_size_value, key_align_value) = match key_ty {
+            Some(ty) => {
+                let (size, align, _) = layout(ty)?;
+                (
+                    builder.ins().iconst(types::I64, size),
+                    builder.ins().iconst(types::I64, align),
+                )
+            }
+            None => {
+                let zero = builder.ins().iconst(types::I64, 0);
+                (zero, zero)
+            }
+        };
+        let (value_size_value, value_align_value) = match value_ty {
+            Some(ty) => {
+                let (size, align, _) = layout(ty)?;
+                (
+                    builder.ins().iconst(types::I64, size),
+                    builder.ins().iconst(types::I64, align),
+                )
+            }
+            None => {
+                let zero = builder.ins().iconst(types::I64, 0);
+                (zero, zero)
+            }
+        };
+        let receiver = |this: &mut Self,
+                        builder: &mut FunctionBuilder|
+         -> Result<CraneliftValue, CodegenError> {
+            let Some(first) = args.first() else {
+                return Err(CodegenError::Unsupported(
+                    "collection operation has no receiver".to_owned(),
+                ));
+            };
+            this.emit_operand(builder, first, collection_ty, function, slots)
+        };
+        let descriptor_pair = |this: &mut Self,
+                               builder: &mut FunctionBuilder,
+                               ty: Type|
+         -> Result<(CraneliftValue, CraneliftValue), CodegenError> {
+            let (ptr, len) = this.collection_descriptor_ref(builder, ty)?;
+            let len = builder.ins().iconst(types::I64, len);
+            Ok((ptr, len))
+        };
+        match op {
+            CollectionOp::New => {
+                let dest = dest.expect("checked destination");
+                let (new_id, _kind) = match kind {
+                    CollectionKind::List => (self.runtime.list_new, CollectionKind::List),
+                    CollectionKind::Map => (self.runtime.map_new, CollectionKind::Map),
+                    CollectionKind::Set => (self.runtime.set_new, CollectionKind::Set),
+                };
+                let new_fn = self.module.declare_func_in_func(new_id, builder.func);
+                let call = builder.ins().call(new_fn, &[line_value, column_value]);
+                let handle = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("collection constructor returned no value".to_owned())
+                })?;
+                store_local(builder, dest, slots, handle)
+            }
+            CollectionOp::Len => {
+                let dest = dest.unwrap();
+                let handle = receiver(self, builder)?;
+                let len_id = match kind {
+                    CollectionKind::List => self.runtime.list_len,
+                    CollectionKind::Map => self.runtime.map_len,
+                    CollectionKind::Set => self.runtime.set_len,
+                };
+                let len_fn = self.module.declare_func_in_func(len_id, builder.func);
+                let call = builder.ins().call(len_fn, &[handle]);
+                let len = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("collection length returned no value".to_owned())
+                })?;
+                store_local(builder, dest, slots, len)
+            }
+            CollectionOp::IsEmpty => {
+                let dest = dest.unwrap();
+                let handle = receiver(self, builder)?;
+                let len_id = match kind {
+                    CollectionKind::List => self.runtime.list_len,
+                    CollectionKind::Map => self.runtime.map_len,
+                    CollectionKind::Set => self.runtime.set_len,
+                };
+                let len_fn = self.module.declare_func_in_func(len_id, builder.func);
+                let call = builder.ins().call(len_fn, &[handle]);
+                let len = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("collection length returned no value".to_owned())
+                })?;
+                let empty = builder.ins().icmp_imm_s(IntCC::Equal, len, 0);
+                store_local(builder, dest, slots, empty)
+            }
+            CollectionOp::Clear => {
+                let handle = receiver(self, builder)?;
+                match kind {
+                    CollectionKind::List => {
+                        let element = element.ok_or_else(|| {
+                            CodegenError::Unsupported("List has no element type".to_owned())
+                        })?;
+                        let (desc_ptr, desc_len) = descriptor_pair(self, builder, element)?;
+                        let clear_fn = self
+                            .module
+                            .declare_func_in_func(self.runtime.list_clear, builder.func);
+                        builder.ins().call(
+                            clear_fn,
+                            &[
+                                handle,
+                                elem_size_value,
+                                elem_align_value,
+                                desc_ptr,
+                                desc_len,
+                            ],
+                        );
+                    }
+                    CollectionKind::Map => {
+                        let key = key_ty.ok_or_else(|| {
+                            CodegenError::Unsupported("Map has no key type".to_owned())
+                        })?;
+                        let value = value_ty.ok_or_else(|| {
+                            CodegenError::Unsupported("Map has no value type".to_owned())
+                        })?;
+                        let (kp, kl) = descriptor_pair(self, builder, key)?;
+                        let (vp, vl) = descriptor_pair(self, builder, value)?;
+                        let clear_fn = self
+                            .module
+                            .declare_func_in_func(self.runtime.map_clear, builder.func);
+                        builder.ins().call(
+                            clear_fn,
+                            &[
+                                handle,
+                                key_size_value,
+                                key_align_value,
+                                value_size_value,
+                                value_align_value,
+                                kp,
+                                kl,
+                                vp,
+                                vl,
+                            ],
+                        );
+                    }
+                    CollectionKind::Set => {
+                        let element = element.ok_or_else(|| {
+                            CodegenError::Unsupported("Set has no element type".to_owned())
+                        })?;
+                        let (desc_ptr, desc_len) = descriptor_pair(self, builder, element)?;
+                        let clear_fn = self
+                            .module
+                            .declare_func_in_func(self.runtime.set_clear, builder.func);
+                        builder.ins().call(
+                            clear_fn,
+                            &[
+                                handle,
+                                elem_size_value,
+                                elem_align_value,
+                                desc_ptr,
+                                desc_len,
+                            ],
+                        );
+                    }
+                }
+                Ok(())
+            }
+            CollectionOp::ListPush => {
+                let element = element.ok_or_else(|| {
+                    CodegenError::Unsupported("List has no element type".to_owned())
+                })?;
+                let handle = receiver(self, builder)?;
+                let value_addr =
+                    self.collection_value_addr(builder, &args[1], element, function, slots)?;
+                let (desc_ptr, desc_len) = descriptor_pair(self, builder, element)?;
+                let copy_flag = builder.ins().iconst(types::I64, i64::from(copy_a));
+                let push_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.list_push, builder.func);
+                builder.ins().call(
+                    push_fn,
+                    &[
+                        handle,
+                        value_addr,
+                        elem_size_value,
+                        elem_align_value,
+                        copy_flag,
+                        desc_ptr,
+                        desc_len,
+                        line_value,
+                        column_value,
+                    ],
+                );
+                Ok(())
+            }
+            CollectionOp::ListPop => {
+                let element = element.ok_or_else(|| {
+                    CodegenError::Unsupported("List has no element type".to_owned())
+                })?;
+                let dest = dest.unwrap();
+                let handle = receiver(self, builder)?;
+                let (out_slot, out_addr) = self.collection_out_slot(builder);
+                let pop_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.list_pop, builder.func);
+                let call = builder
+                    .ins()
+                    .call(pop_fn, &[handle, out_addr, elem_size_value]);
+                let status = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_list_pop returned no status".to_owned())
+                })?;
+                let dest_ty = local_type(function, dest)?;
+                self.emit_collection_option_result(
+                    builder, dest, dest_ty, out_slot, status, element, "List.pop", span, slots,
+                )
+            }
+            CollectionOp::ListRemoveAt => {
+                let element = element.ok_or_else(|| {
+                    CodegenError::Unsupported("List has no element type".to_owned())
+                })?;
+                let dest = dest.unwrap();
+                let handle = receiver(self, builder)?;
+                let index = self.emit_operand(builder, &args[1], Type::int(), function, slots)?;
+                let (out_slot, out_addr) = self.collection_out_slot(builder);
+                let remove_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.list_remove_at, builder.func);
+                let call = builder
+                    .ins()
+                    .call(remove_fn, &[handle, index, out_addr, elem_size_value]);
+                let status = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_list_remove_at returned no status".to_owned())
+                })?;
+                let dest_ty = local_type(function, dest)?;
+                self.emit_collection_option_result(
+                    builder,
+                    dest,
+                    dest_ty,
+                    out_slot,
+                    status,
+                    element,
+                    "List.remove_at",
+                    span,
+                    slots,
+                )
+            }
+            CollectionOp::ListInsert => {
+                let element = element.ok_or_else(|| {
+                    CodegenError::Unsupported("List has no element type".to_owned())
+                })?;
+                let dest = dest.unwrap();
+                let handle = receiver(self, builder)?;
+                let index = self.emit_operand(builder, &args[1], Type::int(), function, slots)?;
+                let value_addr =
+                    self.collection_value_addr(builder, &args[2], element, function, slots)?;
+                let (desc_ptr, desc_len) = descriptor_pair(self, builder, element)?;
+                let copy_flag = builder.ins().iconst(types::I64, i64::from(copy_a));
+                let insert_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.list_insert, builder.func);
+                let call = builder.ins().call(
+                    insert_fn,
+                    &[
+                        handle,
+                        index,
+                        value_addr,
+                        elem_size_value,
+                        elem_align_value,
+                        copy_flag,
+                        desc_ptr,
+                        desc_len,
+                        line_value,
+                        column_value,
+                    ],
+                );
+                let status = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_list_insert returned no status".to_owned())
+                })?;
+                let flag = builder.ins().icmp_imm_s(IntCC::NotEqual, status, 0);
+                store_local(builder, dest, slots, flag)
+            }
+            CollectionOp::ListGetCopy => {
+                let element = element.ok_or_else(|| {
+                    CodegenError::Unsupported("List has no element type".to_owned())
+                })?;
+                let dest = dest.unwrap();
+                let handle = receiver(self, builder)?;
+                let index = self.emit_operand(builder, &args[1], Type::int(), function, slots)?;
+                let (out_slot, out_addr) = self.collection_out_slot(builder);
+                let (desc_ptr, desc_len) = descriptor_pair(self, builder, element)?;
+                let get_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.list_get_copy, builder.func);
+                let call = builder.ins().call(
+                    get_fn,
+                    &[
+                        handle,
+                        index,
+                        out_addr,
+                        elem_size_value,
+                        desc_ptr,
+                        desc_len,
+                        line_value,
+                        column_value,
+                    ],
+                );
+                let status = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_list_get_copy returned no status".to_owned())
+                })?;
+                let dest_ty = local_type(function, dest)?;
+                self.emit_collection_option_result(
+                    builder,
+                    dest,
+                    dest_ty,
+                    out_slot,
+                    status,
+                    element,
+                    "List.get_copy",
+                    span,
+                    slots,
+                )
+            }
+            CollectionOp::ListSetCopy => {
+                let element = element.ok_or_else(|| {
+                    CodegenError::Unsupported("List has no element type".to_owned())
+                })?;
+                let dest = dest.unwrap();
+                let handle = receiver(self, builder)?;
+                let index = self.emit_operand(builder, &args[1], Type::int(), function, slots)?;
+                let value_addr =
+                    self.collection_value_addr(builder, &args[2], element, function, slots)?;
+                let (desc_ptr, desc_len) = descriptor_pair(self, builder, element)?;
+                let set_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.list_set_copy, builder.func);
+                let call = builder.ins().call(
+                    set_fn,
+                    &[
+                        handle,
+                        index,
+                        value_addr,
+                        elem_size_value,
+                        desc_ptr,
+                        desc_len,
+                        line_value,
+                        column_value,
+                    ],
+                );
+                let status = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_list_set_copy returned no status".to_owned())
+                })?;
+                let flag = builder.ins().icmp_imm_s(IntCC::NotEqual, status, 0);
+                store_local(builder, dest, slots, flag)
+            }
+            CollectionOp::ListContains => {
+                let element = element.ok_or_else(|| {
+                    CodegenError::Unsupported("List has no element type".to_owned())
+                })?;
+                let dest = dest.unwrap();
+                let handle = receiver(self, builder)?;
+                let value_addr =
+                    self.collection_value_addr(builder, &args[1], element, function, slots)?;
+                let callback_addr = self.collection_callback_addr(
+                    builder,
+                    CollectionCallbackKind::Equals,
+                    element,
+                    equals,
+                    "List.contains",
+                )?;
+                let contains_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.list_contains, builder.func);
+                let call = builder.ins().call(
+                    contains_fn,
+                    &[handle, value_addr, elem_size_value, callback_addr],
+                );
+                let status = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_list_contains returned no status".to_owned())
+                })?;
+                let flag = builder.ins().icmp_imm_s(IntCC::NotEqual, status, 0);
+                store_local(builder, dest, slots, flag)
+            }
+            CollectionOp::MapInsert => {
+                let key = key_ty
+                    .ok_or_else(|| CodegenError::Unsupported("Map has no key type".to_owned()))?;
+                let value = value_ty
+                    .ok_or_else(|| CodegenError::Unsupported("Map has no value type".to_owned()))?;
+                let dest = dest.unwrap();
+                let handle = receiver(self, builder)?;
+                let key_addr =
+                    self.collection_value_addr(builder, &args[1], key, function, slots)?;
+                let value_addr =
+                    self.collection_value_addr(builder, &args[2], value, function, slots)?;
+                let (kp, kl) = descriptor_pair(self, builder, key)?;
+                let (vp, vl) = descriptor_pair(self, builder, value)?;
+                let hash_addr = self.collection_callback_addr(
+                    builder,
+                    CollectionCallbackKind::Hash,
+                    key,
+                    hash,
+                    "Map.insert",
+                )?;
+                let eq_addr = self.collection_callback_addr(
+                    builder,
+                    CollectionCallbackKind::Equals,
+                    key,
+                    equals,
+                    "Map.insert",
+                )?;
+                let copy_key = builder.ins().iconst(types::I64, i64::from(copy_a));
+                let copy_value = builder.ins().iconst(types::I64, i64::from(copy_b));
+                let (out_slot, out_addr) = self.collection_out_slot(builder);
+                let insert_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.map_insert, builder.func);
+                let call = builder.ins().call(
+                    insert_fn,
+                    &[
+                        handle,
+                        key_addr,
+                        value_addr,
+                        key_size_value,
+                        key_align_value,
+                        value_size_value,
+                        value_align_value,
+                        copy_key,
+                        copy_value,
+                        kp,
+                        kl,
+                        vp,
+                        vl,
+                        hash_addr,
+                        eq_addr,
+                        out_addr,
+                        line_value,
+                        column_value,
+                    ],
+                );
+                let status = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_map_insert returned no status".to_owned())
+                })?;
+                let dest_ty = local_type(function, dest)?;
+                self.emit_collection_option_result(
+                    builder,
+                    dest,
+                    dest_ty,
+                    out_slot,
+                    status,
+                    value,
+                    "Map.insert",
+                    span,
+                    slots,
+                )
+            }
+            CollectionOp::MapRemove => {
+                let key = key_ty
+                    .ok_or_else(|| CodegenError::Unsupported("Map has no key type".to_owned()))?;
+                let value = value_ty
+                    .ok_or_else(|| CodegenError::Unsupported("Map has no value type".to_owned()))?;
+                let dest = dest.unwrap();
+                let handle = receiver(self, builder)?;
+                let key_addr =
+                    self.collection_value_addr(builder, &args[1], key, function, slots)?;
+                let (kp, kl) = descriptor_pair(self, builder, key)?;
+                let (vp, vl) = descriptor_pair(self, builder, value)?;
+                let hash_addr = self.collection_callback_addr(
+                    builder,
+                    CollectionCallbackKind::Hash,
+                    key,
+                    hash,
+                    "Map.remove",
+                )?;
+                let eq_addr = self.collection_callback_addr(
+                    builder,
+                    CollectionCallbackKind::Equals,
+                    key,
+                    equals,
+                    "Map.remove",
+                )?;
+                let copy_key = builder.ins().iconst(types::I64, i64::from(copy_a));
+                let (out_slot, out_addr) = self.collection_out_slot(builder);
+                let remove_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.map_remove, builder.func);
+                let call = builder.ins().call(
+                    remove_fn,
+                    &[
+                        handle,
+                        key_addr,
+                        key_size_value,
+                        key_align_value,
+                        copy_key,
+                        kp,
+                        kl,
+                        value_size_value,
+                        value_align_value,
+                        vp,
+                        vl,
+                        hash_addr,
+                        eq_addr,
+                        out_addr,
+                        line_value,
+                        column_value,
+                    ],
+                );
+                let status = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_map_remove returned no status".to_owned())
+                })?;
+                let dest_ty = local_type(function, dest)?;
+                self.emit_collection_option_result(
+                    builder,
+                    dest,
+                    dest_ty,
+                    out_slot,
+                    status,
+                    value,
+                    "Map.remove",
+                    span,
+                    slots,
+                )
+            }
+            CollectionOp::MapContainsKey => {
+                let key = key_ty
+                    .ok_or_else(|| CodegenError::Unsupported("Map has no key type".to_owned()))?;
+                let dest = dest.unwrap();
+                let handle = receiver(self, builder)?;
+                let key_addr =
+                    self.collection_value_addr(builder, &args[1], key, function, slots)?;
+                let hash_addr = self.collection_callback_addr(
+                    builder,
+                    CollectionCallbackKind::Hash,
+                    key,
+                    hash,
+                    "Map.contains_key",
+                )?;
+                let eq_addr = self.collection_callback_addr(
+                    builder,
+                    CollectionCallbackKind::Equals,
+                    key,
+                    equals,
+                    "Map.contains_key",
+                )?;
+                let contains_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.map_contains_key, builder.func);
+                let call = builder.ins().call(
+                    contains_fn,
+                    &[
+                        handle,
+                        key_addr,
+                        key_size_value,
+                        key_align_value,
+                        hash_addr,
+                        eq_addr,
+                        line_value,
+                        column_value,
+                    ],
+                );
+                let status = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_map_contains_key returned no status".to_owned())
+                })?;
+                let flag = builder.ins().icmp_imm_s(IntCC::NotEqual, status, 0);
+                store_local(builder, dest, slots, flag)
+            }
+            CollectionOp::MapGetCopy => {
+                let key = key_ty
+                    .ok_or_else(|| CodegenError::Unsupported("Map has no key type".to_owned()))?;
+                let value = value_ty
+                    .ok_or_else(|| CodegenError::Unsupported("Map has no value type".to_owned()))?;
+                let dest = dest.unwrap();
+                let handle = receiver(self, builder)?;
+                let key_addr =
+                    self.collection_value_addr(builder, &args[1], key, function, slots)?;
+                let (vp, vl) = descriptor_pair(self, builder, value)?;
+                let hash_addr = self.collection_callback_addr(
+                    builder,
+                    CollectionCallbackKind::Hash,
+                    key,
+                    hash,
+                    "Map.get_copy",
+                )?;
+                let eq_addr = self.collection_callback_addr(
+                    builder,
+                    CollectionCallbackKind::Equals,
+                    key,
+                    equals,
+                    "Map.get_copy",
+                )?;
+                let (out_slot, out_addr) = self.collection_out_slot(builder);
+                let get_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.map_get_copy, builder.func);
+                let call = builder.ins().call(
+                    get_fn,
+                    &[
+                        handle,
+                        key_addr,
+                        key_size_value,
+                        key_align_value,
+                        value_size_value,
+                        value_align_value,
+                        vp,
+                        vl,
+                        hash_addr,
+                        eq_addr,
+                        out_addr,
+                        line_value,
+                        column_value,
+                    ],
+                );
+                let status = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_map_get_copy returned no status".to_owned())
+                })?;
+                let dest_ty = local_type(function, dest)?;
+                self.emit_collection_option_result(
+                    builder,
+                    dest,
+                    dest_ty,
+                    out_slot,
+                    status,
+                    value,
+                    "Map.get_copy",
+                    span,
+                    slots,
+                )
+            }
+            CollectionOp::SetInsert => {
+                let element = element.ok_or_else(|| {
+                    CodegenError::Unsupported("Set has no element type".to_owned())
+                })?;
+                let dest = dest.unwrap();
+                let handle = receiver(self, builder)?;
+                let value_addr =
+                    self.collection_value_addr(builder, &args[1], element, function, slots)?;
+                let (desc_ptr, desc_len) = descriptor_pair(self, builder, element)?;
+                let copy_flag = builder.ins().iconst(types::I64, i64::from(copy_a));
+                let hash_addr = self.collection_callback_addr(
+                    builder,
+                    CollectionCallbackKind::Hash,
+                    element,
+                    hash,
+                    "Set.insert",
+                )?;
+                let eq_addr = self.collection_callback_addr(
+                    builder,
+                    CollectionCallbackKind::Equals,
+                    element,
+                    equals,
+                    "Set.insert",
+                )?;
+                let insert_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.set_insert, builder.func);
+                let call = builder.ins().call(
+                    insert_fn,
+                    &[
+                        handle,
+                        value_addr,
+                        elem_size_value,
+                        elem_align_value,
+                        copy_flag,
+                        desc_ptr,
+                        desc_len,
+                        hash_addr,
+                        eq_addr,
+                        line_value,
+                        column_value,
+                    ],
+                );
+                let status = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_set_insert returned no status".to_owned())
+                })?;
+                let flag = builder.ins().icmp_imm_s(IntCC::NotEqual, status, 0);
+                store_local(builder, dest, slots, flag)
+            }
+            CollectionOp::SetRemove => {
+                let element = element.ok_or_else(|| {
+                    CodegenError::Unsupported("Set has no element type".to_owned())
+                })?;
+                let dest = dest.unwrap();
+                let handle = receiver(self, builder)?;
+                let value_addr =
+                    self.collection_value_addr(builder, &args[1], element, function, slots)?;
+                let (desc_ptr, desc_len) = descriptor_pair(self, builder, element)?;
+                let copy_flag = builder.ins().iconst(types::I64, i64::from(copy_a));
+                let hash_addr = self.collection_callback_addr(
+                    builder,
+                    CollectionCallbackKind::Hash,
+                    element,
+                    hash,
+                    "Set.remove",
+                )?;
+                let eq_addr = self.collection_callback_addr(
+                    builder,
+                    CollectionCallbackKind::Equals,
+                    element,
+                    equals,
+                    "Set.remove",
+                )?;
+                let (out_slot, out_addr) = self.collection_out_slot(builder);
+                let remove_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.set_remove, builder.func);
+                let call = builder.ins().call(
+                    remove_fn,
+                    &[
+                        handle,
+                        value_addr,
+                        elem_size_value,
+                        elem_align_value,
+                        copy_flag,
+                        desc_ptr,
+                        desc_len,
+                        hash_addr,
+                        eq_addr,
+                        out_addr,
+                        line_value,
+                        column_value,
+                    ],
+                );
+                let status = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_set_remove returned no status".to_owned())
+                })?;
+                let dest_ty = local_type(function, dest)?;
+                self.emit_collection_option_result(
+                    builder,
+                    dest,
+                    dest_ty,
+                    out_slot,
+                    status,
+                    element,
+                    "Set.remove",
+                    span,
+                    slots,
+                )
+            }
+            CollectionOp::SetContains => {
+                let element = element.ok_or_else(|| {
+                    CodegenError::Unsupported("Set has no element type".to_owned())
+                })?;
+                let dest = dest.unwrap();
+                let handle = receiver(self, builder)?;
+                let value_addr =
+                    self.collection_value_addr(builder, &args[1], element, function, slots)?;
+                let hash_addr = self.collection_callback_addr(
+                    builder,
+                    CollectionCallbackKind::Hash,
+                    element,
+                    hash,
+                    "Set.contains",
+                )?;
+                let eq_addr = self.collection_callback_addr(
+                    builder,
+                    CollectionCallbackKind::Equals,
+                    element,
+                    equals,
+                    "Set.contains",
+                )?;
+                let contains_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.set_contains, builder.func);
+                let call = builder.ins().call(
+                    contains_fn,
+                    &[
+                        handle,
+                        value_addr,
+                        elem_size_value,
+                        elem_align_value,
+                        hash_addr,
+                        eq_addr,
+                        line_value,
+                        column_value,
+                    ],
+                );
+                let status = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_set_contains returned no status".to_owned())
+                })?;
+                let flag = builder.ins().icmp_imm_s(IntCC::NotEqual, status, 0);
+                store_local(builder, dest, slots, flag)
+            }
+        }
+    }
+
     fn emit_alloc(
         &mut self,
         builder: &mut FunctionBuilder,
@@ -4642,6 +5772,130 @@ impl<'a> CodegenContext<'a> {
     }
 }
 
+fn collection_info_for_type(mir: &MirModule, ty: Type) -> Option<CollectionInfo> {
+    let Type::Struct(symbol) = ty else {
+        return None;
+    };
+    mir.structs
+        .iter()
+        .find(|structure| structure.symbol == symbol)
+        .and_then(|structure| structure.collection.clone())
+}
+
+fn declare_collection_callbacks(
+    module: &mut ObjectModule,
+    target: Target,
+    mir: &MirModule,
+) -> Result<
+    (
+        HashMap<CollectionCallbackKey, CollectionCallback>,
+        Vec<CollectionCallbackKey>,
+    ),
+    CodegenError,
+> {
+    let mut callbacks = HashMap::new();
+    let mut order = Vec::new();
+    let functions = mir
+        .functions
+        .iter()
+        .chain(mir.tests.iter().map(|test| &test.function));
+    for function in functions {
+        for block in &function.blocks {
+            for instruction in &block.instructions {
+                let InstructionKind::Call {
+                    target:
+                        CallTarget::Collection {
+                            op, hash, equals, ..
+                        },
+                    args,
+                    ..
+                } = &instruction.kind
+                else {
+                    continue;
+                };
+                if *op == CollectionOp::New {
+                    continue;
+                }
+                let Some(Operand::Local(receiver)) = args.first() else {
+                    continue;
+                };
+                let Some(receiver_ty) = function.locals.get(receiver.index()).map(|local| local.ty)
+                else {
+                    continue;
+                };
+                let Some(info) = collection_info_for_type(mir, receiver_ty) else {
+                    continue;
+                };
+                let element = match info.kind {
+                    CollectionKind::List => info.element(),
+                    CollectionKind::Map | CollectionKind::Set => info.key().or(info.element()),
+                };
+                let Some(element) = element else {
+                    continue;
+                };
+                let mut add = |kind: CollectionCallbackKind, symbol: SymbolId| {
+                    let key = CollectionCallbackKey {
+                        kind,
+                        element,
+                        target: symbol,
+                    };
+                    if callbacks.contains_key(&key) {
+                        return Ok(());
+                    }
+                    let name = format!(
+                        "yom_collection_cb_{}_{}",
+                        order.len(),
+                        match kind {
+                            CollectionCallbackKind::Hash => "hash",
+                            CollectionCallbackKind::Equals => "equals",
+                        }
+                    );
+                    let mut signature = module.make_signature();
+                    signature.call_conv = crate::call_conv_for_target(target);
+                    let param_count = if kind == CollectionCallbackKind::Equals {
+                        2
+                    } else {
+                        1
+                    };
+                    for _ in 0..param_count {
+                        signature
+                            .params
+                            .push(cranelift_codegen::ir::AbiParam::new(types::I64));
+                    }
+                    signature
+                        .returns
+                        .push(cranelift_codegen::ir::AbiParam::new(types::I64));
+                    let func_id = module
+                        .declare_function(&name, Linkage::Local, &signature)
+                        .map_err(|error| CodegenError::Module(error.to_string()))?;
+                    callbacks.insert(
+                        key,
+                        CollectionCallback {
+                            func_id,
+                            kind,
+                            element,
+                            target: symbol,
+                        },
+                    );
+                    order.push(key);
+                    Ok(())
+                };
+                if op.needs_hash()
+                    && let Some(symbol) = hash
+                {
+                    add(CollectionCallbackKind::Hash, *symbol)?;
+                }
+                if op.needs_equals()
+                    && let Some(symbol) = equals
+                {
+                    add(CollectionCallbackKind::Equals, *symbol)?;
+                }
+            }
+        }
+    }
+    Ok((callbacks, order))
+}
+
 fn is_heap_type(ty: Type) -> bool {
     // ADR-029: the sealed `Arguments`/`ProcessOutput` owners are heap
     // handles like `string`/`buffer`, so copies clone and owners drop
@@ -4685,7 +5939,12 @@ fn type_contains_child(mir: &MirModule, ty: Type) -> bool {
                 .iter()
                 .find(|structure| structure.symbol == symbol)
                 .is_some_and(|structure| {
-                    structure
+                    structure.collection.as_ref().is_some_and(|collection| {
+                        collection
+                            .arguments
+                            .iter()
+                            .any(|argument| visit(mir, *argument, seen))
+                    }) || structure
                         .fields
                         .iter()
                         .any(|field| visit(mir, field.ty, seen))
@@ -5282,6 +6541,57 @@ fn resolve_env_args_shell(mir: &MirModule, dest_ty: Type) -> Result<EnvArgsShell
 /// Resolves the `Option[string]` shell for an `__env_at`
 /// destination from verified MIR metadata: `None` must be unit and
 /// `Some` must carry exactly one `string` payload.
+struct CollectionOptionShell {
+    layout: Layout,
+    none_discriminant: u32,
+    some_discriminant: u32,
+    some_offset: usize,
+}
+
+fn resolve_option_payload_shell(
+    mir: &MirModule,
+    dest_ty: Type,
+    payload: Type,
+    owner: &str,
+) -> Result<CollectionOptionShell, CodegenError> {
+    let option = mir_enum_for_type(mir, dest_ty, owner)?;
+    if !option.name.starts_with("Option[")
+        || !option.name.ends_with(']')
+        || option.name.starts_with("user.")
+    {
+        return Err(CodegenError::Unsupported(format!(
+            "{owner} enum `{}` is not a canonical compiler Option specialization",
+            option.name
+        )));
+    }
+    let none_variant = env_variant(option, "None", owner)?;
+    env_unit_variant(none_variant, owner)?;
+    if none_variant.discriminant != 0 {
+        return Err(CodegenError::Unsupported(format!(
+            "{owner} `None` discriminant is not 0"
+        )));
+    }
+    let some_variant = env_variant(option, "Some", owner)?;
+    if some_variant.discriminant != 1 {
+        return Err(CodegenError::Unsupported(format!(
+            "{owner} `Some` discriminant is not 1"
+        )));
+    }
+    let some_field = env_single_payload(some_variant, owner)?;
+    if some_field.ty != payload {
+        return Err(CodegenError::Unsupported(format!(
+            "{owner} `Some` payload type `{}` is not `{payload}`",
+            some_field.ty
+        )));
+    }
+    Ok(CollectionOptionShell {
+        layout: option.layout,
+        none_discriminant: none_variant.discriminant,
+        some_discriminant: some_variant.discriminant,
+        some_offset: some_field.offset,
+    })
+}
+
 fn resolve_env_at_shell(mir: &MirModule, dest_ty: Type) -> Result<EnvAtShell, CodegenError> {
     let Type::Enum(option_symbol) = dest_ty else {
         return Err(CodegenError::Unsupported(format!(
@@ -6027,6 +7337,66 @@ fn descriptor_bytes(mir: &MirModule, ty: Type) -> Result<Option<Vec<u8>>, Codege
                         "missing descriptor metadata for struct symbol {symbol}"
                     ))
                 })?;
+            if let Some(collection) = &structure.collection {
+                let kind = match collection.kind {
+                    CollectionKind::List => 10u8,
+                    CollectionKind::Map => 11u8,
+                    CollectionKind::Set => 12u8,
+                };
+                let slots: Vec<Type> = match collection.kind {
+                    CollectionKind::List | CollectionKind::Set => {
+                        vec![collection.element().ok_or_else(|| {
+                            CodegenError::Unsupported(format!(
+                                "collection `{}` has no element type",
+                                structure.name
+                            ))
+                        })?]
+                    }
+                    CollectionKind::Map => vec![
+                        collection.key().ok_or_else(|| {
+                            CodegenError::Unsupported(format!(
+                                "collection `{}` has no key type",
+                                structure.name
+                            ))
+                        })?,
+                        collection.value().ok_or_else(|| {
+                            CodegenError::Unsupported(format!(
+                                "collection `{}` has no value type",
+                                structure.name
+                            ))
+                        })?,
+                    ],
+                };
+                let mut bytes = descriptor_header(
+                    0,
+                    0,
+                    kind,
+                    descriptor_u32(slots.len(), "collection slot count")?,
+                    0,
+                );
+                for slot_ty in slots {
+                    let layout = slot_layout(slot_ty).map_err(|error| {
+                        CodegenError::Unsupported(format!(
+                            "invalid collection slot type `{slot_ty}`: {error}"
+                        ))
+                    })?;
+                    let child = descriptor_bytes(mir, slot_ty)?.unwrap_or_default();
+                    write_u32(
+                        &mut bytes,
+                        descriptor_u32(layout.size, "collection slot size")?,
+                    );
+                    write_u32(
+                        &mut bytes,
+                        descriptor_u32(layout.align, "collection slot alignment")?,
+                    );
+                    write_u32(
+                        &mut bytes,
+                        descriptor_u32(child.len(), "collection child descriptor length")?,
+                    );
+                    bytes.extend_from_slice(&child);
+                }
+                return Ok(Some(bytes));
+            }
             let mut children = Vec::new();
             for field in structure.fields.iter().rev() {
                 if let Some(child) = descriptor_bytes(mir, field.ty)? {
@@ -6134,6 +7504,11 @@ fn collect_heap_types(mir: &MirModule, output: &mut Vec<Type>) {
         match ty {
             Type::Struct(symbol) => {
                 if let Some(structure) = mir.structs.iter().find(|s| s.symbol == symbol) {
+                    if let Some(collection) = &structure.collection {
+                        for argument in &collection.arguments {
+                            add_type(mir, *argument, seen, output);
+                        }
+                    }
                     for field in &structure.fields {
                         add_type(mir, field.ty, seen, output);
                     }
@@ -6406,6 +7781,7 @@ mod tests {
                     copyable: true,
                     layout: Layout { size: 1, align: 1 },
                     destruction_hook: None,
+                    collection: None,
                 },
                 MirStruct {
                     symbol: mixed,
@@ -6430,6 +7806,7 @@ mod tests {
                     copyable: true,
                     layout: Layout { size: 24, align: 8 },
                     destruction_hook: None,
+                    collection: None,
                 },
                 MirStruct {
                     symbol: wide,
@@ -6454,6 +7831,7 @@ mod tests {
                     copyable: true,
                     layout: Layout { size: 24, align: 8 },
                     destruction_hook: None,
+                    collection: None,
                 },
             ],
             functions: Vec::new(),
@@ -8235,6 +9613,7 @@ mod tests {
             copyable: false,
             layout: Layout { size: 8, align: 8 },
             destruction_hook: None,
+            collection: None,
         });
         module.structs.push(MirStruct {
             symbol: outer,
@@ -8247,6 +9626,7 @@ mod tests {
             copyable: false,
             layout: Layout { size: 8, align: 8 },
             destruction_hook: None,
+            collection: None,
         });
         module.structs.push(MirStruct {
             symbol: plain,
@@ -8259,6 +9639,7 @@ mod tests {
             copyable: true,
             layout: Layout { size: 8, align: 8 },
             destruction_hook: None,
+            collection: None,
         });
         module.structs.push(MirStruct {
             symbol: recursive,
@@ -8271,6 +9652,7 @@ mod tests {
             copyable: false,
             layout: Layout { size: 8, align: 8 },
             destruction_hook: None,
+            collection: None,
         });
         module.enums.push(MirEnum {
             symbol: option_like,
@@ -8343,6 +9725,7 @@ mod tests {
                 copyable: false,
                 layout: Layout { size: 16, align: 8 },
                 destruction_hook: None,
+                collection: None,
             }],
             enums: Vec::new(),
             functions: Vec::new(),
