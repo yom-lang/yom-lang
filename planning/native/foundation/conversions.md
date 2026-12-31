@@ -6,6 +6,14 @@ F02/F03 interfaces, and a separate implementation slice. This note changes
 no code, syntax, runtime, fixture or bundled module, and approves no
 interface adoption.
 
+**Correction carry:** `fafafb9` was carried onto INT-01 `efc386c` as
+`e92c5b6` (branch `ni/wave-F04`). The three review findings are corrected
+in place below: declaration-wide `E2023` versus the legal different-owner
+control N7a/N7b (§3.3, §3.6), unbound call qualifier `E2002` versus bound
+missing-export `E2024` (§3.1, §7), and ADR-012 unit-only layout 4/4
+(§3.3). Original `91cb6aa`/`81ebe5b` references and the 41/59 matrix are
+retained; §1 records the recheck at `efc386c`.
+
 | Item | Value |
 |---|---|
 | Task | F04-01, phase 4, `required_phase_gate: P3` (P3 confirmed by Lead) |
@@ -13,7 +21,7 @@ interface adoption.
 | Task file | `planning/native/F04-01.json` |
 | Base pin | `91cb6aa63183fd28c74b060fba1c62171c9ed990` |
 | Alpha pin | `81ebe5b03c7f44d014c1b91d6c2f0a51b6efff18` |
-| Worktree / branch | `ni/f04-01` at `a9732e18cfadb000460f81a14c3369420cbc5df1` |
+| Worktree / branch | original `ni/f04-01` at `a9732e18cfadb000460f81a14c3369420cbc5df1`; carried `ni/wave-F04` at `e92c5b6` onto `efc386c` |
 | Prerequisites | F01-01, F02-01, F02-01A (confirmed by Lead) |
 | Order review | `1361df2` CHANGES_REQUESTED B1/B3; revised order **ACCEPT `643f74c`** |
 | Allowed file | this document only |
@@ -33,7 +41,8 @@ float slice) `float`/`f64` stay nominally distinct types even where their
 ranges coincide. No implicit conversion is introduced: the four F01
 `E2005` audit cases remain byte-for-byte the same diagnostics (§9.3).
 Range failure in a checked conversion is the recoverable typed error
-`ConversionError.OutOfRange` — the only variant in this integer slice —
+`ConversionError.OutOfRange` — the only variant in this integer slice,
+layout 4/4 (§3.3) —
 never a trap, never a truncation, and never distinguishable only by
 message text. Floats (04b), parsing/formatting and every other F04 step
 are deferred (§9.6, §11 D10).
@@ -52,6 +61,16 @@ below is identical on the native base and the Alpha pin.
 | `crates/yom-codegen/src/target.rs` | `Target::{LinuxX86_64, WindowsX86_64}`; `pointer_bytes() == 8` for **both**; `host()`/`native_emission_supported()` (ADR-026 host-only emission); closed triple set | identical | Both supported targets are 64-bit; emission target = host target |
 | `native-lab/foundation/cases/F01/{sources,expected}.json` (91cb6aa only) | 31 audit cases; four `E2005` conversion probes: `float-f64`, `i64-int`, `int-u8`, `u8-int` | n/a | §9.3 pins these four unchanged, with spans |
 | `native-lab/png/main.yom` (91cb6aa only) | `byte_value(b: u8) -> int` counts up from 0 in a `while` loop | n/a | §8.3 proposed test-copy replacement only; the file itself is not edited |
+
+Recheck at the integrated base (`efc386c`, INT-01): the three required
+source files in the table above, `docs/ADR-012.md`, the F01 case files
+and `native-lab/png/main.yom` are unchanged from `91cb6aa`
+(`git diff 91cb6aa efc386c` over those paths is empty), so the original
+pin evidence below is retained rather than re-pinned. The
+correction-relevant behaviour at `efc386c` is as applied in §3.3 and §7:
+struct/enum `E2023` reservation by declaration name, bound-module
+missing-export `E2024` at the member, unbound member-receiver `E2002`,
+and unit-only enum layout size 4 / align 4.
 
 Specifications consulted (all at base `91cb6aa` unless noted): root
 `AGENTS.md`; `docs/AGENTS.md`, `docs/PHASES.md`, `docs/CORE.md`,
@@ -171,7 +190,13 @@ class.
 - A call requires the import: there is **no unqualified fallback**
   (contrast `len`/`to_string`). Bare `to_u8(x)` with no user declaration
   is an ordinary undefined name (`E2002`); with a user declaration it is
-  that user function, checked against its own signature (§3.6).
+  that user function, checked against its own signature (§3.6). The
+  qualified form is likewise import-bound: `convert.to_u8(x)` with
+  `convert` **unbound** (no import and no lexical/module binding of that
+  name) is `E2002` at the `convert` qualifier, not `E2024` — `E2024` is
+  the bound-module missing/private-export diagnostic at the member name
+  (§7 rows 1–2). A bound lexical `convert` resolves as that receiver
+  first (N1–N3), never as the catalog module.
 
 ### 3.2 Signature schema (per ordered pair)
 
@@ -201,16 +226,29 @@ Proposed: a compiler-provided **nominal unit enum** `ConversionError`
 with exactly one variant in this slice:
 
 ```text
-ConversionError.OutOfRange    (tag 0, no payload, Copy)
+ConversionError.OutOfRange    (tag 0, no payload, Copy, layout 4/4)
 ```
 
 - **Precedent:** `InputError` (ADR-020), synthesized by the checker on
   demand alongside `Option`/`Result` specializations, available in type
-  position everywhere without import, reserved against user
-  struct/enum declarations, materialized canonically per importer.
-  The same treatment is proposed here (§11 D4), including
-  `E2023` if a user declares a type named `ConversionError`, and the
-  ordinary lexical-shadowing rule for value/pattern qualifiers.
+  position everywhere without import, materialized canonically per
+  importer. The same treatment is proposed here (§11 D4), including
+  the ordinary lexical-shadowing rule for value/pattern qualifiers
+  (a field, method, local or function named `ConversionError` keeps its
+  ordinary meaning and wins in value/pattern position; it creates no
+  user type of that name).
+  The type-name reservation is **declaration-wide for struct/enum
+  declarations**: any user `struct` or `enum` declaration named
+  `ConversionError`, in any module (entry, an imported project module
+  such as `other`, or any other module a checker reaches), `pub` or
+  not, is rejected `E2023` at the declaration name before ordinary
+  type lookup, and that module is rejected (never lowered) — exactly
+  the `InputError` rule. Qualification does not smuggle such a type
+  in: there is no legal source `other.ConversionError` user type to
+  transport, because the declaration in `other` fails first. Only the
+  compiler-provided synthesized enum bears the name. (This is why the
+  legal different-owner negative control N7b uses a distinct,
+  non-reserved enum name — §3.6.)
   Across a module boundary it transports as an ordinary nominal leaf
   under the general composition of §3.7.2 — there is no
   `ConversionError`-specific variant in signature transport.
@@ -235,10 +273,15 @@ ConversionError.OutOfRange    (tag 0, no payload, Copy)
   grow this enum (pre-1.0 evolution), or a separate float error type.
   This document assigns no tags beyond `OutOfRange = 0` and reserves
   none.
-- Layout follows the ordinary unit-enum rules (ADR-012) as interned by
-  the checker; the future slice records exact size/alignment from those
-  rules in its fixture rather than this proposal asserting byte counts
-  the pinned documents do not state for a one-variant enum.
+- Layout is the ADR-012 unit-only layout, stated exactly: a 4-byte tag
+  at offset 0 (`OutOfRange` = 0), `payload_offset = 4`, payload size 0,
+  total alignment `max(4, …) = 4`, and total size
+  `align_up(4 + 0, 4) = 4` — **size 4 / alignment 4 (4/4)**, the same
+  values ADR-012 gives for its unit-only `Color` example and the values
+  the checker's `enum_layout_from_payloads` recomputes at `efc386c`.
+  The future slice must assert `Layout { size: 4, align: 4 }` for
+  `ConversionError` (and recompute it importer-side under §3.7.2);
+  size/alignment are not left to be recorded from fixture output.
 
 ### 3.4 Operand mode, ownership, effects
 
@@ -271,6 +314,8 @@ Resolution is by **declaration identity**, in three layers:
    catalog.
    (Looking an export up by name is ordinary module resolution; what
    is forbidden is *dispatching later stages by spelling*, below.)
+   An unbound `convert` qualifier never reaches this lookup
+   (§7 row 1: `E2002` at the qualifier).
 2. **Concrete declaration interning (source type → pair).** The operand
    is checked with no expected type; its primitive type `S` plus the
    entry's `T` select, via the §4 classification table (100 rows of
@@ -321,11 +366,11 @@ Each control must be a fixture in the future slice (§9.4):
 | N1 | Project module `convert` imported as `convert`, exporting `pub fn to_int(x: string) -> int`; app calls `convert.to_int("hi")` | Ordinary user call against the user signature; result is the user's; no `Convert` MIR, no pair logic. Stdlib spelling never "wins" by text |
 | N2 | Local/parameter binding `convert` of a struct type with method `to_int`; call `convert.to_int()` | Receiver resolves to the binding first (existing module-member rule); ordinary method call |
 | N3 | `let convert = 3` (an `int`); `convert.to_int()` | Ordinary member access on `int`; existing invalid-operation/`E2010`-class diagnostic, never a conversion |
-| N4 | Unqualified `to_u8(x)` with a user-declared `fn to_u8` in scope; and without one | With: user function. Without: `E2002` undefined name — no unqualified conversion fallback (§3.1) |
-| N5 | Both a project `convert` and `std.convert` imported under qualifier `convert` | Existing loader ambiguity rejection (`E2024`-class, per `identity.md` same-qualifier rule); the compiler must not pick by spelling priority |
-| N6 | Unrelated nominal error, same variant spelling and layout: user `enum RangeProblem: OutOfRange` (unit, tag 0); a `Result[u8, RangeProblem]` value used where `Result[u8, ConversionError]` is required, or propagated with `?` inside a function returning `Result[_, ConversionError]` | Rejected as a type mismatch (`E2005`, same-canonical-error rule). Equal layout and the shared `OutOfRange` spelling never unify distinct defining identities (§3.7) |
-| N7 | Same-spelling, different owner: module `other` exports `enum ConversionError: OutOfRange` and `pub fn try_u8(x: int) -> Result[u8, other.ConversionError]`; app assigns/returns `other.try_u8(n)` as a `Result[u8, ConversionError]` (the compiler-provided type, unqualified) | Rejected by defining owner only (`E2005` at source level). Type spelling (`ConversionError`), variant (`OutOfRange`), layout and the `try_u8` function name all coincide with std's — the sole distinction is defining owner (`other` vs compiler-provided), and that is decisive. The fixture is specified at defining-identity level, so its outcome does not depend on the §3.3 unqualified-name reservation |
-| N8 | Transport-level swap: a transported `Result[u8, ConversionError]` descriptor whose error leaf key is replaced by an unrelated unit-enum key of identical layout (hand-MIR analogue: the other enum's `Result` specialization forged into a `ConversionError` destination) | Importer materializes a *different* nominal type; source-level coercion is `E2005`, hand-MIR forgery is `E9000` under verifier key/layout recomputation. Never coalesced by spelling or layout (§3.7.3) |
+| N4 | Undefined-name controls: (a) unqualified `to_u8(x)` with a user-declared `fn to_u8` in scope; and without one. (b) Qualified `convert.to_u8(x)` (and `convert.try_u8(x)`) with **no** `import std.convert` and no other binding/import of the name `convert` in scope | (a) With: user function. Without: `E2002` undefined name — no unqualified conversion fallback (§3.1). (b) `E2002` at the `convert` qualifier (§7 row 1) — **not** `E2024`: there is no bound module and no member lookup. A user declaration of `to_u8` does not rescue (b): the qualifier is the undefined name |
+| N5 | Both a project `convert` and `std.convert` imported under qualifier `convert` | Existing duplicate-qualifier/loader ambiguity rejection **before** any catalog or member dispatch — duplicate import of one qualifier in a module is `E2003` at the second qualifier, and a loader-ambiguous local package is `E2024` at the import (both rechecked at `efc386c`; `identity.md` same-qualifier rule). This is the bound-but-ambiguous case, distinct from unbound `convert` (N4b, `E2002`); the compiler must not pick by spelling priority |
+| N6 | Unrelated nominal error, same variant spelling and layout: user `enum RangeProblem: OutOfRange` (unit-only, tag 0, layout 4/4 — a legal, non-reserved name, §3.3); a `Result[u8, RangeProblem]` value used where `Result[u8, ConversionError]` is required, or propagated with `?` inside a function returning `Result[_, ConversionError]` | Rejected as a type mismatch (`E2005`, same-canonical-error rule). Equal 4/4 layout and the shared `OutOfRange` spelling never unify distinct defining identities (§3.7) |
+| N7 | Different-owner control, in two distinguishable parts. (a) *Illegal same-name declaration (not a legal fixture program):* module `other` attempts `pub enum ConversionError: OutOfRange` (unit-only, tag 0). (b) *Legal version:* module `other` instead exports the non-reserved `pub enum RangeProblem: OutOfRange` (unit-only, tag 0, layout 4/4) and `pub fn try_u8(x: int) -> Result[u8, other.RangeProblem]`; app assigns/returns `other.try_u8(n)` where `Result[u8, ConversionError]` (the compiler-provided type, unqualified) is required | (a) The declaration in `other` is rejected declaration-wide: `E2023` at the `ConversionError` declaration name, module rejected (§3.3) — no source `other.ConversionError` type ever exists to compare, so (a) is a reservation control, **not** an owner-identity control. (b) Rejected by defining owner only (`E2005` at source level). The error-type spelling cannot coincide — `ConversionError` is reserved, hence the legal distinct name `RangeProblem` — but the `OutOfRange` variant spelling/tag 0, the 4/4 layout, and the `try_u8` function name in `other` all coincide with std's; the sole remaining distinction is the defining owner of the error leaf (`other.RangeProblem` vs compiler-provided `ConversionError`), and that is decisive. The legal control (b) is specified at defining-identity level and does not depend on the §3.3 reservation (which only explains why (a) cannot be used instead) |
+| N8 | Transport-level swap: a transported `Result[u8, ConversionError]` descriptor whose error leaf key is replaced by an unrelated unit-enum key of identical 4/4 layout (hand-MIR analogue: the other enum's `Result` specialization forged into a `ConversionError` destination) | Importer materializes a *different* nominal type; source-level coercion is `E2005`, hand-MIR forgery is `E9000` under verifier key/layout recomputation. Never coalesced by spelling or layout (§3.7.3) |
 
 Positive identity control (companion): two modules each
 `import std.convert` and call `convert.try_u8(n: int)`; both calls
@@ -378,7 +423,10 @@ definingKey ::= (resolved package instance, defining module,
 - **Nominal defining identity is the leaf.** `ConversionError`
   transports as `Nominal(compiler-specialization identity for
   ConversionError)` — the same node kind as `InputError` and as any
-  user enum. There is no `ResultOfConversion` (and, under this general
+  user enum. No user enum can claim this leaf by redeclaring the name:
+  §3.3 `E2023` is declaration-wide, so a different-owner leaf must carry
+  a legal distinct name and a different defining key (N7b). There is no
+  `ResultOfConversion` (and, under this general
   mechanism, `ResultOfInput` would be just `Result(_, Nominal(InputError))`
   like everything else; that historical special shape is not a
   precedent to copy). No special `ConversionError` variant exists in
@@ -405,7 +453,9 @@ definingKey ::= (resolved package instance, defining module,
   is Copy exactly when both payloads are Copy), and applies the
   ordinary active-payload ownership/drop rules to the materialized
   type. For this proposal's cases (`T` integer, `ConversionError`
-  unit enum) both sides are `Copy`, so the transported `Result` is
+  unit enum — itself size 4 / alignment 4 per §3.3, as is a legal
+  different-owner unit enum in N6/N7b) both sides are `Copy`, so the
+  transported `Result` is
   `Copy` with no drop logic — a consequence of the general rule, not
   a conversion special case.
 - **Independent verification (F03).** The verifier on the importing
@@ -434,14 +484,16 @@ definingKey ::= (resolved package instance, defining module,
 #### 3.7.3 Negative controls for composition
 
 N6 (unrelated-name nominal error `RangeProblem`, same
-variant/layout), N7 (same-spelling different-owner
-`other.ConversionError` with identical `OutOfRange` variant, layout
-and `try_u8` name), and N8
-(transport leaf swap / forged specialization) in §3.6 are the
+`OutOfRange` variant and 4/4 layout), N7b (legal different-owner
+`other.RangeProblem`/`other.try_u8` with identical `OutOfRange`
+variant, 4/4 layout and `try_u8` name; N7a's attempted
+`other.ConversionError` declaration is the separate declaration-wide
+`E2023` reservation control, §3.3 — it never reaches transport), and
+N8 (transport leaf swap / forged specialization) in §3.6 are the
 acceptance witnesses for this subsection: each must fail at the level
 stated there in the future slice (A15, §9.1). A transport mechanism
-that coalesces any of them by name or layout fails review, however
-the conversions themselves behave in a single module.
+that coalesces any of them by spelling or layout fails review,
+however the conversions themselves behave in a single module.
 
 #### 3.7.4 The conversion catalog is classification data, not transport admission
 
@@ -787,12 +839,12 @@ pair/type diagnostics, per existing recovery-type practice.
 
 | # | Situation | Code | Span | Notes |
 |---|---|---|---|---|
-| 1 | Qualifier is not the `std.convert` catalog module (missing module/export, N5 ambiguity) | `E2024` | member name (export) / existing module spans | Resolution precedes everything; a shadowed user `convert` never reaches this table (N1–N3) |
-| 2 | Unknown conversion export (`to_i128`, `to_bool`, `try_bool`, `try_string`, `to_f32`/`try_f32` in this slice) | `E2024` | member identifier e.g. `to_i128` | Destination names outside the ten integer spellings are not exported in this slice; float names arrive only with the 04b slice. For such destinations **neither** prefix exists, so missing-export `E2024` governs — there is no "wrong prefix" to diagnose, and row 2 precedes row 6 |
-| 3 | Bare module `convert` / `convert(...)` as value or call | `E2010` | existing module-value span | Ordinary module rule |
+| 1 | Call qualifier `convert` is **unbound** (no import and no lexical/module binding of that name) | `E2002` | qualifier identifier `convert` | Ordinary undefined name in a member receiver: no module/member lookup, no catalog dispatch, and no `E2024` or row-6 diagnostic (§3.1, N4b). Bound-but-ambiguous qualifier (N5) and bound missing export (row 2) are distinct cases and never reach this row; a bound lexical/user `convert` resolves as that receiver/module first (N1–N3, N5) |
+| 2 | Qualifier bound to a module, but the member is not a public export of it — for `std.convert`, an unknown conversion export (`to_i128`, `to_bool`, `try_bool`, `try_string`, `to_f32`/`try_f32` in this slice); for any other bound module, a missing/private member | `E2024` | member identifier e.g. `to_i128` | Presupposes a **bound** qualifier: with no import/binding, row 1 `E2002` at the qualifier governs instead and this row must not fire. Destination names outside the ten integer spellings are not exported in this slice; float names arrive only with the 04b slice. For such destinations **neither** prefix exists, so missing-export `E2024` governs — there is no "wrong prefix" to diagnose, and row 2 precedes row 6 |
+| 3 | Bare **bound** module `convert` / `convert(...)` as value or call | `E2010` | existing module-value span | Ordinary module rule, bound module symbol only — unbound bare `convert` is row 1 `E2002` |
 | 4 | Arity ≠ 1, or `mut`/`move` modifier on the operand | `E2010` | call span (arity) / argument incl. modifier (mode) | Checked before operand-type/pair validation; no secondary diagnostic |
 | 5 | Operand type is not an integer primitive (`bool`, `float`/`f32`/`f64` in this slice, `string`, `buffer`, struct/enum/array/`Result`/`Option`/sealed/`void`) | `E2005` | argument expression; related span = callee | Precedent: fixed-signature builtins reject wrong argument types with `E2005` (`to_string` on other integer widths). No range check is performed |
-| 6 | Integer operand, wrong prefix: `to_T` on a partial pair, or `try_T` on a total pair | `E2007` (proposed application) | whole qualified callee `convert.to_u8`; related span = argument | Message must name `S`, `T`, both intervals, and the correct spelling. Value-independent: `to_u8(255)` is still invalid (C12). Alternative considered: a new code — §11 D6. **Scope check:** row 6 applies only where a classification row exists for `(S,T)`. Every integer source × integer destination has exactly one valid prefix (desk-checked in §4: each of the ten destinations has ≥1 total and ≥1 partial source row, so no integer destination is `to_`-only or `try_`-only and the correct alternative always exists). Where no row exists — non-integer source (row 5, `E2005`) or nonexported destination (row 2, `E2024`) — `E2007` must not fire |
+| 6 | Integer operand, wrong prefix: `to_T` on a partial pair, or `try_T` on a total pair | `E2007` (proposed application) | whole qualified callee `convert.to_u8`; related span = argument | Message must name `S`, `T`, both intervals, and the correct spelling. Value-independent: `to_u8(255)` is still invalid (C12). Alternative considered: a new code — §11 D6. **Scope check:** row 6 applies only where a classification row exists for `(S,T)`. Every integer source × integer destination has exactly one valid prefix (desk-checked in §4: each of the ten destinations has ≥1 total and ≥1 partial source row, so no integer destination is `to_`-only or `try_`-only and the correct alternative always exists). Where no row exists — non-integer source (row 5, `E2005`), nonexported destination on a bound qualifier (row 2, `E2024`), or unbound qualifier (row 1, `E2002`) — `E2007` must not fire |
 | 7 | Conversion call inside `requires`/`ensures` / invariant / `old(...)` | `E2013` / `E2020` / `E2019` | call span | Ordinary-call purity; no pure special case for `to_` (the `len`/`to_string` precedent). Applies only when rows 4–6 pass |
 | 8 | Checked result discarded/lost (bare statement, overwritten, branch-lost…) | `E2025` | existing origin/loss-site spans | Mandatory-handling rule unchanged; `to_` results are not `Result`s and are unaffected |
 | 9 | `?` on a `try_T` result inside a function returning a different error type; or `?` on a `to_T` result | `E2005` | existing propagation spans | No implicit error conversion (`ConversionError` ≠ `InputError` ≠ `int`) |
@@ -807,10 +859,14 @@ errors) occur while typing the operand at row 5's step and suppress
 rows 5–6 secondaries via the `Error` type. Combined-defect fixtures
 (invalid pair inside a predicate; wrong-mode call to an unknown export)
 must pin exactly-one-diagnostic outcomes in the future slice. In
-particular, missing-export precedence is already encoded by row order:
-a call such as `convert.try_bool(1)` or `convert.to_u8(true)` produces
-row 2's `E2024` / row 5's `E2005` respectively and never a row-6
-`E2007`, because no classification row exists to be "wrong" against.
+particular, qualifier resolution precedes member lookup, and
+missing-export precedence is encoded by row order: with
+`import std.convert` in scope (bound qualifier),
+`convert.try_bool(1)` produces row 2's `E2024` and never a row-6
+`E2007`, because no classification row exists to be "wrong" against;
+the same spelling with `convert` unbound produces row 1's `E2002`
+at the qualifier and no member diagnostic at all. A bound
+`convert.to_u8(true)` produces row 5's `E2005`, likewise never `E2007`.
 
 ## 8. Core readability: before / after
 
@@ -957,10 +1013,10 @@ failure.
 | A9 | `to_T` misused on each of the 59 partial rows (one compile case per row, operand at `lo(S)`) | Single `E2007` (§7 row 6), exit 1, no stdout, no artifact |
 | A10 | `try_T` misused on each of the 41 total rows (one compile case per row) | Single `E2007`, exit 1, no stdout, no artifact |
 | A11 | Non-integer sources: `bool`, `float`, `string`, `buffer`, struct, enum, array, `Result[...]` operands to `to_int`/`try_u8` (incl. `to_u8(true)`) | Single `E2005` at the argument (§7 row 5) with no `E2007` secondary — no classification row exists for a non-integer source; floats here pin only the deferred-slice boundary |
-| A12 | Unknown exports `to_i128`, `to_bool` **and** `try_bool`, `try_string`, `to_f32`/`try_f32` | Single `E2024` at the member name (§7 row 2) for both prefixes — destinations with no valid rows have no wrong-prefix diagnostic; missing export precedes row 6 |
+| A12 | Unknown exports `to_i128`, `to_bool` **and** `try_bool`, `try_string`, `to_f32`/`try_f32`, called with `import std.convert` in scope (bound qualifier) | Single `E2024` at the member name (§7 row 2) for both prefixes — destinations with no valid rows have no wrong-prefix diagnostic; missing export precedes row 6. The same spellings with `convert` unbound are N4b, not A12: `E2002` at the qualifier (§7 row 1) |
 | A13 | Arity/mode: zero args, two args, `mut x`, `move x` | Single `E2010` (§7 row 4); operand effects 0 (rejected before lowering) |
-| A14 | Shadowing controls N1–N5 (§3.6) + positive canonical-identity control | Ordinary user semantics / ordinary diagnostics; positive control shares one declaration and Result identity across modules |
-| A15 | Composition controls N6–N8 (§3.6/§3.7.3): unrelated-name nominal error (`RangeProblem`) with same variant spelling/layout; same-spelling different-owner `other.ConversionError`/`try_u8` with identical variant and layout; swapped transport leaf / forged specialization | No coalescing by spelling or layout at any level: `E2005` at source level, `E9000` for hand-MIR forgery; positive transport control (exporter `Result[u8, ConversionError]` wrapper imported intact) materializes by defining key with importer-recomputed layout/copyability |
+| A14 | Shadowing/undefined-qualifier controls N1–N5 (§3.6, incl. N4b unbound `convert` → `E2002` at the qualifier, §7 row 1, and N5 bound-but-ambiguous duplicate qualifier rejected before dispatch) + positive canonical-identity control | Ordinary user semantics / ordinary diagnostics as tabled in §3.6; positive control shares one declaration and Result identity across modules |
+| A15 | Composition/reservation controls N6–N8 (§3.6/§3.7.3): unrelated-name nominal error (`RangeProblem`) with same `OutOfRange` variant spelling and 4/4 layout; legal different-owner `other.RangeProblem`/`other.try_u8` with identical variant, 4/4 layout and function name (N7b), with its separate illegal same-name sibling N7a (`enum ConversionError` attempted in `other`); swapped transport leaf / forged specialization | No coalescing by spelling or layout at any level: `E2023` at the declaration name for N7a (declaration-wide, never reaching transport), `E2005` at source level for N6/N7b, `E9000` for hand-MIR forgery; positive transport control (exporter `Result[u8, ConversionError]` wrapper imported intact) materializes by defining key with importer-recomputed layout/copyability (error leaf 4/4, §3.3) |
 
 ### 9.2 04c — evaluation, forged MIR, bytes
 
@@ -1000,16 +1056,23 @@ when the conversion is implicit. Their explicit counterparts
 
 ### 9.4 Shadowing fixtures
 
-IDs N1–N5 and the positive control are tabled in §3.6 (A14); N6–N8
-add composition-level identity controls (A15): unrelated nominal
-error (`RangeProblem`) with identical variant spelling/layout,
-same-spelling different-owner `other.ConversionError`/`try_u8`, and
-swapped transport leaf. Review
-emphasis for the future slice: N1 must show the *user's* result value
-flowing (proving no conversion ran), not merely "no conversion
-diagnostic"; N5 must fail at load/qualification, never dispatch;
-N6–N8 must fail even though spelling and layout coincide at every
-step.
+IDs N1–N5 and the positive control are tabled in §3.6 (A14) —
+including N4b, the unbound-`convert` control (`E2002` at the
+qualifier, §7 row 1, never `E2024` at the member); N6–N8 add
+composition-level identity controls (A15): unrelated nominal error
+(`RangeProblem`) with identical `OutOfRange` variant spelling and
+4/4 layout, the legal different-owner `other.RangeProblem`/
+`other.try_u8` control (N7b; its N7a sibling — declaring
+`enum ConversionError` in `other` — is the separate declaration-wide
+`E2023` reservation control and never reaches transport), and swapped
+transport leaf. Review emphasis for the future slice: N1 must show
+the *user's* result value flowing (proving no conversion ran), not
+merely "no conversion diagnostic"; N4b must show `E2002` at
+`convert` with no member/catalog diagnostic; N5 must fail at
+load/qualification, never dispatch; N6, N7b and N8 must fail even
+though variant spelling and 4/4 layout coincide at every step (the
+error-type spelling in N7b *cannot* coincide: `ConversionError` is
+reserved, §3.3).
 
 ### 9.5 Cross-backend comparison protocol (future slice)
 
@@ -1057,12 +1120,12 @@ executable slice is dispatched:
 | D1 | Adopt `std.convert` as defining module and the `convert.to_T` / `convert.try_T` spelling family (§3.1–3.2) |
 | D2 | Freeze §2.3 ranges on both described targets, including "`usize` is 64-bit on every supported target", despite gap G-T1; or require a target-parameterized width source first |
 | D3 | Identity pairs are admitted as `to_T` conversions (§6.4), rather than rejected as redundant |
-| D4 | `ConversionError`: synthesized nominal unit enum, `OutOfRange` tag 0 only, `E2023`-reserved name, available without import; and the deferred float-variant strategy (§3.3) |
+| D4 | `ConversionError`: synthesized nominal unit enum, `OutOfRange` tag 0 only, layout size 4 / align 4 (§3.3), declaration-wide `E2023` reservation for any user `struct`/`enum` of that name in any module (non-type bindings keep ordinary meaning), available without import; and the deferred float-variant strategy (§3.3) |
 | D5 | Physical home of the classification data and 100 concrete declarations (synthesized vs bundled-source declarations), incl. F06 exposure coordination. The catalog/rows are classification data only (§3.7.4), never transport admission |
-| D6 | Diagnostic applications in §7 — notably `E2007` for pair-mode mismatch vs a newly allocated code — and the precedence freeze (incl. purity position) |
+| D6 | Diagnostic applications in §7 — notably `E2007` for pair-mode mismatch vs a newly allocated code, incl. unbound-qualifier `E2002` vs bound missing-export `E2024` (§7 rows 1–2) — and the precedence freeze (incl. purity position) |
 | D7 | Conversions are ordinary impure calls in contracts (`E2013`/`E2020`/`E2019`), with no pure special case |
 | D8 | MIR `Convert` instruction form, verifier recomputation in all blocks, and "no constant folding in slice 1" (§6) |
-| D9 | Qualified-call-only surface: requires `import std.convert`, no unqualified fallback (§3.1) |
+| D9 | Qualified-call-only surface: requires `import std.convert`, no unqualified fallback; unbound `convert` qualifier is `E2002` (§3.1, §7 row 1) |
 | D10 | Defer floats/04b to a separate reviewed slice and decide the shared-vs-separate float error type then |
 | D11 | Shadowing stance: user `convert` modules/bindings always win by identity (N1–N5), per existing module-member rules |
 | D12 | Make the general F02/F03 structural type composition (§3.7.2 — nominal defining keys, uniform `Result[T,E]`, importer-side layout/ownership recomputation, independent verification) a prerequisite for cross-boundary `try_T` exposure, replacing the historical signature whitelist wholesale. Explicitly **not** an incremental whitelist extension and **not** a `ConversionError`-specific descriptor variant; no native ABI change |
@@ -1094,8 +1157,10 @@ Rule being restored / smallest failing program / expected before and after:
   returns Err(OutOfRange) for n=256 and n=-1, Ok(255) for n=255.
 Inputs / exact output types and bytes / modes / effects / destruction owner:
   One plain-read Copy integer operand, evaluated once; outputs `T` resp.
-  `Result[T, ConversionError]` (compiler enum, tag+payload layout per
-  ADR-012/016); no allocation, no owner created/destroyed by the call;
+  `Result[T, ConversionError]` (compiler enum; `ConversionError`
+  layout size 4 / align 4 per ADR-012, §3.3, `Result` payload layout
+  per ADR-012/016 and `T`); no allocation, no owner created/destroyed
+  by the call;
   caller owners keep ordinary cleanup on ?/early/normal exits.
 Approved decisions / file allowlist / forbidden changes / dependent callers:
   Approved: design-doc-only slice (this file). NOT approved: D1-D12 (12).
@@ -1148,6 +1213,14 @@ Independent document review should, without building anything:
    intrinsic is proposed anywhere (§3.5, §3.7, §10, D12, R2, §13);
    confirm the §4 catalog is described only as classification data
    (§3.7.4) and the wrong-prefix scope check (§7 row 6) holds —
-   destinations with no rows yield `E2024`, never `E2007`.
+   destinations with no rows on a bound qualifier yield `E2024`,
+   never `E2007`.
+7. Confirm the three corrections against `efc386c`: unbound
+   `convert` is `E2002` at the qualifier, never `E2024` (§3.1, §7
+   rows 1–2, N4b/A14); the `E2023` reservation is declaration-wide
+   for struct/enum declarations, so N7a (`enum ConversionError` in
+   `other`) fails at its declaration and the legal owner control is
+   N7b (`other.RangeProblem`, §3.3, §3.6, A15); and `ConversionError`
+   layout is ADR-012 size 4 / alignment 4 (§3.3).
 
 **Rollback:** withdraw only this design document.
