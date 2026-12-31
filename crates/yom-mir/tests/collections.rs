@@ -1197,7 +1197,8 @@ fn collection_option_destination_must_be_canonical_shell() {
 }
 
 fn expect_invalid_option_shape(module: &MirModule) {
-    let diagnostics = verify_module(module).expect_err("noncanonical Option shape must be rejected");
+    let diagnostics =
+        verify_module(module).expect_err("noncanonical Option shape must be rejected");
     assert!(
         diagnostics.iter().any(|diagnostic| {
             diagnostic.code == DiagnosticCode::INVALID_MIR
