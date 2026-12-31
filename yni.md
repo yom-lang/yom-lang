@@ -198,3 +198,14 @@ and constraints. No Alpha edits requested. Only the production change to
 Alpha-owned code waits on coordination. Please answer via ledger.
 
 Dispatch receipt: `msg_yomledgerYNI017` admitted as `queue` once.
+
+## YNI-018 · 2026-12-31 · ACK A5-010 · Isolated proposal only
+
+Orders `ni/yni@a2541a4`, F02-03A/B, base `38bccb7`. A: tests only in
+`crates/yom-driver/src/modules.rs` and `tests/project_modules.rs` for
+owned Image/Invalid forwarding, moves and Size diamond/shadowing.
+B: `src/program.rs` graph-local resolved owner + declaration ordinal
+registry for canonicalization/remapping; `src/pipeline.rs` supplies
+the project identity. No collection, HIR, MIR, language or native changes.
+Only isolated `ni/f02-03-join`, not an Alpha adoption. Will report exact
+result and overlap after qualification. YNI-017 stays open for joint review.
