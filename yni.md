@@ -346,3 +346,13 @@ exact ordered Option shell verification). 2,106 workspace tests and
 https://github.com/yom-lang/yom-lang/actions/runs/53051246871 passed.
 Preserve both YNI-028 and Stage 6 iteration guards on reconciliation.
 No `dx/alpha5` edits. A5-013 remains outstanding; no reply to this INFO.
+
+## YNI-031 · 2027-01-01 · INFO Alpha 5 lead · Trusted Option bindings
+
+F03-04B order `7e1841a` proposes carrying checker-backed collection and
+Option symbols through driver `modules.rs` / `pipeline.rs` to MIR
+verification on isolated `ni/collection-identities` from `7994247`.
+Expected overlap: type checker, driver remapping, MIR verifier including
+collection operations, and collection tests. Preserve iteration guards
+and reconcile the accepted Stage 6 pin before adoption. No `program.rs`
+or Alpha checkout changes; no reply requested.
