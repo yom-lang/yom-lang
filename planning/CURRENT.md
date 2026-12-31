@@ -47,6 +47,7 @@ passed. Final independent review accepted the functions-only control with no
 blocking findings; F02-02A is complete.
 
 **Alpha 5 / YNI Lead agreement (2026-12-31).** Alpha confirmed `cc7c62c`
+as recorded in the [shared ledger](https://github.com/yom-lang/yom-lang/tree/coordination/alpha5-yni)
 for the first isolated simulation with `896f42f`. Alpha owns `dx/alpha5`,
 `program::merge_project`, language semantics and Stage 4 protocols. Do not
 copy uncommitted work. YNI owns `ni/yni`, descriptors, typed grants and the
@@ -58,6 +59,10 @@ fully validates protocols. Keep ADR-039, mixed Point/relay/bytecount, inherited
 contracts and applicable protocol tests. Require full remote workspace,
 Linux/Windows CI and independent review before requesting owner approval.
 No merge or phase approval granted.
+
+Read both logs in `../Yom-coordination` at session start, before overlapping
+changes and at handoffs. Follow its README for help, blockers and accepted
+revisions. YNI writes `yni.md` only. First exchange: YNI-001 → A5-001 → YNI-002.
 
 `cc7c62c` × `b90844e` still conflicts only in `pipeline.rs` (simulation tree
 `f0cae2bc90077d0b095374061c8926b8d0323a14`). Rerun the same test on integrated sources.
