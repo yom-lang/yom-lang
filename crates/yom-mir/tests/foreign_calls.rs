@@ -449,6 +449,29 @@ fn granted_exact_span_accepts_canonical_call() {
 }
 
 #[test]
+fn foreign_result_identity_rejects_equal_layout_substitution() {
+    let grants = ForeignGrants::new([target_span()]);
+    let mut module = valid_call_module();
+    let mut impostor = result_enum();
+    impostor.symbol = SymbolId::from_index(78);
+    module.enums.push(impostor);
+    verify_module_with_grants(&module, None, &grants)
+        .expect("original Result[int, int] destination must verify");
+
+    module.functions[0].locals[1].ty = Type::Enum(SymbolId::from_index(78));
+    let diagnostics = verify_module_with_grants(&module, None, &grants)
+        .expect_err("equal-layout Result impostor must reject");
+    expect_e9000(&diagnostics, "foreign call destination");
+    assert!(
+        diagnostics.iter().any(|diagnostic| {
+            diagnostic.span == Some(call_span())
+                && diagnostic.message.contains("foreign call destination")
+        }),
+        "expected foreign call destination rejection at call span, got {diagnostics:?}"
+    );
+}
+
+#[test]
 fn granted_span_still_rejects_bad_arity_type_and_destination() {
     let grants = ForeignGrants::new([target_span()]);
 
