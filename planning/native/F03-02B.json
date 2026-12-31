@@ -1,5 +1,5 @@
 {
-  "id":"F03-02B","phase":4,"required_phase_gate":"P3","status":"testing","owner":"Lead","review_required":true,
+  "id":"F03-02B","phase":4,"required_phase_gate":"P3","status":"review","owner":"Lead","review_required":true,
   "candidate":"8b6650647d16ffc52573712d4430e1d1780a7404 cherry-picked as f670685 on ni/f03-f05-join. Await joined validation.",
   "preflight":"Clean f670685a3375e553d84983f911ce278ee05f2f8d YomYNI01 rbuild passed 20261231T150425Z-3a7cb2570412. --no-sync driver_signed_grant_tail 4 passed 20261231T150535Z-a878595a8419. --no-sync --profile fmt failed 20261231T150527Z-5a57bac37153; returned four pipeline.rs hunks to builder.",
   "dispatch":"verifier-builder in ../Yom-yni-f03-02b. Lead owns joined remote validation.",

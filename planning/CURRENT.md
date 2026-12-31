@@ -24,7 +24,8 @@ F03 and F05 passed all eight focused tests at `f670685` from `ce5d86c`;
 joined `a784a85` passed SDK qualification and 209 driver/MIR tests.
 Corrected `38bccb7` passed remote workspace (2,036 tests), focused
 controls and SDK qualification. [Dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/52991386680)
-and independent review remain outstanding.
+passed on Linux and Windows, including comparison. All three tasks
+are in independent review on the exact joined revision.
 Lead owns one integrated qualification on `ni/f03-f05-join`, including a
 fresh CLI build before the SDK check.
 The [Lead readiness audit](native/lead-audit-2026-12-31.md) records the
