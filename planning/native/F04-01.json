@@ -1,10 +1,10 @@
 {
-  "id":"F04-01","phase":4,"required_phase_gate":"P3","status":"pending","owner":"Lead","review_required":true,
+  "id":"F04-01","phase":4,"required_phase_gate":"P3","status":"ready","owner":"Lead","review_required":true,
   "title":"Design the integer conversion matrix and independent oracle",
   "base":"91cb6aa63183fd28c74b060fba1c62171c9ed990","alpha":"81ebe5b03c7f44d014c1b91d6c2f0a51b6efff18",
   "dependencies":["F01-01","F02-01","F02-01A"],
   "allowed_files":["planning/native/foundation/conversions.md"],
-  "review":"1361df2 CHANGES_REQUESTED B1/B3; revised order awaiting re-review before dispatch.",
+  "review":"1361df2 CHANGES_REQUESTED B1/B3; individual and combined design-order ACCEPT 643f74c. P3 and predecessors confirmed. Design only.",
   "specifications":["Base 91cb6aa: AGENTS.md, docs/{AGENTS,PHASES,CORE,CONTRACTS,ADR-002,ADR-021,ADR-032,ADR-033,ADR-034,ADR-035,ADR-036,ADR-037,ADR-038,ADR-039}.md, planning/native-integration.md, planning/native/foundation/{execution,dispatch,F04,identity}.md, planning/phase-04/P4.20.json"],
   "scope":["Design proposal only for F04 steps 1-2. Include execution.md handoff record. No interface adoption without owner ADR decision."],
   "inputs":["Both 91cb6aa and 81ebe5b: crates/yom-types/src/{primitive,layout}.rs and crates/yom-codegen/src/target.rs. Explicitly flag Primitive::layout Linux x86-64 default, not evidence for Windows. No host usize or C long inference.","91cb6aa only: native-lab/foundation/cases/F01/{sources,expected}.json and native-lab/png/main.yom byte_value example."],

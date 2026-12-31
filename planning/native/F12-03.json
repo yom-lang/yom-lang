@@ -1,10 +1,10 @@
 {
-  "id":"F12-03","phase":4,"required_phase_gate":"P3","status":"pending","owner":"Lead","review_required":true,
+  "id":"F12-03","phase":4,"required_phase_gate":"P3","status":"ready","owner":"Lead","review_required":true,
   "title":"Design offline archive symbol inventory and collision controls",
   "base":"91cb6aa63183fd28c74b060fba1c62171c9ed990","alpha":"81ebe5b03c7f44d014c1b91d6c2f0a51b6efff18",
   "dependencies":["F12-01","F12-01A"],
   "allowed_files":["planning/native/foundation/archive-symbols.md"],
-  "review":"1361df2 CHANGES_REQUESTED B2/B3/B4; revised order awaiting re-review before dispatch.",
+  "review":"1361df2 CHANGES_REQUESTED B2/B3/B4; individual and combined design-order ACCEPT 643f74c. P3 and predecessors confirmed. Design only.",
   "specifications":["Base 91cb6aa: AGENTS.md, docs/{AGENTS,PHASES,CORE,CONTRACTS,ADR-002,ADR-021,ADR-032,ADR-033,ADR-034,ADR-035,ADR-036,ADR-037,ADR-038,ADR-039}.md, planning/native-integration.md, planning/native/foundation/{execution,dispatch,F12,portability}.md, planning/phase-04/P4.20.json"],
   "scope":["Design supplement to portability.md sections 3-5, not replacement. Include execution.md handoff record. Preserve measured-only evidence, set algebra including measured need limited to declared entries, exact identity/digest deduplication, notices/licenses/provenance distinct from integrity. No relaxation of 3.2(2) without measured evidence and explicit ADR approval."],
   "inputs":["91cb6aa only: native-lab/{png,zlib,http_body,bytecount}/check.py, native-lab/{png,zlib,bytecount}/provider.c, native-lab/http_body/src/{lib,provider}.rs, native-lab/bytecount/provider.rs, native-lab/sdk/yni/generate.py, crates/yom-driver/src/{native,linker}.rs and .agents/skills/yom-yni/qualification.md. Alpha 81ebe5b context only; no native inputs expected there."],
