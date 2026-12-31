@@ -78,6 +78,20 @@ pub(crate) struct NativePackage {
     pub exports: Vec<NativeExport>,
 }
 
+/// One immutable normalized operation plan for a validated
+/// export: its exact Yom name, C symbol, and ordered validated
+/// ABI signature (including owned capacity for schema 3). Plans
+/// are built pure and deterministically from the raw descriptor
+/// alone — no filesystem, source spans, or `SourceMap` — and
+/// virtual sources are minted from them only after every plan
+/// has been built successfully.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NativePlan {
+    name: String,
+    symbol: String,
+    signature: yom_mir::ForeignSignature,
+}
+
 /// One linker input an analysis must supply for a native package:
 /// the exact artifact bytes location, digest, and kind.
 #[derive(Clone, Debug)]
@@ -726,6 +740,105 @@ fn parse_descriptor(text: &str) -> Result<RawDescriptor, String> {
     Ok(raw)
 }
 
+/// Builds the normalized plan for one export, applying the exact
+/// per-export checks and error order the validator has always
+/// used, without touching any `SourceMap`.
+fn build_native_plan(
+    schema: i64,
+    package: &str,
+    name: &str,
+    export: &RawExport,
+) -> Result<NativePlan, String> {
+    check_callable_name(&format!("exports.{name}"), name, "export")?;
+    let symbol = expect_string(&export.symbol, &format!("exports.{name}.symbol"))?;
+    if schema != 3 && (export.result.is_some() || export.capacity.is_some()) {
+        return Err(format!(
+            "exports.{name}: result and capacity require schema 3"
+        ));
+    }
+    let signature = if schema == 1 {
+        if !is_valid_symbol(symbol) {
+            return Err(format!(
+                "field `exports.{name}.symbol` must match yom_[a-z][a-z0-9_]*_v1_count, got `{symbol}`"
+            ));
+        }
+        if expect_string(&export.profile, &format!("exports.{name}.profile"))? != NATIVE_PROFILE
+        {
+            return Err(format!(
+                "field `exports.{name}.profile` must be exactly `{NATIVE_PROFILE}`"
+            ));
+        }
+        yom_mir::ForeignSignature::LegacyCount
+    } else {
+        let prefix = if schema == 3 { "yni3" } else { "yni" };
+        let expected = format!("{prefix}_{package}_v1_{name}");
+        if !is_ascii_identifier(package) || symbol != expected {
+            return Err(format!(
+                "field `exports.{name}.symbol` requires a lowercase package and `{expected}`"
+            ));
+        }
+        let invalid =
+            || format!("field `exports.{name}.profile` requires 1–4 supported parameters");
+        let values = export
+            .profile
+            .as_array()
+            .filter(|v| v.len() <= yom_mir::ForeignSignature::MAX_PARAMS)
+            .ok_or_else(invalid)?;
+        let params = values
+            .iter()
+            .map(|value| match value.as_str() {
+                Some("int") => Ok(yom_types::Primitive::Int),
+                Some("string") => Ok(yom_types::Primitive::String),
+                Some("buffer") if schema == 3 => Ok(yom_types::Primitive::Buffer),
+                _ => Err(invalid()),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if schema == 3 {
+            let result = match export.result.as_ref().and_then(|v| v.as_str()) {
+                Some("string") => yom_types::Primitive::String,
+                Some("buffer") => yom_types::Primitive::Buffer,
+                _ => return Err(format!("exports.{name}.result requires string or buffer")),
+            };
+            let capacity = export
+                .capacity
+                .as_ref()
+                .and_then(|v| v.as_u64())
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(0);
+            yom_mir::ForeignSignature::owned(&params, result, capacity).ok_or_else(|| {
+                format!(
+                    "exports.{name}: expected 1–4 parameters and integer capacity 1–16777216"
+                )
+            })?
+        } else {
+            yom_mir::ForeignSignature::signed(&params).ok_or_else(invalid)?
+        }
+    };
+    Ok(NativePlan {
+        name: name.to_owned(),
+        symbol: symbol.to_owned(),
+        signature,
+    })
+}
+
+/// Builds every export plan in sorted export-name order by a
+/// pure deterministic helper independent of filesystem, source
+/// spans, and `SourceMap`. Descriptor key order cannot change
+/// the first error or the resulting plans; profile arrays keep
+/// their order.
+fn build_native_plans(
+    schema: i64,
+    package: &str,
+    exports: &[(String, RawExport)],
+) -> Result<Vec<NativePlan>, String> {
+    let mut sorted_exports: Vec<&(String, RawExport)> = exports.iter().collect();
+    sorted_exports.sort_by(|left, right| left.0.cmp(&right.0));
+    sorted_exports
+        .iter()
+        .map(|(name, export)| build_native_plan(schema, package, name, export))
+        .collect()
+}
+
 /// Validates one `native.json` descriptor for the package rooted at
 /// `package_root`, minting one compiler-private virtual source file
 /// per export in `sources` and returning the validated package.
@@ -733,7 +846,9 @@ fn parse_descriptor(text: &str) -> Result<RawDescriptor, String> {
 /// `expected_package` is the manifest `[package] name`; the host
 /// target is `yom_codegen::Target::DEFAULT`'s triple. The artifact
 /// bytes are read once to verify the recorded SHA-256; nothing is
-/// executed.
+/// executed. Export semantics are first normalized into immutable
+/// plans; virtual sources are minted only after every plan has
+/// validated, so a rejection leaves `sources` unchanged.
 pub(crate) fn validate_native_package(
     package_root: &Path,
     descriptor_path: &Path,
@@ -806,85 +921,20 @@ pub(crate) fn validate_native_package(
         return Err("field `exports` must be a nonempty object".to_owned());
     }
     // Semantic validation and the accepted projection follow sorted
-    // export names, and virtual names are minted only after sorting,
-    // so descriptor key order cannot change the first error, the
-    // projection, or any span. Profile arrays keep their order.
-    let mut sorted_exports: Vec<&(String, RawExport)> = raw.exports.0.iter().collect();
-    sorted_exports.sort_by(|left, right| left.0.cmp(&right.0));
-    let mut exports = Vec::with_capacity(raw.exports.0.len());
-    for (name, export) in sorted_exports {
-        check_callable_name(&format!("exports.{name}"), name, "export")?;
-        let symbol = expect_string(&export.symbol, &format!("exports.{name}.symbol"))?;
-        if schema != 3 && (export.result.is_some() || export.capacity.is_some()) {
-            return Err(format!(
-                "exports.{name}: result and capacity require schema 3"
-            ));
-        }
-        let signature = if schema == 1 {
-            if !is_valid_symbol(symbol) {
-                return Err(format!(
-                    "field `exports.{name}.symbol` must match yom_[a-z][a-z0-9_]*_v1_count, got `{symbol}`"
-                ));
-            }
-            if expect_string(&export.profile, &format!("exports.{name}.profile"))? != NATIVE_PROFILE
-            {
-                return Err(format!(
-                    "field `exports.{name}.profile` must be exactly `{NATIVE_PROFILE}`"
-                ));
-            }
-            yom_mir::ForeignSignature::LegacyCount
-        } else {
-            let prefix = if schema == 3 { "yni3" } else { "yni" };
-            let expected = format!("{prefix}_{package}_v1_{name}");
-            if !is_ascii_identifier(package) || symbol != expected {
-                return Err(format!(
-                    "field `exports.{name}.symbol` requires a lowercase package and `{expected}`"
-                ));
-            }
-            let invalid =
-                || format!("field `exports.{name}.profile` requires 1–4 supported parameters");
-            let values = export
-                .profile
-                .as_array()
-                .filter(|v| v.len() <= yom_mir::ForeignSignature::MAX_PARAMS)
-                .ok_or_else(invalid)?;
-            let params = values
-                .iter()
-                .map(|value| match value.as_str() {
-                    Some("int") => Ok(yom_types::Primitive::Int),
-                    Some("string") => Ok(yom_types::Primitive::String),
-                    Some("buffer") if schema == 3 => Ok(yom_types::Primitive::Buffer),
-                    _ => Err(invalid()),
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            if schema == 3 {
-                let result = match export.result.as_ref().and_then(|v| v.as_str()) {
-                    Some("string") => yom_types::Primitive::String,
-                    Some("buffer") => yom_types::Primitive::Buffer,
-                    _ => return Err(format!("exports.{name}.result requires string or buffer")),
-                };
-                let capacity = export
-                    .capacity
-                    .as_ref()
-                    .and_then(|v| v.as_u64())
-                    .and_then(|v| u32::try_from(v).ok())
-                    .unwrap_or(0);
-                yom_mir::ForeignSignature::owned(&params, result, capacity).ok_or_else(|| {
-                    format!(
-                        "exports.{name}: expected 1–4 parameters and integer capacity 1–16777216"
-                    )
-                })?
-            } else {
-                yom_mir::ForeignSignature::signed(&params).ok_or_else(invalid)?
-            }
-        };
-        let virtual_name = format!("__native_{package}_{name}_{}", exports.len());
-        let file_id: SourceId = sources.add_file(virtual_name, symbol.to_owned());
-        let symbol_span = SourceSpan::from_bounds(file_id, 0, symbol.len())
+    // export names, so descriptor key order cannot change the first
+    // error, the projection, or any span. Profile arrays keep their
+    // order. Every plan is built before any virtual source is
+    // minted, so a semantic rejection publishes nothing.
+    let plans = build_native_plans(schema, package, &raw.exports.0)?;
+    let mut exports = Vec::with_capacity(plans.len());
+    for (index, plan) in plans.iter().enumerate() {
+        let virtual_name = format!("__native_{package}_{}_{index}", plan.name);
+        let file_id: SourceId = sources.add_file(virtual_name, plan.symbol.clone());
+        let symbol_span = SourceSpan::from_bounds(file_id, 0, plan.symbol.len())
             .ok_or_else(|| "virtual native symbol span is out of range".to_owned())?;
         exports.push(NativeExport {
-            signature,
-            name: name.clone(),
+            signature: plan.signature,
+            name: plan.name.clone(),
             symbol_span,
         });
     }
@@ -1260,6 +1310,437 @@ mod tests {
             .expect_err("duplicate export keys must reject");
         assert!(error.contains("duplicate key `ok`"), "{error}");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn native_plan_rejection_is_atomic() {
+        // Sorted `a` is valid and sorted `z` has the wrong symbol.
+        // Both JSON orders are exercised (and their exact errors
+        // asserted) before the unchanged-map assertion, so the red
+        // failure is the leaked virtual file for `a`, not setup or
+        // the first order alone.
+        let expected_error =
+            "field `exports.z.symbol` requires a lowercase package and `yni_bytecount_v1_z`";
+        let valid_a = "\"a\":{\"symbol\":\"yni_bytecount_v1_a\",\"profile\":[\"int\"]}";
+        let wrong_z = "\"z\":{\"symbol\":\"yni_bytecount_v1_wrong\",\"profile\":[\"int\"]}";
+        let orders = [
+            format!("{{{valid_a},{wrong_z}}}"),
+            format!("{{{wrong_z},{valid_a}}}"),
+        ];
+        let mut outcomes = Vec::new();
+        for (index, exports_object) in orders.iter().enumerate() {
+            let root = native_validator_root(&format!("plan-rejection-{index}"));
+            let descriptor_path = write_native_descriptor(&root, "bytecount", exports_object);
+            let mut sources = SourceMap::new();
+            sources.add_file("preseeded.yom", "fn preseeded():\n");
+            let before: Vec<(String, String)> = sources
+                .files()
+                .iter()
+                .map(|file| (file.name().to_owned(), file.text().to_owned()))
+                .collect();
+            let error = validate_native_package(&root, &descriptor_path, "bytecount", &mut sources)
+                .expect_err("wrong z symbol must reject");
+            assert_eq!(error, expected_error);
+            let after: Vec<(String, String)> = sources
+                .files()
+                .iter()
+                .map(|file| (file.name().to_owned(), file.text().to_owned()))
+                .collect();
+            outcomes.push((before, after));
+            let _ = fs::remove_dir_all(&root);
+        }
+        assert_eq!(outcomes.len(), 2, "both JSON orders must be exercised");
+        for (before, after) in &outcomes {
+            assert_eq!(after, before, "rejection must not publish virtual files");
+        }
+    }
+
+    fn write_native_plan_document(root: &Path, descriptor: &str) -> PathBuf {
+        fs::write(root.join("artifact.a"), b"native artifact").expect("artifact writes");
+        let path = root.join("native.json");
+        fs::write(&path, descriptor).expect("validator descriptor writes");
+        path
+    }
+
+    fn write_native_plan_descriptor(
+        root: &Path,
+        schema: i64,
+        digest: &str,
+        exports_object: &str,
+    ) -> PathBuf {
+        let descriptor = format!(
+            "{{\"schema\":{schema},\"package\":\"bytecount\",\"abi_major\":1,\"target\":{},\
+             \"artifact\":{{\"path\":\"artifact.a\",\"sha256\":\"{digest}\"}},\
+             \"exports\":{exports_object}}}",
+            serde_json::to_string(crate::target::DEFAULT_TARGET.triple()).expect("target quotes"),
+        );
+        write_native_plan_document(root, &descriptor)
+    }
+
+    fn native_plan_snapshot(sources: &SourceMap) -> Vec<(String, String)> {
+        sources
+            .files()
+            .iter()
+            .map(|file| (file.name().to_owned(), file.text().to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn native_plan_legacy_and_signed_count_are_distinct() {
+        let digest = sha256_hex(b"native artifact");
+        let legacy_exports = "{\"count\":{\"symbol\":\"yom_bytecount_v1_count\",\
+            \"profile\":\"borrowed_bytes_to_int_v1\"}}";
+        let signed_exports = "{\"count\":{\"symbol\":\"yni_bytecount_v1_count\",\
+            \"profile\":[\"string\"]}}";
+        let cases = [(1, legacy_exports), (2, signed_exports)];
+        let mut signatures = Vec::new();
+        for (index, (schema, exports_object)) in cases.iter().enumerate() {
+            let root = native_validator_root(&format!("plan-count-{index}"));
+            let descriptor_path =
+                write_native_plan_descriptor(&root, *schema, &digest, exports_object);
+            let mut sources = SourceMap::new();
+            let package =
+                validate_native_package(&root, &descriptor_path, "bytecount", &mut sources)
+                    .expect("valid count descriptor validates");
+            assert_eq!(package.exports.len(), 1);
+            assert_eq!(package.exports[0].name, "count");
+            signatures.push(package.exports[0].signature);
+            let _ = fs::remove_dir_all(&root);
+        }
+        assert_eq!(signatures[0], yom_mir::ForeignSignature::LegacyCount);
+        assert!(matches!(signatures[1], yom_mir::ForeignSignature::Signed(_)));
+        for signature in &signatures {
+            assert_eq!(signature.params().to_vec(), vec![yom_types::Primitive::String]);
+            assert_eq!(signature.result(), yom_types::Primitive::Int);
+            assert_eq!(signature.capacity(), None);
+        }
+    }
+
+    #[test]
+    fn native_plan_schema2_params_preserve_order() {
+        let digest = sha256_hex(b"native artifact");
+        let root = native_validator_root("plan-schema2-mix");
+        let exports_object = "{\"mix\":{\"symbol\":\"yni_bytecount_v1_mix\",\
+            \"profile\":[\"int\",\"string\",\"int\"]}}";
+        let descriptor_path =
+            write_native_plan_descriptor(&root, 2, &digest, exports_object);
+        let mut sources = SourceMap::new();
+        let package = validate_native_package(&root, &descriptor_path, "bytecount", &mut sources)
+            .expect("valid mix descriptor validates");
+        assert_eq!(package.exports[0].name, "mix");
+        assert_eq!(
+            package.exports[0].signature.params().to_vec(),
+            vec![
+                yom_types::Primitive::Int,
+                yom_types::Primitive::String,
+                yom_types::Primitive::Int
+            ]
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn native_plan_schema3_owned_capacity_bounds() {
+        let digest = sha256_hex(b"native artifact");
+        let template = "{\"copy\":{\"symbol\":\"yni3_bytecount_v1_copy\",\
+            \"profile\":[\"buffer\",\"string\"],\"result\":\"buffer\",\"capacity\":{capacity}}}";
+        for (index, capacity) in [4, 1, 16_777_216].iter().enumerate() {
+            let root = native_validator_root(&format!("plan-schema3-accept-{index}"));
+            let exports_object = template.replace("{capacity}", &capacity.to_string());
+            let descriptor_path =
+                write_native_plan_descriptor(&root, 3, &digest, &exports_object);
+            let mut sources = SourceMap::new();
+            let package =
+                validate_native_package(&root, &descriptor_path, "bytecount", &mut sources)
+                    .expect("valid schema 3 descriptor validates");
+            let signature = package.exports[0].signature;
+            assert!(matches!(signature, yom_mir::ForeignSignature::Owned(_)));
+            assert_eq!(
+                signature.params().to_vec(),
+                vec![yom_types::Primitive::Buffer, yom_types::Primitive::String]
+            );
+            assert_eq!(signature.result(), yom_types::Primitive::Buffer);
+            assert_eq!(signature.capacity(), Some(*capacity));
+            let _ = fs::remove_dir_all(&root);
+        }
+        for (index, capacity) in [0, 16_777_217].iter().enumerate() {
+            let root = native_validator_root(&format!("plan-schema3-reject-{index}"));
+            let exports_object = template.replace("{capacity}", &capacity.to_string());
+            let descriptor_path =
+                write_native_plan_descriptor(&root, 3, &digest, &exports_object);
+            let mut sources = SourceMap::new();
+            sources.add_file("preseeded.yom", "fn preseeded():\n");
+            let before = native_plan_snapshot(&sources);
+            let error = validate_native_package(&root, &descriptor_path, "bytecount", &mut sources)
+                .expect_err("out-of-range capacity must reject");
+            let after = native_plan_snapshot(&sources);
+            let _ = fs::remove_dir_all(&root);
+            assert_eq!(
+                error,
+                "exports.copy: expected 1–4 parameters and integer capacity 1–16777216"
+            );
+            assert_eq!(after, before);
+        }
+    }
+
+    #[test]
+    fn native_plan_rejects_invalid_schema() {
+        let digest = sha256_hex(b"native artifact");
+        let root = native_validator_root("plan-schema4");
+        let exports_object =
+            "{\"count\":{\"symbol\":\"yni_bytecount_v1_count\",\"profile\":[\"string\"]}}";
+        let descriptor_path =
+            write_native_plan_descriptor(&root, 4, &digest, exports_object);
+        let mut sources = SourceMap::new();
+        sources.add_file("preseeded.yom", "fn preseeded():\n");
+        let before = native_plan_snapshot(&sources);
+        let error = validate_native_package(&root, &descriptor_path, "bytecount", &mut sources)
+            .expect_err("schema 4 must reject");
+        let after = native_plan_snapshot(&sources);
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(error, "field `schema` must be integer 1, 2 or 3");
+        assert_eq!(after, before);
+    }
+
+    #[test]
+    fn native_plan_rejects_result_and_capacity_below_schema3() {
+        let digest = sha256_hex(b"native artifact");
+        let schema1_exports = "{\"count\":{\"symbol\":\"yom_bytecount_v1_count\",\
+            \"profile\":\"borrowed_bytes_to_int_v1\",\"result\":\"buffer\",\"capacity\":4}}";
+        let schema2_exports = "{\"count\":{\"symbol\":\"yni_bytecount_v1_count\",\
+            \"profile\":[\"string\"],\"result\":\"buffer\",\"capacity\":4}}";
+        let cases = [(1, schema1_exports), (2, schema2_exports)];
+        for (index, (schema, exports_object)) in cases.iter().enumerate() {
+            let root = native_validator_root(&format!("plan-result-capacity-{index}"));
+            let descriptor_path =
+                write_native_plan_descriptor(&root, *schema, &digest, exports_object);
+            let mut sources = SourceMap::new();
+            sources.add_file("preseeded.yom", "fn preseeded():\n");
+            let before = native_plan_snapshot(&sources);
+            let error = validate_native_package(&root, &descriptor_path, "bytecount", &mut sources)
+                .expect_err("result/capacity below schema 3 must reject");
+            let after = native_plan_snapshot(&sources);
+            let _ = fs::remove_dir_all(&root);
+            assert_eq!(error, "exports.count: result and capacity require schema 3");
+            assert_eq!(after, before);
+        }
+    }
+
+    #[test]
+    fn native_plan_rejects_wrong_profile_and_symbol() {
+        let digest = sha256_hex(b"native artifact");
+        let schema1_wrong_symbol = "{\"count\":{\"symbol\":\"yni_bytecount_v1_count\",\
+            \"profile\":\"borrowed_bytes_to_int_v1\"}}";
+        let schema1_wrong_profile = "{\"count\":{\"symbol\":\"yom_bytecount_v1_count\",\
+            \"profile\":\"other_v1\"}}";
+        let schema2_buffer_param = "{\"count\":{\"symbol\":\"yni_bytecount_v1_count\",\
+            \"profile\":[\"buffer\"]}}";
+        let schema3_wrong_symbol = "{\"copy\":{\"symbol\":\"yni_bytecount_v1_copy\",\
+            \"profile\":[\"buffer\",\"string\"],\"result\":\"buffer\",\"capacity\":4}}";
+        let cases = [
+            (
+                1,
+                schema1_wrong_symbol,
+                "field `exports.count.symbol` must match yom_[a-z][a-z0-9_]*_v1_count, got `yni_bytecount_v1_count`",
+            ),
+            (
+                1,
+                schema1_wrong_profile,
+                "field `exports.count.profile` must be exactly `borrowed_bytes_to_int_v1`",
+            ),
+            (
+                2,
+                schema2_buffer_param,
+                "field `exports.count.profile` requires 1–4 supported parameters",
+            ),
+            (
+                3,
+                schema3_wrong_symbol,
+                "field `exports.copy.symbol` requires a lowercase package and `yni3_bytecount_v1_copy`",
+            ),
+        ];
+        for (index, (schema, exports_object, expected)) in cases.iter().enumerate() {
+            let root = native_validator_root(&format!("plan-wrong-{index}"));
+            let descriptor_path =
+                write_native_plan_descriptor(&root, *schema, &digest, exports_object);
+            let mut sources = SourceMap::new();
+            sources.add_file("preseeded.yom", "fn preseeded():\n");
+            let before = native_plan_snapshot(&sources);
+            let error = validate_native_package(&root, &descriptor_path, "bytecount", &mut sources)
+                .expect_err("wrong symbol or profile must reject");
+            let after = native_plan_snapshot(&sources);
+            let _ = fs::remove_dir_all(&root);
+            assert_eq!(error, *expected);
+            assert_eq!(after, before);
+        }
+    }
+
+    #[test]
+    fn native_plan_rejects_duplicate_and_unknown_keys() {
+        let digest = sha256_hex(b"native artifact");
+        let target = serde_json::to_string(crate::target::DEFAULT_TARGET.triple())
+            .expect("target quotes");
+        let valid_export = "\"a\":{\"symbol\":\"yni_bytecount_v1_a\",\"profile\":[\"int\"]}";
+        let valid_exports = format!("{{{valid_export}}}");
+        let duplicate_exports = format!("{{{valid_export},{valid_export}}}");
+        let unknown_export =
+            "\"a\":{\"symbol\":\"yni_bytecount_v1_a\",\"profile\":[\"int\"],\"surprise\":1}";
+        let unknown_export_exports = format!("{{{unknown_export}}}");
+        let cases = vec![
+            (
+                "duplicate-schema",
+                format!(
+                    "{{\"schema\":2,\"schema\":2,\"package\":\"bytecount\",\"abi_major\":1,\
+                     \"target\":{target},\"artifact\":{{\"path\":\"artifact.a\",\"sha256\":\"{digest}\"}},\
+                     \"exports\":{valid_exports}}}"
+                ),
+                "duplicate key `schema` in native descriptor object",
+            ),
+            (
+                "duplicate-export",
+                format!(
+                    "{{\"schema\":2,\"package\":\"bytecount\",\"abi_major\":1,\"target\":{target},\
+                     \"artifact\":{{\"path\":\"artifact.a\",\"sha256\":\"{digest}\"}},\
+                     \"exports\":{duplicate_exports}}}"
+                ),
+                "duplicate key `a` in exports object",
+            ),
+            (
+                "unknown-root",
+                format!(
+                    "{{\"surprise\":1,\"schema\":2,\"package\":\"bytecount\",\"abi_major\":1,\
+                     \"target\":{target},\"artifact\":{{\"path\":\"artifact.a\",\"sha256\":\"{digest}\"}},\
+                     \"exports\":{valid_exports}}}"
+                ),
+                "field `surprise` is unknown in native descriptor object",
+            ),
+            (
+                "unknown-export-key",
+                format!(
+                    "{{\"schema\":2,\"package\":\"bytecount\",\"abi_major\":1,\"target\":{target},\
+                     \"artifact\":{{\"path\":\"artifact.a\",\"sha256\":\"{digest}\"}},\
+                     \"exports\":{unknown_export_exports}}}"
+                ),
+                "field `exports.<name>.surprise` is unknown",
+            ),
+        ];
+        for (label, descriptor, fragment) in &cases {
+            let root = native_validator_root(&format!("plan-keys-{label}"));
+            let descriptor_path = write_native_plan_document(&root, descriptor);
+            let mut sources = SourceMap::new();
+            sources.add_file("preseeded.yom", "fn preseeded():\n");
+            let before = native_plan_snapshot(&sources);
+            let error = validate_native_package(&root, &descriptor_path, "bytecount", &mut sources)
+                .expect_err("duplicate or unknown keys must reject");
+            let after = native_plan_snapshot(&sources);
+            let _ = fs::remove_dir_all(&root);
+            assert!(error.contains(*fragment), "{label}: {error}");
+            assert_eq!(after, before, "{label}");
+        }
+    }
+
+    #[test]
+    fn native_plan_success_plans_are_order_independent() {
+        let export = |symbol: &str, profile: serde_json::Value| RawExport {
+            symbol: serde_json::Value::String(symbol.to_owned()),
+            profile,
+            result: None,
+            capacity: None,
+        };
+        let build = |reverse: bool| {
+            let mut exports = vec![
+                ("a".to_owned(), export("yni_bytecount_v1_a", serde_json::json!(["int"]))),
+                (
+                    "b".to_owned(),
+                    export("yni_bytecount_v1_b", serde_json::json!(["string", "int"])),
+                ),
+            ];
+            if reverse {
+                exports.reverse();
+            }
+            exports
+        };
+        let forward = build_native_plans(2, "bytecount", &build(false))
+            .expect("valid exports build plans");
+        let reverse = build_native_plans(2, "bytecount", &build(true))
+            .expect("valid exports build plans");
+        assert_eq!(forward, reverse);
+        assert_eq!(forward.len(), 2);
+        assert_eq!(forward[0].name, "a");
+        assert_eq!(forward[0].symbol, "yni_bytecount_v1_a");
+        assert_eq!(
+            forward[0].signature.params().to_vec(),
+            vec![yom_types::Primitive::Int]
+        );
+        assert_eq!(forward[1].name, "b");
+        assert_eq!(forward[1].symbol, "yni_bytecount_v1_b");
+        assert_eq!(
+            forward[1].signature.params().to_vec(),
+            vec![yom_types::Primitive::String, yom_types::Primitive::Int]
+        );
+    }
+
+    #[test]
+    fn native_plan_success_publishes_stable_virtual_sources() {
+        let digest = sha256_hex(b"native artifact");
+        let valid_a = "\"a\":{\"symbol\":\"yni_bytecount_v1_a\",\"profile\":[\"int\"]}";
+        let valid_b = "\"b\":{\"symbol\":\"yni_bytecount_v1_b\",\"profile\":[\"string\",\"int\"]}";
+        let orders = [
+            format!("{{{valid_a},{valid_b}}}"),
+            format!("{{{valid_b},{valid_a}}}"),
+        ];
+        let mut outcomes = Vec::new();
+        for (index, exports_object) in orders.iter().enumerate() {
+            let root = native_validator_root(&format!("plan-success-{index}"));
+            let descriptor_path =
+                write_native_plan_descriptor(&root, 2, &digest, exports_object);
+            let mut sources = SourceMap::new();
+            sources.add_file("preseeded.yom", "fn preseeded():\n");
+            let package =
+                validate_native_package(&root, &descriptor_path, "bytecount", &mut sources)
+                    .expect("valid descriptors validate");
+            assert_eq!(package.exports.len(), 2);
+            assert_eq!(package.exports[0].name, "a");
+            assert_eq!(package.exports[1].name, "b");
+            outcomes.push(native_plan_snapshot(&sources));
+            let _ = fs::remove_dir_all(&root);
+        }
+        assert_eq!(outcomes.len(), 2);
+        assert_eq!(outcomes[0], outcomes[1]);
+        assert_eq!(
+            outcomes[0],
+            vec![
+                ("preseeded.yom".to_owned(), "fn preseeded():\n".to_owned()),
+                ("__native_bytecount_a_0".to_owned(), "yni_bytecount_v1_a".to_owned()),
+                ("__native_bytecount_b_1".to_owned(), "yni_bytecount_v1_b".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn native_plan_bad_digest_wins_and_publishes_nothing() {
+        let root = native_validator_root("plan-bad-digest");
+        let wrong_digest = "0".repeat(64);
+        let exports_object = "{\"a\":{\"symbol\":\"yni_bytecount_v1_a\",\"profile\":[\"int\"]},\
+            \"z\":{\"symbol\":\"yni_bytecount_v1_wrong\",\"profile\":[\"int\"]}}";
+        let descriptor_path =
+            write_native_plan_descriptor(&root, 2, &wrong_digest, exports_object);
+        let mut sources = SourceMap::new();
+        sources.add_file("preseeded.yom", "fn preseeded():\n");
+        let before = native_plan_snapshot(&sources);
+        let error = validate_native_package(&root, &descriptor_path, "bytecount", &mut sources)
+            .expect_err("wrong digest must reject before exports");
+        let after = native_plan_snapshot(&sources);
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(
+            error,
+            format!(
+                "field `artifact.sha256` mismatch: descriptor records {wrong_digest}, \
+                 artifact bytes hash to {}",
+                sha256_hex(b"native artifact")
+            )
+        );
+        assert_eq!(after, before);
     }
 
     #[test]
