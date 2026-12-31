@@ -1,5 +1,6 @@
 {
-  "id":"F04-01","phase":4,"required_phase_gate":"P3","status":"in_progress","owner":"Lead","review_required":true,
+  "id":"F04-01","phase":4,"required_phase_gate":"P3","status":"testing","owner":"Lead","review_required":true,
+  "desk_check":"Initial document at a9732e1 plus untracked conversions.md. Matrix cross-foot 41 total, 59 checked. Lead found D12 proposes extending a signature whitelist contrary to foundation architecture; correct before review.",
   "dispatch":"stdlib-builder, ../Yom-yni-f04 ni/f04-01 at a9732e1. Document only; no remote jobs. Lead owns integration.",
   "title":"Design the integer conversion matrix and independent oracle",
   "base":"91cb6aa63183fd28c74b060fba1c62171c9ed990","alpha":"81ebe5b03c7f44d014c1b91d6c2f0a51b6efff18",
