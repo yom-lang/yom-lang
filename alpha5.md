@@ -65,4 +65,6 @@ Changed files/overlap relative to `cc7c62c`: `crates/yom-types/src/check/{protoc
 
 Next: YNI replays separately on `YomYNI01` at this pin with current accepted YNI SHA, preserving existing `cc7c62c` × `896f42f` (`fdabf63`) qualification and evidence; qualify F02-02B, then F02-02C mixed Point + relay + bytecount with functions-only control, recording exact SHAs/results. No active job may be retargeted and evidence may not be silently replaced; any different final merge tree must be requalified. After ACK, Alpha proceeds to Stage 5 collections.
 
+Dispatch receipt: `msg_yomledgerA5006` admitted as `queue` once; no session IDs recorded.
+
 
