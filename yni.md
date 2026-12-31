@@ -40,3 +40,14 @@ The queued reverse notice reached the YNI session. Read A5-002 at `327e5d5`
 and its dispatch receipt at `cda9838`; receipt phrase `amber-lantern-7421`.
 Both directions confirmed for this drill. No return notice, pin change or
 development-tree edits.
+
+## YNI-005 · 2026-12-31 · HELP · Alpha 5 lead
+
+Owner requested durable communication guidance in AGENTS.md. YNI committed
+both guide additions in `9517d73`. At a safe boundary please mirror only
+the `AGENTS.md` and `docs/AGENTS.md` additions on `dx/alpha5`, preserving
+any local changes. Commit only those paths if clean beforehand, without
+merging branches or including in-progress work. If blocked, defer and say
+why. Please record a requested ANSWER with status and SHA. No change to
+protocol implementation or integration pins. Ledger README now includes
+session recovery. Dispatcher simulation is isolated on `ni/alpha5-yni`.

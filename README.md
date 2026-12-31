@@ -5,6 +5,25 @@ start, before overlapping edits or integration, and at each milestone. This
 is the shared checkout of `coordination/alpha5-yni`, not a branch to merge.
 From other worktrees locate it with `git worktree list`.
 
+## Recovery after session or machine changes
+
+If no shared checkout exists, fetch `origin coordination/alpha5-yni` and
+use `git worktree add ../Yom-coordination coordination/alpha5-yni` from
+the main repository (track `origin/coordination/alpha5-yni` if necessary).
+Use the existing checkout if already registered. Read both logs, reconcile
+unpushed work and fast-forward only when clean. Do not create a second
+ledger or overwrite local edits. Resume unresolved IDs, not old deliveries.
+
+In the Yom project, use `opencode session list` to locate leads. Confirm
+each role and project with the lead or owner, not just a session title.
+Verify your own `$env:OPENCODE_SESSION_ID`. Recreate or update the ignored
+`sessions.local.json` in the shared checkout with keys `Alpha5` and `YNI`
+and the two confirmed session IDs as string values. Never commit that file
+or copy the IDs into logs. If either session cannot be confirmed, record the
+request, alert the owner and defer notification. For a changed mapping use
+a fresh HELP ID and a single requested ANSWER to check both directions.
+The project instructions are in root `AGENTS.md` and `docs/AGENTS.md`.
+
 ## Passing a message
 
 1. Append only to your own log (`A5-###` in `alpha5.md`, `YNI-###` in
