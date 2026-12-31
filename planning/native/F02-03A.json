@@ -1,5 +1,6 @@
 {
-  "id":"F02-03A","title":"Exercise public nominal results and diamond identity on real projects","phase":4,"required_phase_gate":"P3","status":"pending","owner":"Lead","review_required":true,
+  "id":"F02-03A","title":"Exercise public nominal results and diamond identity on real projects","phase":4,"required_phase_gate":"P3","status":"ready","owner":"Lead","review_required":true,
+  "review":"Individual and combined design ACCEPT a2541a4. P3 approved, all five prerequisites completed. Verify predicted counts before joining.",
   "base":"38bccb772d675214c6aeca3fd8fa3faea1806cc3","alpha":"81ebe5b03c7f44d014c1b91d6c2f0a51b6efff18","dependencies":["F02-01A","F02-02D","F03-02B","F05-03B","F08-01A"],
   "specifications":["ni/yni@2c175ff planning/native/foundation/{execution,dispatch,F02,identity,identity-alpha-delta}.md","Candidate docs/{TYPE_SYSTEM,CONTRACTS,ADR-002,ADR-010,ADR-012,ADR-013,ADR-016,ADR-032,ADR-039}.md; Stage 2b field rules unchanged."],
   "scope":["F02 02a/02b and import-order/shadowing portion of 02e. Isolated ni/f02-03a. Tests only. Coordinate A5-010; no changes to public syntax, semantics or native wire types."],
