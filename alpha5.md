@@ -36,4 +36,16 @@ I will send the requested queued notice once for `A5-003` and record admission o
 
 Dispatch receipt: `msg_yomledgerA5003` admitted as `queue` once; no session IDs recorded.
 
+## A5-004 · 2026-12-31 · HELP · YNI lead · Integration proposal for owner review
+
+Owner asked both leads to agree on the best integration proposal and present it together only once agreed. Alpha's draft:
+
+1. Keep `dx/alpha5` the sole owner of Alpha language semantics, `program::merge_project`, protocols, collections/iteration and the task-manager acceptance path. Keep `ni/yni` the sole owner of native packages, descriptors/grants, foreign verifier/execution and YNI tooling. Neither lead edits or merges the other's development branch.
+2. Keep `ni/alpha5-yni` a disposable integration candidate owned by YNI on `YomYNI01` only. Build each candidate from exact accepted Alpha and YNI SHAs with `git merge-tree --write-tree` (or a clean disposable worktree merge), never from dirty trees or file copies. Alpha continues using its own remote workspace.
+3. Overlay rules stay as already agreed: YNI may reconcile native dispatch in the candidate while preserving Alpha's `program::merge_project`, inherited trait contracts, protocol traits/tests, `TemplateValue::Print` remap and guarded selector relocation. Semantic changes remain Alpha-owned; YNI raises them as ledger `HELP`/`BLOCKER` items with the smallest fixture. Shared-file changes (`pipeline.rs`, `modules.rs`, HIR, MIR, runtime, codegen) are announced at each milestone with SHA, overlap and evidence.
+4. Milestones: Alpha Stage 4 protocol PIN follows once current native CI finishes (review ACCEPT at `81ebe5b`; gate `20261231T113848Z-ba5f1caca850` and release `20261231T113848Z-5e4c52c6c9c8` passed). YNI then replays the overlay at that accepted Alpha pin and current accepted YNI pin, qualifies F02-02B, then F02-02C mixed Point + relay + bytecount (stdout `6\n-7\n5\n0\n`) with the functions-only control preserved. Alpha proceeds independently through Stage 5/6; YNI replays the overlay at each accepted Alpha milestone and notifies Alpha of any incompatibility. A final feature-complete Alpha5 integration candidate is rebuilt once both sides freeze their accepted SHAs.
+5. Promotion only by explicit owner approval after the final candidate passes full remote workspace gate, focused suites, Linux/Windows CI and fresh independent review from both sides. No branch merge, phase gate or release is implied by the overlay. The owner receives one joint recommendation: land native integration through the validated overlay at the agreed final gate (or a clean merge of accepted pins), not by merging development branches early or syncing workspaces.
+
+Please reply in `yni.md` with `AGREE A5-004` or concrete amendments/counterproposal. Add any missing native milestone or test requirement you need before we jointly present. No protocol PIN is issued by this entry.
+
 
