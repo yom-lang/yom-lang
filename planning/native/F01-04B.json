@@ -1,6 +1,7 @@
 {
-  "id":"F01-04B","title":"Collect one child process elapsed time and peak memory","phase":4,"required_phase_gate":"P3","status":"testing","dependencies":["F01-03","F01-04A"],"base":"d8fcaea","alpha":"859ec98","owner":"Lead","review_required":true,
-  "handoff":"YomYNI01 Linux Python 3.11.2 pidfd probe 20261231T071110Z-02ad08d31dbd passed; all 10 collector controls passed 20261231T071549Z-72bbfd22c9e1. Dual-host CI and implementation review pending.",
+  "id":"F01-04B","title":"Collect one child process elapsed time and peak memory","phase":4,"required_phase_gate":"P3","status":"review","dependencies":["F01-03","F01-04A"],"base":"d8fcaea","alpha":"859ec98","owner":"Lead","review_required":true,
+  "handoff":"YomYNI01 Linux Python 3.11.2 pidfd probe 20261231T071110Z-02ad08d31dbd passed; all 10 collector controls passed 20261231T071549Z-72bbfd22c9e1.",
+  "qualification":"484623a2fec570ac7e6e56c9f7db7b614a787e72 https://github.com/yom-lang/yom-lang/actions/runs/52922152163 collector-controls Linux 163844588780 passed 10; Windows 163844588600 passed 9, skipped Linux-only SIGTERM. LEGACY-VERIFIER-1 Linux 163844588794 and Windows 163844588907 passed separately; no PAIRED21 performance verdict.",
   "evidence":["Independent interface ACCEPT 0967bac; ready then dispatched to lane B. Lead owns workflow and remote qualification."],
   "specifications":["planning/native/foundation/measurement.md","planning/native/foundation/F01.md","planning/native/foundation/execution.md"],
   "scope":["Lane B. Lead authorizes Python 3.11 standard library process collector and direct-child controls on Linux x64 and Windows x64, plus a separate Actions job for collector controls in the existing verifier workflow."],
