@@ -11,7 +11,8 @@ independent review. YomYNI01 and [CI](https://github.com/yom-lang/yom-lang/actio
 passed (2,104 workspace tests); no production adoption.
 [F03-04A](native/F03-04A.json) testing on `ni/identity-hardening`:
 both malformed collection Option shapes reproduced and corrected;
-qualifying with `73e32ae`. Trusted identity remains open.
+combined `7994247` passed all ten remote jobs (2,106 workspace tests).
+Dual-host CI and review pending. Trusted identity remains open.
 Owner authorized a shared integration lane now: `ni/alpha5-yni-integration`
 at `efc386c` combines accepted stack `a7d4a91` with Stage 5 replay
 `89509ce` (merge base `38bccb7`). See [INT-01](native/INT-01.json), now
