@@ -14,13 +14,13 @@ passed independent interface review at `c3d4fc7` and entered delivery review:
 type merging; `git merge-tree` with `62c56ff` conflicts in `pipeline.rs`.
 The 31-case CLI/SDK runner [passed Linux and Windows](https://github.com/yom-lang/yom-lang/actions/runs/52913890423)
 at `97cf097` and passed independent review. [Editor baseline](native/F01-01E.json)
-passed interface review and is in progress. The five design handoffs are at `743fb7d` and `2469570`.
+passed implementation review at `9f21098` and is in qualification.
 B (measurement protocol) and D (names and query matrix) passed independent
 design review at `76e40a7`; F (instrumentation design) passed at `48be955`.
 E (archive compatibility design) passed at `1e0c8df`. [Paired statistics](native/F01-04A.json)
 passed interface review and is in progress. [zlib Windows CRT alignment](native/F12-01A.json)
-awaits interface review. C needs corrections to separate-check Result support,
-generic contract relocation, loan rules and existing MIR coverage.
+passed interface review and is in progress. C is back in review at `5511fdb`
+after corrections to Result support, generic contract relocation and MIR coverage.
 
 [YNI-01](native/YNI-01.json) mixed native
 signatures passed Linux and Windows qualification and independent review.

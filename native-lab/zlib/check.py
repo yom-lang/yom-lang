@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -63,16 +64,68 @@ def upstream(work):
                 (work / path.name).write_bytes(archive.extractfile(member).read())
 
 
+def default_libraries(raw):
+    names = set()
+    for match in re.finditer(rb'(?<!\S)[/-]defaultlib:("[^"]*"|\S+)', raw, re.I):
+        name = match[1].strip(b'"').decode("ascii").upper()
+        names.add(name.removesuffix(".LIB"))
+    return names
+
+
+def require_static_crt(obj, names):
+    incompatible = {"MSVCRT", "MSVCRTD", "LIBCMTD", "UCRT", "UCRTD",
+                    "VCRUNTIME", "VCRUNTIMED"}
+    if "LIBCMT" not in names or names & incompatible:
+        raise ValueError(f"{obj}: incompatible CRT")
+
+
+def expect_crt_rejection(obj, names):
+    try:
+        require_static_crt(obj, names)
+    except ValueError as error:
+        if str(error) != f"{obj}: incompatible CRT":
+            raise
+    else:
+        raise AssertionError(f"{obj}: accepted incompatible CRT")
+
+
+def check_crt_parser():
+    names = default_libraries(b'/DEFAULTLIB:"libcmt.lib" -defaultlib:OLDNAMES')
+    if names != {"LIBCMT", "OLDNAMES"}:
+        raise AssertionError(f"unexpected default libraries: {names}")
+    require_static_crt("control.obj", names)
+    for raw in (b"", b"/DEFAULTLIB:LIBCMTD", b"/DEFAULTLIB:LIBCMT /DEFAULTLIB:MSVCRT"):
+        expect_crt_rejection("control.obj", default_libraries(raw))
+
+
+def check_crt_objects(work, objects):
+    def inspect(obj):
+        names = default_libraries(run(work, "dumpbin", "/nologo", "/directives", obj))
+        print(f"CRT {obj}: {','.join(sorted(names))}")
+        return names
+
+    (work / "crt_md.c").write_bytes(b"int crt_control(void) { return 1; }\n")
+    run(work, "cl", "/nologo", "/MD", "/c", "crt_md.c")
+    control = inspect("crt_md.obj")
+    if "MSVCRT" not in control or "LIBCMT" in control:
+        raise AssertionError("missing /MD control evidence")
+    expect_crt_rejection("crt_md.obj", control)
+    for obj in objects:
+        require_static_crt(obj, inspect(obj))
+
+
 def compile_archive(work, archive):
+    check_crt_parser()
     sources = [s + ".c" for s in SOURCES]
     local = ["provider.c", "generated/adapter.c", "probe.c"]
     objects = [s + (".obj" if WIN else ".o") for s in SOURCES + ["provider", "adapter"]]
     if WIN:
-        cc = ["cl", "/nologo", "/std:c11", "/MD", "/DZLIB_CONST", "/I.", "/c"]
+        cc = ["cl", "/nologo", "/std:c11", "/MT", "/DZLIB_CONST", "/I.", "/c"]
         run(work, *cc, "/O2", *sources)
         run(work, *cc, "/W4", "/WX", "/w14255", "/D_CRT_SECURE_NO_WARNINGS", *local)
+        check_crt_objects(work, [*objects, "probe.obj"])
         run(work, "lib", "/nologo", f"/OUT:{archive}", *objects)
-        run(work, "cl", "/nologo", "probe.obj", archive, "/Fe:probe.exe")
+        run(work, "cl", "/nologo", "/MT", "probe.obj", archive, "/Fe:probe.exe")
     else:
         cc = ["cc", "-std=c11", "-DZLIB_CONST", "-I.", "-c"]
         run(work, *cc, "-O2", *sources)

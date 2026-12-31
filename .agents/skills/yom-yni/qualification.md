@@ -28,8 +28,11 @@ or the builder is unavailable; follow root `AGENTS.md` diagnostics.
    archive bytes across toolchains.
 3. **C:** provide exact prototypes in `provider.h`. Compile the adapter and
    provider as C11 with `-Wall -Wextra -Wstrict-prototypes -Werror` or MSVC
-   `/W4 /w14255 /WX /MD`. Reject unspecified prototypes and function pointer
-   casts. Combine objects and required upstream units with `ar` or `lib`.
+   `/W4 /w14255 /WX /MT`. Reject unspecified prototypes and function pointer
+   casts. On Windows use `/MT` for upstream units and the probe too. Inspect
+   each object with `dumpbin /directives` before archiving: require `LIBCMT`
+   and reject dynamic or debug CRT directives, including mixed directives.
+   Combine objects and required upstream units with `ar` or `lib`.
    Follow [compile_archive](../../../native-lab/zlib/check.py).
    **Rust:** expose the safe functions under `provider`, include generated
    `adapter.rs` at crate root and use a standalone locked `staticlib` with

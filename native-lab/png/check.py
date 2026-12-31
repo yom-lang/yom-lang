@@ -133,7 +133,7 @@ def compile_archive(work, archive):
     # rename it too, or the png and zlib archives collide.
     zdef = ["/Dz_errmsg=png_z_errmsg" if WIN else "-Dz_errmsg=png_z_errmsg"]
     if WIN:
-        # /MT, not the zlib precedent's /MD: the Yom consumer links
+        # Like standalone zlib, match the Yom consumer which links
         # /MT (crates/yom-driver/src/linker.rs linker_args), and
         # libpng's wider CRT surface (stdio/math/time) leaves
         # unresolved __imp_ imports under an /MD archive there -
