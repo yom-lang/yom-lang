@@ -10,7 +10,7 @@ only — it is not automatically the benchmark baseline, see §1).
 F11 steps 1–3 govern the byte ledger.
 
 Every number below is either (a) traced from a named input file, (b) the
-synthetic desk fixture in the task JSON, replayed by hand in §5, or
+synthetic desk fixture in the task JSON, replayed by hand in §4, or
 (c) a proposed rule marked as such for Lead acceptance. Synthetic fixture
 values are arithmetic checks of the protocol, never measured results.
 
@@ -91,10 +91,14 @@ roots; release binaries are built once per side before sampling.
    First-runner inversion: odd pairs run baseline→candidate, even pairs
    candidate→baseline. A global execution sequence number is recorded.
 3. Each timed sample runs in a **fresh child process** that performs one
-   batch. The child reports its inner elapsed (§2.4); the runner
-   measures the enclosing process. This keeps peaks attributable to one
-   execution instead of to a process containing many samples (the §1
-   shape, which therefore has no per-sample peak).
+   batch. The child reports its inner elapsed (§2.4); the runner reaps
+   that specific child with `wait4(pid, …)` on Linux (the returned
+   `rusage` is that child's alone — never cumulative
+   `getrusage(RUSAGE_CHILDREN)`) and reads `PeakWorkingSetSize` from
+   the child's handle on Windows before closing it. This keeps peaks
+   attributable to one execution instead of to a process containing
+   many samples (the §1 shape, which therefore has no per-sample peak),
+   and never to the runner's accumulated dead children.
 4. **Two independent jobs** (distinct `job_id`s, same protocol, SHAs,
    host class, toolchain and axes) are required before any gate in §2.5
    can fire or pass. A single job is descriptive only.
@@ -114,7 +118,7 @@ roots; release binaries are built once per side before sampling.
   "elapsed_inner_ns": 100, "elapsed_process_ns": 123000,
   "timer_source": "std::time::Instant (in-child)",
   "process_peak_bytes": 4096,
-  "process_peak_source": "getrusage.ru_maxrss_kib*1024 | windows_peak_working_set",
+  "process_peak_source": "wait4(pid).ru_maxrss_kib*1024 | windows_peak_working_set",
   "process_peak_scope": "enclosing_process",
   "output_bytes": 0, "output_artifact": "none",
   "stdout_bytes": 0, "exit_status": 0,
@@ -131,10 +135,13 @@ Units and sources:
   reported alongside so verifier-only and whole-compiler costs stay
   split (F01 step 3). "ns" is the only elapsed unit; ms conversions in a
   human summary are derived, never stored.
-- `process_peak_bytes`: peak memory of the enclosing child, in bytes.
-  Linux source: `getrusage(RUSAGE_CHILDREN).ru_maxrss` (KiB) × 1024.
-  Windows source: `PeakWorkingSetSize` from
-  `GetProcessMemoryInfo` (labelled as working-set peak, not commit).
+- `process_peak_bytes`: peak memory of the enclosing child, in bytes,
+  from that child only. Linux source: the `rusage` returned by
+  `wait4(pid, …)` for this child's pid, `ru_maxrss` (KiB) × 1024 —
+  per-child by construction; cumulative `RUSAGE_CHILDREN` figures
+  (which aggregate every previously reaped child) are forbidden.
+  Windows source: `PeakWorkingSetSize` from `GetProcessMemoryInfo`
+  on the child handle (labelled as working-set peak, not commit).
   It is a process total: it is **not** an attribution to Yom, adapter or
   upstream (§3), and it is not usable from §1 records at all.
 - `output_bytes`: byte size of the case's designated output artifact
@@ -222,21 +229,39 @@ Per owner, per case, record cumulative and live byte fields, each with
 its source (allocation-site counter, memcpy-site counter, struct field)
 or an explicit unavailable reason:
 
+Two ledgers are kept strictly apart and never merged into one number:
+
+- **Allocator ledger (physical).** Every Yom/adapter allocation goes
+  through the zeroing `yom_alloc`: it takes a requested size, rounds
+  it up to the alignment (minimum `sizeof(void*)` = 8 on the supported
+  hosts), zero-fills the *rounded* size with `memset`, and returns the
+  block (`runtime.c:658-685`). Requested, rounded-reserved and zeroed
+  bytes are therefore three different figures whenever a request is
+  not already a multiple of the alignment.
+- **Logical ledger.** The payload bytes the program itself defines by
+  copying/writing (provider writes into scratch, chunk appends,
+  growth copies, publication copies). Logical bytes are what budgets
+  and payload gates constrain; physical reserved/zeroed bytes are what
+  memory actually costs. Metadata writes (string prefix memcpy, NUL
+  store) belong to the metadata subtotal, never to logical payload.
+
 | Field | Definition |
 |---|---|
-| `requested_bytes` | Sum of allocator size arguments (pre-rounding) for attributed allocations |
-| `initialized_bytes` | Bytes whose contents are defined in scope: for `yom_alloc` allocations the allocator zeroes the rounded size; for writer storage, bytes copied in and growth-copied. The source must be stated per site |
-| `reserved_bytes` | Capacity held: sum of live allocation capacities; peak reserved is the maximum live sum (see `peak_live_bytes`) |
-| `copied_bytes` | Cumulative bytes copied by attributed `memcpy`/`memmove` (chunk appends and growth copies counted separately; publication copy counted separately again if the handoff path copies) |
-| `peak_live_bytes` | Maximum simultaneous live reserved bytes attributed to the owner, metadata included in the total and also broken out (below) |
-| `final_live_bytes` | Live reserved bytes after the case completes and values are dropped. Post-drop live delta vs before the case must be 0 |
+| `requested_bytes` | Cumulative sum of allocator size arguments (pre-rounding) for attributed allocations. A passed size of 0 is promoted to 1 inside `yom_alloc`; fixtures avoid size-0 allocations so this never arises |
+| `reserved_bytes` | **Rounded** capacity currently held (live): sum over live allocations of `round_up(requested, alignment)`. This is a function of requested sizes and alignments, stated per allocation site |
+| `allocator_zeroed_bytes` | Cumulative sum of rounded sizes `memset` to zero by `yom_alloc`, per allocation. Always equal to the rounded reservation of that allocation; reported separately from logical bytes because the allocator zeroes slack that no program byte ever defines as payload |
+| `initialized_bytes` (logical) | Logical payload bytes with defined content in live storage at the stated point (e.g. writer `used` after appends; scratch bytes the provider has written). Distinct from `allocator_zeroed_bytes`: slack zeroed by the allocator is reserved but not logically initialized payload |
+| `copied_bytes` | Cumulative **payload** bytes copied by attributed `memcpy`/`memmove`, with components always broken out: `copied_chunk_bytes` (borrowed chunk → private storage), `copied_growth_bytes` (old → new storage), `copied_publication_bytes` (private storage → published value). Metadata memcpy (8-byte string prefix) is excluded from payload copied totals and reported in the metadata subtotal |
+| `peak_live_bytes` | Maximum simultaneous live `reserved_bytes` (rounded basis) attributed to the owner, metadata included in the physical total and also broken out as a metadata subtotal (below). Payload-only peaks in §4 state the requested-capacity basis explicitly where it differs from rounded |
+| `final_live_bytes` | Live `reserved_bytes` after the case completes and values are dropped. Post-drop live delta vs before the case must be 0 |
 
 Metadata is never hidden inside payload: counted-string prefix (8 bytes)
 and NUL terminator (1 byte), buffer container (24 bytes on x86-64:
 pointer + length + capacity), and allocator rounding padding are
 reported in a `metadata_bytes` subtotal with the same requested/
-reserved/peak/final treatment. Payload gates (§5) apply to payload
-bytes; physical peaks include metadata and are reported beside them.
+rounded-reserved/zeroed/peak/final treatment. Payload gates (§4) apply
+to logical/requested payload bytes; physical peaks are on the rounded
+basis and include metadata, reported beside the payload subtotal.
 
 **Current availability (traced).** `crates/yom-runtime/src/runtime.c`
 `yom_alloc`/`yom_free` (lines 164–165, 658–709) maintain only
@@ -244,13 +269,14 @@ bytes; physical peaks include metadata and are reported beside them.
 successful allocation regardless of size, a `memset` of the
 alignment-rounded size, and `yom_live_allocations()` as a *count*
 difference feeding `yom_check_leaks`. No per-owner byte ledger exists
-today, so all six byte fields above are currently
-`unavailable: runtime exposes only aggregate allocation counts`.
-Allocation-count ratios cannot substitute for byte ratios: a 16-byte
-legacy success and a 16 MiB legacy success both cost 3 counted
-allocations (scratch, container, data) while differing by ~16 MiB of
-requested and initialized bytes. Counts may be published as a
-supplementary field only.
+today, so all byte fields above are currently
+`unavailable: runtime exposes only aggregate allocation counts`
+(the `memset` of the rounded size happens, but its byte count is
+accumulated nowhere). Allocation-count ratios cannot substitute for
+byte ratios: a 16-byte legacy success and a 16 MiB legacy success both
+cost 3 counted allocations (scratch, container, data) while their
+requested/rounded/zeroed scratch figures differ by ~16 MiB. Counts
+may be published as a supplementary field only.
 
 ### 3.2 Legacy strategy (unchanged semantics, measured)
 
@@ -266,16 +292,38 @@ text is re-validated and copied into a fresh counted string
 binary is copied into a fresh `YomBuffer` (container 24 requested;
 data reserve starts at 8 and doubles to the smallest capacity ≥ L,
 0 for `L = 0`). The scratch is freed on every continuation path
-(`emit.rs:1686-1691`). Ledger for a successful binary copy of length L
-with capacity B: adapter requested/initialized scratch = B (B =
-16 777 216 is a multiple of 8, so rounding adds 0); copied = L;
-peak payload live during the copy = B + final-reserve(L); after the
-scratch free, final live payload = final-reserve(L); after the value
-is dropped, 0. Baseline measurement is reported **by capacity and by
-actual size** (F11.1), keeping scratch, sentinel, copy and free
-semantics exactly as above. For L = 16, B = 16 777 216: initialized
-scratch 16 777 216 bytes to deliver 16 copied bytes — the waste the
-writer strategy exists to remove.
+(`emit.rs:1686-1691`). Exact ledger for a successful binary copy of
+length L with capacity B (all allocations via zeroing `yom_alloc`,
+alignment floor 8):
+
+- Scratch (adapter): requested B, rounded B (B = 16 777 216 is a
+  multiple of 8, so rounding adds 0), `allocator_zeroed` B. The
+  provider then writes L logical bytes; logical initialized (written)
+  = L, which is a different figure from the B zeroed bytes.
+- Final value (Yom): container requested 24, rounded 24, zeroed 24
+  (metadata); data reserve requested = smallest `8·2^k ≥ L` (0 if
+  L = 0, no data allocation), rounded = requested (already a multiple
+  of 8), zeroed = requested.
+- Payload copied (scratch → data) = L, counted once in
+  `copied_publication_bytes`.
+- Peak payload-reserved during the copy = B + data-reserve(L);
+  peak physical reserved = B + 24 + data-reserve(L) (container live).
+  After the scratch free: payload live = data-reserve(L), physical
+  live = 24 + data-reserve(L). After the value is dropped: 0.
+- Text variant: final string requested `8 + L + 1`, rounded
+  `round_up8(8 + L + 1)`, zeroed = rounded; payload copied = L
+  (the 8-byte prefix memcpy and NUL store are metadata writes,
+  excluded from payload copied). Peak physical during the copy =
+  B (scratch rounded) + string rounded.
+
+Baseline measurement is reported **by capacity and by actual size**
+(F11.1), keeping scratch, sentinel, copy and free semantics exactly as
+above. For L = 16, B = 16 777 216: allocator-zeroed scratch
+16 777 216 bytes to deliver 16 logical copied bytes (zeroed
+cumulative including container+data = 16 777 216 + 24 + 16
+= 16 777 256) — the waste the writer strategy exists to remove. The
+legacy "initialization B" figure is the allocator-zeroed scratch, not
+logical payload.
 
 ### 3.3 New append-only writer strategy (specification for F11 implementation)
 
@@ -293,36 +341,70 @@ Rules (each is a ledger transition a reviewer can replay):
    allocation** — no allocation, no copy for this chunk — and latch
    the writer failed. Later writes cannot restore success; a failed
    or aborted writer publishes nothing.
-2. **First allocation.** The first nonempty allocation reserves
+2. **Allocations go through zeroing `yom_alloc`** (alignment floor
+   8). Every writer/final allocation therefore contributes three
+   figures: requested size (the logical capacity the algorithm chose),
+   rounded reserved size `round_up8(requested)`, and
+   `allocator_zeroed` bytes equal to that rounded size. Slack between
+   `used` and the rounded reserve is zeroed but is **not** logically
+   initialized payload; the two are always reported in separate
+   columns (§4).
+3. **First allocation.** The first nonempty allocation requests
    `min(4096, B)` payload bytes for a small chunk (`used + c ≤ 4096`),
    i.e. ≤ 4096 payload bytes requested initially; a larger first chunk
-   reserves exactly `used + c` (≤ B by rule 1). A zero-length chunk
-   allocates nothing.
-3. **Growth.** When `used + c > reserved`, allocate
-   `new_reserved = min(B, max(used + c, 2 × reserved))` (geometric,
-   capped by budget, direct-to-required when a single chunk jumps
-   further), copy the `used` live bytes old→new (counted in copied),
-   then free the old storage. During the copy both storages are live,
-   so peak payload = `reserved + new_reserved`; since growth only
-   happens when `reserved < used + c ≤ B`, the old storage is < B, the
-   new is ≤ B, hence the single-writer payload peak ≤ 2B.
-4. **Copy in.** After any growth, copy the `c` borrowed bytes
-   (counted in copied), `used += c`. Logically initialized payload is
-   now `used`; reserved slack is not initialized payload (allocator
-   zeroing, if the site uses `yom_alloc`, is reported as its own
-   source-labelled initialized figure, never merged silently).
-5. **Text validation across boundaries** runs incrementally over the
-   copied bytes, carrying an incomplete trailing sequence (≤ 3 bytes)
-   between chunks, and must pass **before final publication**. Invalid
-   bytes fail the writer (rule 1's latch), publish nothing, and free
-   all temporary storage on the recoverable exit.
-6. **Publication.** Private storage transfers to the Yom value only if
-   allocator/layout invariants match (no copy); otherwise an explicit
-   bounded copy is made and counted in `copied_bytes` (publication
-   component) and in peak. On abort or latched failure at any point:
-   no publication, temporaries freed, and after the consumer drops its
-   handles the live delta is 0. Exactly **one provider invocation**
-   occurs per call — including on limit failure; there is no automatic
+   requests exactly `used + c` (≤ B by rule 1). A zero-length chunk
+   allocates nothing. Rounded-reserved and zeroed figures follow from
+   rule 2 (e.g. request 4097 → rounded/zeroed 4104).
+4. **Growth.** When `used + c > requested_capacity`, allocate
+   `new_capacity = min(B, max(used + c, 2 × requested_capacity))`
+   (geometric, capped by budget, direct-to-required when a single
+   chunk jumps further), copy the `used` live bytes old→new
+   (`copied_growth_bytes += used`), copy the new chunk in
+   (`copied_chunk_bytes += c`, rule 5 order), and only then **free the
+   old storage**. During the growth copy both rounded reservations
+   are live, so the physical payload peak is
+   `round_up8(old) + round_up8(new)`; on the requested-capacity basis
+   the peak is `old + new ≤ 2B`, because growth only happens when
+   `old < used + c ≤ B` (old < B, new ≤ B). For the fixture budget
+   B = 16 777 216 (a multiple of 8) and power-of-two capacities the
+   rounded and requested figures coincide; in general the rounded
+   physical peak is reported separately and can exceed 2B only by
+   alignment padding (≤ 7 bytes per live allocation), which is
+   metadata.
+5. **Copy-before-validation, per chunk.** The frozen order for every
+   chunk is: (a) latched-check — a failed/aborted writer rejects with
+   zero allocation and zero copy, touching no counter; (b) budget
+   check (rule 1, before allocation); (c) ensure capacity (rules 3–4);
+   (d) **copy the borrowed chunk into private storage**
+   (`copied_chunk_bytes += c`); (e) incremental UTF-8 validation over
+   the copied bytes, carrying an incomplete trailing sequence (≤ 3
+   bytes) between chunks. Validation therefore always runs on bytes
+   already copied; an invalid byte is detected after its chunk copy
+   has been counted, never before it. Logically initialized payload
+   after step (d) is `used` (including growth-copied bytes); reserved
+   slack beyond `used` is not logically initialized.
+6. **Publication.** Two frozen paths:
+   - *Binary:* the private data allocation becomes the buffer's data
+     allocation by ownership handoff (allocator/layout invariants
+     match: a counted byte allocation), with a fresh 24-byte container
+     (requested/rounded/zeroed 24, metadata). Publication copy = 0;
+     the writer storage is transferred, not freed.
+   - *Text:* the private byte storage has no counted-string prefix
+     slot, so layout invariants do **not** match and publication is
+     always by copy: allocate the counted string via `yom_alloc`
+     (requested `8 + L + 1`, rounded/zeroed `round_up8(8 + L + 1)`),
+     copy the L payload bytes in (`copied_publication_bytes += L`;
+     the 8-byte prefix memcpy and 1-byte NUL store are metadata
+     writes, excluded from payload copied), and then **explicitly
+     free the writer storage**. Writer storage and the new string are
+     therefore simultaneously live from the string allocation until
+     the writer free; that simultaneous rounded sum is the publication
+     peak.
+   Publication happens only after validation passes for text. On
+   abort or latched failure at any point: no publication, writer
+   storage explicitly freed, and after the consumer drops its handles
+   the live delta is 0. Exactly **one provider invocation** occurs
+   per call — including on limit failure; there is no automatic
    sizing replay (only an explicitly pure sizing function may be
    called separately, per F11.4).
 
@@ -361,76 +443,142 @@ suspect/inconclusive pending the second job.
 
 ### 4.3 Fixture 11a — single binary writer vs budget B = 16 777 216
 
-One chunk of length L into a fresh writer (rules §3.3; handoff
-publication, publication-copy = 0; metadata = 24-byte buffer container,
-reported separately and excluded from payload columns).
+One chunk of length L into a fresh writer (rules §3.3; binary handoff
+publication, publication-copy = 0). Payload columns; the published
+buffer's container (requested/rounded/zeroed 24, metadata) is allocated
+at publication in every success row including L = 0, is live together
+with the transferred data allocation, and is freed at drop — so each
+success row's physical peak total is its payload peak + 24 and its
+final live after drop is still 0. "Zeroed" is the rounded size memset
+by `yom_alloc` for that single payload allocation (rule 2);
+"logical initialized" is defined payload content after the chunk copy.
 
-| L | Rejected before allocation? | First/reserved payload | Copied (chunk) | Initialized payload | Peak payload | Final live after drop |
-|---:|---|---|---:|---:|---:|---:|
-| 0 | no (no allocation) | 0 | 0 | 0 | 0 | 0 |
-| 16 | no | 4096 | 16 | 16 | 4096 | 0 |
-| 4095 | no | 4096 | 4095 | 4095 | 4096 | 0 |
-| 4096 | no | 4096 | 4096 | 4096 | 4096 | 0 |
-| 4097 | no (direct-to-required) | 4097 | 4097 | 4097 | 4097 | 0 |
-| B = 16 777 216 | no (direct) | 16 777 216 | 16 777 216 | 16 777 216 | 16 777 216 | 0 |
-| B+1 = 16 777 217 | **yes — 0 allocated** | 0 | 0 | 0 | 0 | 0 |
+| L | Rejected before allocation? | Requested payload reserve | Rounded reserve = zeroed (this alloc) | Copied chunk (logical) | Logical initialized | Peak payload-reserved (rounded basis) | Final live after drop |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 0 | no (no allocation) | 0 | 0 | 0 | 0 | 0 | 0 |
+| 16 | no | 4096 | 4096 | 16 | 16 | 4096 | 0 |
+| 4095 | no | 4096 | 4096 | 4095 | 4095 | 4096 | 0 |
+| 4096 | no | 4096 | 4096 | 4096 | 4096 | 4096 | 0 |
+| 4097 | no (direct-to-required) | 4097 | 4104 | 4097 | 4097 | 4104 | 0 |
+| B = 16 777 216 | no (direct) | 16 777 216 | 16 777 216 | 16 777 216 | 16 777 216 | 16 777 216 | 0 |
+| B+1 = 16 777 217 | **yes — 0 allocated** | 0 | 0 | 0 | 0 | 0 | 0 |
 
-Legacy comparison at L = 16, capacity B: scratch requested and
-allocator-initialized = 16 777 216 bytes, copied 16, peak payload
-16 777 216 + 16 (final reserve), final live after scratch free 16,
-0 after drop. The writer's first payload reservation (4096) and
-initialized payload (16) replace a 16 MiB initialization with a
-≤ 4096-byte reservation; overhead (container 24, rounding) is reported
-in metadata, per 11a. Success publishes only for L ≤ B; L = B+1
-publishes nothing, latches failure, and still counts exactly one
+Legacy comparison at L = 16, capacity B (§3.2): scratch requested
+16 777 216, rounded 16 777 216, allocator-zeroed 16 777 216, logical
+written 16; final container 24 + data reserve 16 (each
+requested = rounded = zeroed); payload copied 16; peak
+payload-reserved during the copy 16 777 216 + 16 = 16 777 232,
+physical peak + container = 16 777 256; after scratch free payload
+live 16 (physical 40); 0 after drop. The writer replaces a 16 MiB
+allocator-zeroed scratch with a first requested reserve of 4096
+(rounded/zeroed 4096) and 16 logical bytes — allocator-zeroed and
+logical figures stated separately, overhead (container 24, 7 bytes
+of rounding padding in the L = 4097 row) in metadata, per 11a.
+Success publishes only for L ≤ B; L = B+1 publishes nothing (no
+container either), latches failure, and still counts exactly one
 provider invocation.
 
 ### 4.4 Fixture 11b — growth peak ≤ 2B, aggregate budget, oversized append
 
 Canonical fill of one writer to exactly B by chunks that fill each
-capacity: capacities 4096, 8192, 16384, …, 8 388 608, 16 777 216
-(2¹²…2²⁴). Growth copies at each step equal the live bytes copied
-old→new: 4096 + 8192 + … + 8 388 608 = 2²⁴ − 4096 = 16 773 120.
-Append copies total B = 16 777 216. Cumulative copied = 33 550 336
-(growth component 16 773 120 + append component 16 777 216 — churn,
-not live bytes). The peak occurs at the last growth:
+capacity: requested capacities 4096, 8192, 16384, …, 8 388 608,
+16 777 216 (2¹²…2²⁴) — every one a multiple of 8, so rounded reserve
+= requested and zeroed = requested at every step. Cumulative
+requested = cumulative rounded = cumulative allocator-zeroed
+= 4096 + 8192 + … + 16 777 216 = 2²⁵ − 4096 = 33 550 336.
+Growth copies at each step equal the live bytes copied old→new:
+4096 + 8192 + … + 8 388 608 = 2²⁴ − 4096 = 16 773 120
+(`copied_growth_bytes`). Append copies total B = 16 777 216
+(`copied_chunk_bytes`). Cumulative payload copied = 33 550 336
+— numerically equal to cumulative zeroed here by coincidence of the
+power-of-two fill; the components are distinct ledger entries
+(churn, not live bytes; logical initialized at the end = B).
+The peak occurs at the last growth, while old and new rounded
+reservations are simultaneously live:
 8 388 608 (old) + 16 777 216 (new) = 25 165 824 = 1.5B ≤ 2B
-= 33 554 432, with ownership handoff (old freed after copy, private
-storage transferred at publication, publication-copy 0). ✔
+= 33 554 432 on the requested basis and, the capacities being
+multiples of 8, identically on the rounded basis. The old storage is
+then explicitly freed; at publication the final allocation transfers
+by handoff to the buffer (publication-copy 0, container +24 metadata,
+live peak at publication 16 777 216 + 24 — below the growth peak). ✔
 
 Aggregate multi-field budget: two fields share budget B. Field 1
-writes B−1 = 16 777 215 bytes in one chunk (direct reservation
-16 777 215, copied and initialized 16 777 215), leaving 1 byte.
+writes B−1 = 16 777 215 bytes in one chunk: requested reserve
+16 777 215, rounded reserve = rounded/zeroed = round_up8(16 777 215)
+= 16 777 216 (1 byte of alignment padding, metadata), chunk-copied
+and logically initialized 16 777 215, leaving 1 budget byte.
 Field 2 presents a 2-byte chunk: `2 > B − (B−1) = 1`, so it is
-rejected **before append allocation** (0 allocated, 0 copied for that
-chunk), the writer latches, **nothing is published** (neither field),
-temporaries are freed, final live delta after drop is 0, and the
-provider invocation count stays 1. The same pre-allocation rejection
-is the L = B+1 row of §4.3. ✔
+rejected **before append allocation** — delta requested 0, rounded 0,
+zeroed 0, copied 0; cumulative totals frozen at requested
+16 777 215 / zeroed 16 777 216 / copied 16 777 215 — the writer
+latches, **nothing is published** (neither field, no container), the
+writer storage's rounded 16 777 216 bytes are explicitly freed,
+final live delta after drop is 0, and the provider invocation count
+stays 1. The same pre-allocation rejection is the L = B+1 row of
+§4.3. ✔
 
 ### 4.5 Fixture 11c — split UTF-8, invalid suffix, abort, retry
 
-Payload bytes `E2 82 AC` (U+20AC).
+Payload bytes `E2 82 AC` (U+20AC), text writer with budget B. Frozen
+order per chunk (§3.3 rule 5): latched-check → budget check → capacity
+→ **copy chunk into writer storage** → validate copied bytes. Text
+publication is always by copy into a counted string (§3.3 rule 6):
+string allocation requested `8 + 3 + 1` = 12, rounded/zeroed
+`round_up8(12)` = 16, of which payload is 3 and metadata is 9 requested
+(8-byte prefix + NUL; reserved metadata incl. padding = 13). The
+prefix memcpy (8) and NUL store (1) are metadata writes and are
+excluded from payload copied totals. The first chunk (1, 2 or 3 bytes,
+all ≤ 4096) allocates writer storage requested 4096, rounded 4096,
+zeroed 4096. Writer sink state is caller-held; the writer storage
+allocation is the writer's only counted allocation.
 
-- Split at 1: chunks `[E2]`, `[82 AC]`; split at 2: `[E2 82]`, `[AC]`.
-  The incremental validator carries the incomplete 1- or 2-byte prefix
-  across the boundary without rejecting it, completes the sequence on
-  the final byte, and only then permits publication. Either split:
-  chunk-copied = 3, initialized payload = 3, first reservation 4096
-  (writer), publication succeeds once; final string metadata reported
-  separately (requested 8 + 3 + 1 = 12, reserved 16 after alignment);
-  live delta 0 after drop. ✔
-- Invalid suffix `[E2 82 FF]` (whether one chunk or split before FF):
-  FF is not a continuation byte, validation fails before publication,
-  the latch engages, no value is published, temporaries are freed,
-  live delta 0 after drop, invocation count 1. Chunk-copied may be 3
-  (bytes copied before the failure was detected) — cumulative counters
-  are not rolled back; live bytes are. ✔
-- Abort: provider aborts after partial chunks. Aborted state latches,
-  nothing is published, temporaries freed, live delta 0 after drop.
-- Retry: a further write after latched failure/abort returns the same
-  latched failure with 0 allocated and 0 copied, `published` stays
-  false, and the provider is not invoked again. ✔
+**Success — split at 1 (`[E2]`, `[82 AC]`) or split at 2 (`[E2 82]`,
+`[AC]`)** — identical totals either way:
+
+| Step | Δ requested | Δ rounded/zeroed | Δ chunk-copied | Δ publication-copied | Cumulative payload copied | Live rounded after step |
+|---|---:|---:|---:|---:|---:|---:|
+| Chunk 1 copied; validation: incomplete prefix pending, no failure | +4096 (first alloc) | +4096 | +1 or +2 | 0 | 1 or 2 | 4096 |
+| Chunk 2 copied; validation completes U+20AC, passes | 0 | 0 | +2 or +1 | 0 | 3 | 4096 |
+| Allocate counted string; copy 3 payload bytes in | +12 | +16 | 0 | +3 | **6** | **4112 (simultaneous peak: writer 4096 + string 16)** |
+| Explicitly free writer storage | 0 | 0 (free) | 0 | 0 | 6 | 16 |
+| Consumer drops the string | 0 | 0 (free) | 0 | 0 | 6 | 0 |
+
+Totals: requested cumulative 4096 + 12 = 4108; allocator-zeroed
+cumulative 4096 + 16 = 4112; payload copied **6** (3 chunk + 3
+publication); logical payload live during the publication copy
+= 3 (writer) + 3 (string) = 6 bytes in two allocations; simultaneous
+physical (rounded) peak = 4112; final live after drop 0. ✔
+
+**Invalid suffix `E2 82 FF`** — copy-before-validation is frozen, so
+the chunk copy is counted before validation sees the FF byte:
+
+- One chunk `[E2 82 FF]`: budget ok → allocate writer 4096
+  (requested/rounded/zeroed 4096) → copy 3 (`copied_chunk_bytes` = 3)
+  → validate: FF is not a continuation byte, fail, latch. No string
+  allocation (Δ requested 0), no publication copy. Explicitly free
+  writer storage (4096 rounded). Totals: requested 4096, zeroed 4096,
+  payload copied 3, physical peak 4096, live 0, published false,
+  invocations 1. ✔
+- Split `[E2 82]`, `[FF]`: chunk 1 copies 2, validation pending (2-byte
+  prefix); chunk 2 copies 1 (cumulative chunk-copied 3), validation
+  fails on FF. Identical totals to the one-chunk case. ✔
+
+**Abort — frozen sequence:** chunk `[E2]` copied (writer allocation
+4096/4096/4096, chunk-copied 1, validation pending), then the provider
+aborts between chunks. Aborted state latches; nothing is published;
+writer storage explicitly freed (4096 rounded). Totals: requested
+4096, zeroed 4096, payload copied 1 (growth 0 + publication 0),
+physical peak 4096, live 0, published false, invocations 1. ✔
+
+**Retry — exact deltas:** any write attempted after a latched failure
+or abort (invalid-FF latch, abort latch, or the §4.4 budget latch)
+hits the latched-check first (§3.3 rule 5a): Δ requested 0,
+Δ rounded/zeroed 0, Δ copied 0 (all components), `published` remains
+false, live unchanged, provider invocation count unchanged (still 1).
+Cumulative totals therefore stay exactly at their latch-point values —
+after abort: copied 1, zeroed 4096, peak 4096, live 0; after invalid
+FF: copied 3, zeroed 4096, peak 4096, live 0; after the §4.4 budget
+latch: copied 16 777 215, zeroed 16 777 216, live 0 post-free. ✔
 
 In every 11a/11b/11c row: one invocation, excess rejected before
 append allocation, no failed publication, zero final live delta after
@@ -445,7 +593,7 @@ drop.
 | Attribute requested/initialized/reserved/copied/peak/final per Yom/adapter/upstream or unavailable-with-reason; counts cannot substitute | §3.1–3.2 | Definitions, owners, current counts-only tracing, count≠bytes example |
 | 01c/d fixture | §4.1–4.2 | Median 1, p95 1.09, MAD 0.05; doubled 2/2/0 in two jobs triggers investigation; peak ratio 1 |
 | Inconclusive cases and growth gate defined | §2.5 | Incomplete pairs, missing fields, MAD > 0.05, single/disagreeing jobs, adjacent-size normalised growth > 1.10 replicated |
-| 11a/b/c fixture; legacy B vs writer ≤ 4096; old+new ≤ 2B | §4.3–4.5, §3.2–3.3 | Full byte ledgers incl. growth (peak 25 165 824 ≤ 2B) and failure rows; overhead in metadata |
+| 11a/b/c fixture; legacy B vs writer ≤ 4096; old+new ≤ 2B | §4.3–4.5, §3.2–3.3 | Full byte ledgers (requested vs rounded/zeroed vs logical) incl. growth (peak 25 165 824 ≤ 2B), 11c copied 6 with simultaneous peak 4112 and explicit writer free, failure rows; overhead in metadata |
 | Reject excess before append allocation; one invocation; no failed publication; zero final live delta | §3.3 rules 1, 5, 6; §4.3–4.5 | Holds in every replayed row, success and failure alike |
 
 ## 6. Open points for the Lead (do not block desk review)
@@ -459,9 +607,11 @@ drop.
    instrumentation is separate Lead-owned work (dispatch lane B owns
    definitions only); until it lands, byte fields publish as
    unavailable-with-reason and only count fields are sourcable.
-3. Process-peak APIs differ by host (KiB ru_maxrss vs working-set
-   peak); cross-host peak comparisons must keep the `source` label —
-   ratios are only ever formed within one host/job in §2.5.
+3. Process-peak APIs differ by host (Linux per-child `wait4(pid)`
+   rusage vs Windows working-set peak); cross-host peak comparisons
+   must keep the `source` label — ratios are only ever formed within
+   one host/job in §2.5, and cumulative `RUSAGE_CHILDREN` values are
+   never used.
 4. The growth gate needs each axis's expected scaling model recorded
    in its case manifest (linear for calls; depth/diamond models may
    legitimately differ) before §2.5's normalised growth can fire.

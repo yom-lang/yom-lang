@@ -11,9 +11,12 @@ Bases traced:
   `crates/yom-driver/src/{modules,editor,pipeline,native}.rs`,
   `crates/yom-driver/tests/{editor,project_modules,native_packages}.rs`,
   `native-lab/sdk/yni/{generate,check}.py`.
-- `1918f5d` (Alpha 5): the same lexer/driver files. The only lexer delta
-  is three new hard keywords (below). Alpha 5 has no native packages, so
-  the SDK/descriptor policy is defined once, against the integrated
+- `1918f5d` (Alpha 5): the same lexer/driver files. Within
+  `token.rs`, the keyword-table delta is exactly three new hard keywords
+  (§2); no broader lexer-equivalence claim is made — `lexer.rs` also
+  differs between the bases (the `\0` string escape was removed), which
+  is outside the keyword policy. Alpha 5 has no native packages, so the
+  SDK/descriptor policy is defined once, against the integrated
   keyword table, and must hold identically on both branches after merge.
 
 References: [F08](F08.md) step 1 and acceptance 08a,
@@ -43,37 +46,58 @@ Two current drifts this design closes:
    more: only the shape `[a-z][a-z0-9_]*`, no keyword or reserved-prefix
    check at all. Generator, descriptor, and lexer therefore disagree on
    the same corpus.
-2. Conversely, at `62c56ff` the descriptor and Yom both accept `trait`
-   and `impl` as ordinary identifiers, but the Rust provider spelling is
-   a Rust keyword, so a package the descriptor accepts cannot be
-   implemented in Rust. Alpha 5 then makes all three of
-   `trait`/`impl`/`extends` Yom hard keywords (§2).
+2. Conversely, historically at `62c56ff` the descriptor and Yom both
+   accept `trait` and `impl` as ordinary identifiers, but the Rust
+   provider spelling is a Rust keyword, so a package the descriptor
+   accepts cannot be implemented in Rust. Alpha 5 then makes all three
+   of `trait`/`impl`/`extends` Yom hard keywords in the token table
+   (§2.1); the future normative policy rejects all three, Yom reason
+   first, on every branch (§2.2).
 
-## 2. Hard Yom keywords: the callable-name ceiling
+## 2. Hard Yom keywords: historical record vs future normative policy
 
-`Keyword::lookup` in `token.rs` is the single source of truth. A public
-or package name that lexes as `TokenKind::Keyword` can never appear
-after `import` or after a module qualifier dot, so it is uncallable.
+`Keyword::lookup` in `token.rs` is the per-branch source of truth for
+what lexes as `TokenKind::Keyword`. A public or package name that
+lexes as a keyword can never appear after `import` or after a module
+qualifier dot, so it is uncallable. The historical per-base tables and
+the future normative rejection set are different statements and are
+recorded separately so neither is misread as the other.
 
-At `62c56ff` (28): `import pub fn test let var return assert if else
-while break continue and or not true false requires ensures invariant
-old struct enum mut self match case`.
+### 2.1 Historical observed policy (per base)
 
-Alpha 5 `1918f5d` adds three hard keywords (+12 lines in `token.rs`,
-ADR-032 trait support): `trait`, `impl`, `extends` (31 total).
+- At `62c56ff` the table has 28 words: `import pub fn test let var
+  return assert if else while break continue and or not true false
+  requires ensures invariant old struct enum mut self match case`.
+  `trait`, `impl`, and `extends` lex as ordinary `Identifier` tokens
+  there, and the observed downstream behaviour is: the descriptor
+  reader accepts all three by shape, the SDK generator rejects
+  `trait`/`impl` (Rust reserved set, §5) and accepts `extends`.
+- At `1918f5d` the **token.rs keyword table** adds exactly three words
+  (+12 lines, ADR-032 trait support): `trait`, `impl`, `extends` — 31
+  total. This claim is limited to the keyword table in `token.rs`;
+  `lexer.rs` differs in other respects between the bases (e.g. the
+  `\0` escape removal noted at the top), which are not keyword policy
+  and are not claimed here.
 
-Normative policy: **the integrated (31-word) table is the rejection set
-for new native names on every branch**, including a standalone `62c56ff`
-build. Rationale: a package authored against the narrower table breaks
-the moment Alpha 5 merges, which is exactly the legacy-incompatibility
-failure F08 step 1 requires to be diagnosed explicitly instead. The
-per-base columns are recorded only so fixtures can prove the delta:
-`extends` is rejected for the Yom reason only on the integrated table
-(at `62c56ff` it is otherwise acceptable, §3), while `trait`/`impl` are
-already rejected at base for the Rust-provider reason (§5).
+### 2.2 Future normative policy (this matrix, all branches)
 
-Fixtures must run against the integrated candidate for the Alpha column;
-a `62c56ff`-only run cannot evidence `trait`/`impl`/`extends` outcomes.
+**The 31-word integrated set is the rejection set for new native
+names on every branch, checked first** — before shape-adjacent
+provider checks (§5) and before any provider spelling is emitted —
+**including `extends`, `impl`, and `trait`**. It applies to the
+generator, the descriptor reader, and package names alike, and on a
+standalone pre-merge branch the frozen corpus above, not the local
+`Keyword::lookup` result alone, is the authority (so `extends` is
+rejected with the Yom-keyword reason even where the local lexer still
+tokenises it as an identifier). Rationale: a package authored against
+the narrower historical table breaks the moment Alpha 5 merges, which
+is exactly the legacy-incompatibility failure F08 step 1 requires to
+be diagnosed explicitly instead of silently.
+
+Fixtures must run against the integrated candidate to evidence the
+Yom-keyword reason for `extends`/`trait`/`impl`; a `62c56ff`-only run
+can evidence only the historical column (where `trait`/`impl` reject
+for the Rust-provider reason and `extends` passes historically).
 
 ## 3. Contextual identifiers: callable, with stated positions
 
@@ -123,15 +147,18 @@ is semantic and is never reordered.
   (`yom_<middle>_v1_count`, usable only with the legacy
   `borrowed_bytes_to_int_v1` profile). Within one package the mapping
   is injective. Cross-package symbol collisions (e.g. package
-  `a_v1_b` + name `c` vs package `a` + name `v1_b_c`) remain a
-  loader-level duplicate-symbol rejection (`E2024`, both CLI and
+  `a_v1_b` + name `c` vs package `a` + name `b_v1_c` — both derive
+  `yni_a_v1_b_v1_c`) remain a loader-level duplicate-symbol rejection
+  (`E2024`, both CLI and
   editor graph), exactly as the CLI loader does today; editor
   projection must apply the same check (§7).
 - Generated-namespace protection: public and package names must not
   start with `yni_`, `yni3_`, or `yom_`, and must not match the stdint
   typedef pattern `u?int(_fast|_least)?[0-9]+_t` (this includes the
   explicitly reserved `intptr_t`, `uintptr_t`, `intmax_t`,
-  `uintmax_t`). Today only the generator enforces this; the descriptor
+  `uintmax_t`). `uint32_t` is rejected for this reserved-typedef
+  reason, **not** as a C/Rust provider keyword. Today only the
+  generator enforces this; the descriptor
   reader must enforce the identical set so the two readers cannot
   drift again (one checked corpus, §6).
 - Accepted boundary shapes (all layers agree): `ok`, `a1`, `ok_`,
@@ -186,7 +213,9 @@ change which error is reported):
    shape, non-integer or unknown `schema`/`abi_major`.
 2. Package identity: shape, §2–§5 policy, equality with the manifest
    `[package] name`; `target` equality with the host (CLI and editor
-   share this for the queried host).
+   share this for the queried host). Descriptor only: `artifact.path`
+   spelling and containment (§7) — an escaping path is invalid
+   metadata here, before any export is projected.
 3. Per export, in sorted name order: name shape → Yom hard keyword →
    reserved prefix/typedef → C provider keyword → Rust provider
    keyword → symbol must equal the §4 derivation (schema 1: the
@@ -197,9 +226,9 @@ Fixed outcomes:
 | Vector | Generator (`generate.py`) | Descriptor/CLI (`native.rs` + loader) |
 |---|---|---|
 | `ok` plus §4 accepted shapes | Exit 0; `adapter.c`, `adapter.rs`, `exports.json` written; provider functions declared for C and Rust under the verbatim name; callable as `pkg.ok(...)` | `yom check` clean; native build/run executes the provider once per dynamic call |
-| Each §2 hard keyword, **including** `requires`, `test`, `import`, and (integrated table) `trait`, `impl`, `extends` | Exit 1, stderr names the export and the Yom-keyword reason; **no files published** | `E2024` at the import span naming `exports.<name>` and the keyword; no module registered, no link input, build produces no artifact in an empty destination |
-| Each §5 provider-only keyword (`int`, `char`, `move`, `crate`, `type`, `main`, `uint32_t`, …) | Exit 1 with the C- or Rust-provider reason; no files | Same `E2024` package-level rejection (one bad export invalidates the whole package, as today) |
-| Reserved-prefix names (`yni_ok`, `yni3_ok`, `yom_ok`) | Exit 1, reserved-prefix reason | Same rejection |
+| Each §2.2 normative hard keyword, **including** `requires`, `test`, `import`, `trait`, `impl`, `extends` (checked first, all branches) | Exit 1, stderr names the export and the Yom-keyword reason; **no files published** | `E2024` at the import span naming `exports.<name>` and the keyword; no module registered, no link input, build produces no artifact in an empty destination |
+| Each §5 provider-only keyword (`int`, `char`, `move`, `crate`, `type`, `main`, …) | Exit 1 with the C- or Rust-provider reason; no files | Same `E2024` package-level rejection (one bad export invalidates the whole package, as today) |
+| Reserved-prefix / typedef-pattern names (`yni_ok`, `yni3_ok`, `yom_ok`, `uint32_t`, `intptr_t`) | Exit 1, reserved-prefix/typedef reason (`uint32_t` is a typedef-pattern rejection, not a provider keyword) | Same rejection |
 | Shape violations (`_ok`, `Ok`, `1a`, `a-b`, `café`, empty) | Exit 1, shape reason | Same rejection |
 | Reordered keys (deep reversal of objects; profile arrays untouched) | All three output files **byte-identical** to the unreordered run (existing `check.py` generation property, extended to every 08a vector, accepted and rejected) | Identical projection and identical first-error outcome |
 | Invalid input, destination absent / empty / holding a sentinel | Destination left exactly as found; no partial staging files (validate before `publish`) | No output artifact; package files unmodified by `check` |
@@ -231,12 +260,24 @@ F10 splits two concerns the current CLI validator fuses:
   symbol (`__native_<pkg>_<name>_<i>` in `native.rs`); that span
   cannot serve editor definition lookup or CLI related spans, which
   must point at the real descriptor declaration (F10 step 2).
-- **Artifact/link preparation** — existence, containment, digest,
-  target, and linking. CLI `check`/`build`/`test` enforce all of it.
-  Editor queries enforce containment/trust for the descriptor and
-  manifest, may stat (never open, hash, load, or execute) the
-  artifact to report availability, and otherwise forward type facts
-  without it. No binary loading to obtain type facts, ever.
+- **Artifact/link preparation** — digest, target enforcement beyond
+  metadata equality, and linking; existence is reported separately
+  (below). CLI `check`/`build`/`test` enforce all of it. One part of
+  artifact handling is **metadata**, not link preparation: the
+  `artifact.path` spelling and package containment checks in
+  `native.rs` (`resolve_artifact_path`) run before any export is
+  validated, so an escaping artifact path (relative escape,
+  drive-prefixed/absolute spelling, or a symlink/junction resolving
+  outside the package root) is **invalid metadata** in the pure
+  projection too — no signature is projected (§10b). The pure parser
+  replicates the spelling checks and, where the path exists, the
+  canonical containment check, without opening or reading the artifact
+  bytes; only a validly-spelled in-package path whose file is absent
+  falls through to the availability state. Editor queries likewise
+  enforce containment/trust for the descriptor and manifest, may stat
+  (never open, hash, load, or execute) a validly-located artifact to
+  report availability, and otherwise forward type facts without it.
+  No binary loading to obtain type facts, ever.
 
 Signature label format (one projection function, CLI-proven and
 editor-rendered): `<name>(<params>) -> Result[<result>, int]`, params
@@ -245,8 +286,10 @@ empty for `read` (source-declaration spelling, matching
 `declared_signature`). Until a versioned descriptor carries names,
 parameter names are the existing synthetic sequence `input`, `input2`,
 …, and modes are those of the legacy profile (all `read` for schemas
-1–3). Concrete legacy vector used below: package `measurements`,
-export `offset`, profile `["string", "int"]` projects to
+1–3). Concrete legacy vector used below (the existing schema-2
+`bytecount` fixture in `native_packages.rs:635-640`): package
+`bytecount`, export `offset`, symbol `yni_bytecount_v1_offset`,
+profile `["string", "int"]` (two parameters) projects to
 `offset(input: string, input2: int) -> Result[int, int]`. When F09
 freezes its structured-result descriptor, its result type and any
 declaration parameter names substitute into the same label shape;
@@ -265,11 +308,34 @@ request, which is recomputed independently.
 
 ### 10a — direct and transitive parity, unsaved text
 
-Fixtures: `measurements.offset` above, called directly from the app
-and transitively through a source wrapper library
-(`pub fn probe(input: string, extra: int) -> Result[int, int]` that
-forwards to `measurements.offset`); the F09 structured fixture
-substitutes its frozen signature into the same rows.
+Fixtures: `bytecount.offset` above (schema 2, profile
+`["string", "int"]`, `native_packages.rs:635-640`), called directly
+from the app and transitively through a source wrapper library:
+
+```yom
+import bytecount
+
+pub fn probe(input: string, extra: int) -> Result[int, int]:
+    return bytecount.offset(input, extra)
+```
+
+(Wrapper declaration name `probe` = bytes 25..30 of that exact buffer;
+the forwarded member name `offset` = bytes 100..106.) The F09
+structured fixture substitutes its frozen signature into the same
+rows.
+
+The direct app buffer used for the span assertions below is exactly:
+
+```yom
+import bytecount
+
+fn main():
+    match bytecount.offset("x", "y"):
+```
+
+in which the member name `offset` spans bytes 49..55 and the second
+argument `"y"` spans bytes 61..64 (half-open ranges; `bytecount` is
+9 bytes, and these offsets were recalculated for that spelling).
 
 - Valid call: CLI `check` (disk texts) and editor workspace query
   report **no diagnostics**; hover, signature-help label, ordered
@@ -279,20 +345,26 @@ substitutes its frozen signature into the same rows.
   definition come from the wrapper declaration (`probe(...)`), not
   the descriptor; querying inside the wrapper document gives the
   direct descriptor facts.
-- Unsaved wrong second argument: the open app buffer contains
-  `measurements.offset("x", "y")` (second argument a string where
+- Unsaved wrong second argument: the open app buffer above contains
+  `bytecount.offset("x", "y")` (second argument a string where
   `int` is declared) while disk still holds the correct text.
   Required editor outcome: **exactly one** diagnostic — the ordinary
   type-checker diagnostic CLI produces for the identical projected
-  signature — primary span = the `"y"` argument in the *unsaved*
-  buffer, related span = the descriptor `offset` key (direct) or the
-  wrapper `probe` declaration (transitive). Signature help at that
-  cursor still shows the projected label with `active = 1`.
+  signature — primary span = bytes 61..64 (the `"y"` argument) in the
+  *unsaved* buffer, related span = the descriptor `offset` key
+  (direct) or the wrapper `probe` declaration name, bytes 25..30 of
+  the wrapper buffer (transitive). Hover/definition at the member
+  name use bytes 49..55 (`offset`, direct) or 100..106 (forwarded
+  `offset` in the wrapper). Signature help at that cursor still shows
+  the projected label with `active = 1`.
 - Corrected unsaved text (`"y"` → `2`, still unsaved): the next query
   has zero diagnostics from that call and identical signature facts;
   no stale diagnostic or signature from the previous query survives.
   CLI on the corrected disk text agrees (exit 0); CLI on the wrong
-  disk text produces the same code and spans (exit 1).
+  disk text produces the same code and spans (exit 1; note the
+  corrected `2` is one byte, so spans after it shift by −2 relative
+  to the wrong-text buffer — each surface reports spans in its own
+  buffer's bytes).
 - Editing the wrapper's second parameter in its unsaved buffer is
   reflected in the app query immediately (diagnostic at the app call
   if now incompatible, related span = wrapper declaration), proving
@@ -312,13 +384,15 @@ mutation, then a fresh query. CLI column is `check`/`build` on disk.
 | Artifact bytes changed (digest mismatch, descriptor untouched) | `E2024` sha-mismatch at the import span; **build blocked**, no artifact, even though metadata is otherwise valid | Signature facts retained and unchanged; digest is a build/link check the editor does not perform — no editor diagnostic from the digest alone and no artifact read. (Distinct state, per F10 step 3: builds enforce full digest checks; editor need not hash to supply completions.) |
 | Unknown version fields (covered above) | — | — |
 | Descriptor escapes the package root (`[native] descriptor` pointing outside, or via symlink/junction — the `native_packages` symlink-escape shape) | `E2024` containment at the import span; descriptor never read | Containment failure: no projection, no signature; `E2024` at the import span. Trust denial for ungranted roots keeps the existing buffer-only fallback (`analyze_workspace` → `None`) with no invented facts |
-| `artifact.path` escapes the package root (`../x.a`, drive-prefixed, absolute) | `E2024` at the import span; no artifact | Metadata itself parses, but the artifact is not an available in-package artifact: signature facts retained with the availability diagnostic (row: artifact removed). The escaping path is never opened |
+| `artifact.path` escapes the package root (`../x.a`, drive-prefixed, absolute, or symlink/junction resolving outside) | `E2024` at the import span; no artifact | **Invalid-metadata state** (per `native.rs` `resolve_artifact_path`, §7): no signature, hover, definition, or completion for any export; one `E2024` at the import span, related span = the descriptor `artifact.path` value when resolvable. The escaping path is never opened, and no availability-only facts are retained — this row is distinct from artifact-removed above |
 | Manifest absent, or present with neither `[native]` descriptor nor entry | `E2024` at the import span (unknown/unloadable local module); no artifact | With workspace roots granted: one `E2024` at the import span, no signature. Standalone buffer queries (no manifest context) keep existing behaviour: ordinary unknown-module path, never a crash or a guessed signature |
 
-Package-level rule: any invalid-metadata failure invalidates the
-whole package's projection (no per-export salvage), matching the CLI
-loader's all-or-nothing validation; the availability state is the
-only one that keeps facts.
+Package-level rule: any invalid-metadata failure — including an
+escaping `artifact.path`, which is metadata validation in `native.rs`
+— invalidates the whole package's projection (no per-export salvage),
+matching the CLI loader's all-or-nothing validation; the availability
+state (valid metadata, validly-located artifact absent, or digest not
+yet checked by the editor) is the only one that keeps facts.
 
 ### 10c — zero invocation, interpreter preflight, cancellation
 
@@ -346,13 +420,16 @@ only one that keeps facts.
 
 ## 8. Current gaps this matrix obliges the implementation slices to close
 
-Observed at `62c56ff` (Alpha 5 changes none of the native items):
+Observed at `62c56ff` (Alpha 5 changes none of the native items below,
+apart from the §2.1 token-table delta):
 
-1. `generate.py` accepts every §2 Yom hard keyword except those also
-   in its C/Rust reserved sets (`requires`, `ensures`, `invariant`,
-   `old`, `test`, `import`, `var`, `assert`, `and`, `or`, `not`, and
-   Alpha's `extends` all pass), and accepts `trait`/`impl` at the
-   descriptor layer while rejecting them at generation.
+1. `generate.py` accepts every §2.1 historical Yom hard keyword except
+   those also in its C/Rust reserved sets (`requires`, `ensures`,
+   `invariant`, `old`, `test`, `import`, `var`, `assert`, `and`, `or`,
+   `not`, and — historically an identifier at base — `extends` all
+   pass), and accepts `trait`/`impl` at the descriptor layer while
+   rejecting them at generation. All of these are gaps against the
+   §2.2 normative set, which rejects them Yom-first on every branch.
 2. `native.rs` `is_ascii_identifier` enforces shape only: hard
    keywords, provider keywords, and reserved prefixes all validate
    as export/package names; the symbol-derivation check is the only
@@ -368,7 +445,10 @@ Observed at `62c56ff` (Alpha 5 changes none of the native items):
 4. Descriptor spans do not exist: exports carry only the virtual
    symbol span, so definition/related-span requirements in §7 need
    the pure parser to record descriptor key spans and to stop
-   fusing digest/artifact reads into metadata validation.
+   fusing artifact-byte reads/digest checks into metadata
+   validation — while keeping `artifact.path` spelling/containment
+   (`resolve_artifact_path`) inside metadata validation, where an
+   escaping path is invalid metadata with no projected signature.
 
 ## 9. Unresolved items handed to the owning slices
 
