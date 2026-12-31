@@ -65,3 +65,8 @@ unbound E2002 versus bound missing export E2024, unit enum tag 4/4;
 F09 desk inspection: active-slot traces, unknown 987 preservation, rollback
 through A3 then scratch, wrapper checks separate. F12-03 document carried
 from 25dd3ed unchanged. None is production qualification.
+
+[Actions 53048250474](https://github.com/yom-lang/yom-lang/actions/runs/53048250474)
+on the same SHA passed Windows 164264038991, Linux 164264039291 and
+comparison 164269846137. Integrated main 164264040855 skipped as expected.
+This conformance workflow does not run the F06 Python corpus on Windows.

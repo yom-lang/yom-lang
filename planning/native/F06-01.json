@@ -1,5 +1,6 @@
 {
-  "id":"F06-01","phase":4,"required_phase_gate":"P3","status":"testing","owner":"Lead","review_required":true,
+  "id":"F06-01","phase":4,"required_phase_gate":"P3","status":"review","owner":"Lead","review_required":true,
+  "validation":"73e32ae, job 20261231T222642Z-bad774d7ac7b passed 80 cases and four mutation controls on Linux. Combined evidence foundation/value-wave.md.",
   "candidate":"ec95ae0c0c6341b5a263fcc038a451be3d1cc9a7; 74 codec and 6 file reference cases, 4 mutation controls.",
   "dispatch":"reliability-builder ni/wave-F06 efc386c",
   "design":"Independent combined ACCEPT dcd9c8c; P3 and predecessors confirmed.",

@@ -3,12 +3,12 @@
 **Native priority on `ni/yni`:** New integrations paused for foundation work.
 Owner authorized six parallel workstreams with balanced agent allocation.
 Twenty-six bounded foundation assignments completed, not twenty-six capabilities.
-[Parallel preparation](native/foundation/value-wave.md) is testing from
+[Parallel preparation](native/foundation/value-wave.md) is in review from
 INT-01 after combined design ACCEPT `dcd9c8c`: F04-01 proposal corrections,
 F06-01 binary reference corpus, F08-02B schema 3 tests and F09-01 logical
 outcome proposal. `ni/value-wave` at `73e32ae` also carries F12-03 for
 joint review. YomYNI01 and [CI](https://github.com/yom-lang/yom-lang/actions/runs/53048250474)
-underway; no production adoption.
+passed (2,104 workspace tests); no production adoption.
 Owner authorized a shared integration lane now: `ni/alpha5-yni-integration`
 at `efc386c` combines accepted stack `a7d4a91` with Stage 5 replay
 `89509ce` (merge base `38bccb7`). See [INT-01](native/INT-01.json), now
