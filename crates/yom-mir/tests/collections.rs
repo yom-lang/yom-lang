@@ -6,12 +6,15 @@ use common::lower_source;
 use yom_diagnostics::DiagnosticCode;
 use yom_hir::CallTarget;
 use yom_mir::{
-    BasicBlock, Instruction, InstructionKind, LocalId, MirFunction, MirLocal, MirModule, MirStruct,
-    Operand, ParamMode, Terminator, TerminatorKind, verify_module,
+    BasicBlock, Instruction, InstructionKind, LocalId, MirEnum, MirEnumField, MirFunction,
+    MirLocal, MirModule, MirStruct, MirVariant, Operand, ParamMode, Terminator, TerminatorKind,
+    verify_module,
 };
 use yom_resolve::SymbolId;
 use yom_source::{SourceId, SourceSpan};
-use yom_types::{CollectionInfo, CollectionKind, CollectionOp, Layout, Primitive, Type};
+use yom_types::{
+    CollectionInfo, CollectionKind, CollectionOp, ConstValue, Layout, Primitive, Type,
+};
 
 fn sp() -> SourceSpan {
     SourceSpan::from_bounds(SourceId::from_index(0), 0, 1).expect("valid span")
@@ -139,12 +142,66 @@ fn function(
 }
 
 fn module(structs: Vec<MirStruct>, function: MirFunction) -> MirModule {
+    module_full(Vec::new(), structs, vec![function])
+}
+
+fn module_full(
+    enums: Vec<MirEnum>,
+    structs: Vec<MirStruct>,
+    functions: Vec<MirFunction>,
+) -> MirModule {
     MirModule {
-        enums: Vec::new(),
+        enums,
         structs,
-        functions: vec![function],
+        functions,
         tests: Vec::new(),
     }
+}
+
+fn callback_hash(symbol: usize, key: Type) -> MirFunction {
+    let mut callback = function(
+        vec![lid(0)],
+        vec![param(key, ParamMode::Read), local(Type::int(), false)],
+        vec![instruction(InstructionKind::Const {
+            dest: lid(1),
+            value: ConstValue::Int(0),
+        })],
+    );
+    callback.symbol = Some(SymbolId::from_index(symbol));
+    callback.name = "hash".to_owned();
+    callback.return_type = Type::int();
+    callback.blocks[0].terminator = Terminator {
+        kind: TerminatorKind::Return {
+            value: Some(Operand::Local(lid(1))),
+        },
+        span: sp(),
+    };
+    callback
+}
+
+fn callback_equals(symbol: usize, key: Type) -> MirFunction {
+    let mut callback = function(
+        vec![lid(0), lid(1)],
+        vec![
+            param(key, ParamMode::Read),
+            param(key, ParamMode::Read),
+            local(Type::bool(), false),
+        ],
+        vec![instruction(InstructionKind::Const {
+            dest: lid(2),
+            value: ConstValue::Bool(false),
+        })],
+    );
+    callback.symbol = Some(SymbolId::from_index(symbol));
+    callback.name = "equals".to_owned();
+    callback.return_type = Type::bool();
+    callback.blocks[0].terminator = Terminator {
+        kind: TerminatorKind::Return {
+            value: Some(Operand::Local(lid(2))),
+        },
+        span: sp(),
+    };
+    callback
 }
 
 fn expect_invalid(module: &MirModule, needle: &str) {
@@ -775,4 +832,367 @@ fn primitive_hash_mir_checks_argument_and_destination() {
         ),
     );
     expect_invalid(&missing_destination, "`hash` call requires a destination");
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collection_call_full(
+    dest: Option<LocalId>,
+    op: CollectionOp,
+    hash: Option<usize>,
+    equals: Option<usize>,
+    copy_a: bool,
+    copy_b: bool,
+    args: Vec<Operand>,
+) -> Instruction {
+    instruction(InstructionKind::Call {
+        dest,
+        target: CallTarget::Collection {
+            op,
+            hash: hash.map(SymbolId::from_index),
+            equals: equals.map(SymbolId::from_index),
+            copy_a,
+            copy_b,
+        },
+        args,
+    })
+}
+
+#[test]
+fn collection_take_arguments_are_consumed_in_flow() {
+    #[derive(Clone, Copy)]
+    enum PostUse {
+        Drop,
+        Print,
+        Move,
+    }
+
+    let check = |label: &str,
+                 structs: Vec<MirStruct>,
+                 callbacks: Vec<MirFunction>,
+                 locals: Vec<MirLocal>,
+                 base: Vec<Instruction>,
+                 consumed: Vec<LocalId>| {
+        for post in [PostUse::Drop, PostUse::Print, PostUse::Move] {
+            for target in &consumed {
+                let mut instructions = base.clone();
+                let mut case_locals = locals.clone();
+                let needle = match post {
+                    PostUse::Drop => {
+                        instructions.push(instruction(InstructionKind::Drop { local: *target }));
+                        "drop of moved-from local"
+                    }
+                    PostUse::Print => {
+                        instructions.push(instruction(InstructionKind::Call {
+                            dest: None,
+                            target: CallTarget::Print,
+                            args: vec![Operand::Local(*target)],
+                        }));
+                        "use of moved-from local"
+                    }
+                    PostUse::Move => {
+                        let dest = lid(case_locals.len());
+                        case_locals.push(local(string_ty(), true));
+                        instructions.push(instruction(InstructionKind::Move {
+                            dest,
+                            source: *target,
+                        }));
+                        "use of moved-from local"
+                    }
+                };
+                let mut functions = vec![function(vec![], case_locals, instructions)];
+                functions.extend(callbacks.clone());
+                let module = module_full(Vec::new(), structs.clone(), functions);
+                let diagnostics = verify_module(&module)
+                    .expect_err("moved collection take argument must not be reused");
+                assert!(
+                    diagnostics
+                        .iter()
+                        .any(|diagnostic| diagnostic.message.contains(needle)),
+                    "{label}: expected {needle:?}, got {:?}",
+                    diagnostics
+                        .iter()
+                        .map(|diagnostic| diagnostic.message.as_str())
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
+    };
+
+    let list_string = Type::Struct(SymbolId::from_index(0));
+    let list_structs = vec![list_struct(0, string_ty())];
+
+    let push_locals = vec![local(list_string, true), local(string_ty(), true)];
+    let push_base = vec![
+        collection_call(Some(lid(0)), CollectionOp::New, false, Vec::new()),
+        instruction(InstructionKind::MakeString {
+            dest: lid(1),
+            value: "x".to_owned(),
+        }),
+        borrow_mut(0, lid(0)),
+        collection_call(
+            None,
+            CollectionOp::ListPush,
+            false,
+            vec![Operand::Local(lid(0)), Operand::Local(lid(1))],
+        ),
+        end_borrow(0, lid(0)),
+    ];
+    check(
+        "ListPush",
+        list_structs.clone(),
+        Vec::new(),
+        push_locals,
+        push_base,
+        vec![lid(1)],
+    );
+
+    let insert_locals = vec![
+        local(list_string, true),
+        local(Type::int(), true),
+        local(string_ty(), true),
+    ];
+    let insert_base = vec![
+        collection_call(Some(lid(0)), CollectionOp::New, false, Vec::new()),
+        instruction(InstructionKind::Const {
+            dest: lid(1),
+            value: ConstValue::Int(0),
+        }),
+        instruction(InstructionKind::MakeString {
+            dest: lid(2),
+            value: "x".to_owned(),
+        }),
+        borrow_mut(0, lid(0)),
+        collection_call(
+            None,
+            CollectionOp::ListInsert,
+            false,
+            vec![
+                Operand::Local(lid(0)),
+                Operand::Local(lid(1)),
+                Operand::Local(lid(2)),
+            ],
+        ),
+        end_borrow(0, lid(0)),
+    ];
+    check(
+        "ListInsert",
+        list_structs,
+        Vec::new(),
+        insert_locals,
+        insert_base,
+        vec![lid(2)],
+    );
+
+    let map_string = Type::Struct(SymbolId::from_index(0));
+    let map_structs = vec![map_struct(0, string_ty(), string_ty())];
+    let map_callbacks = vec![
+        callback_hash(10, string_ty()),
+        callback_equals(11, string_ty()),
+    ];
+    let map_insert_locals = vec![
+        local(map_string, true),
+        local(string_ty(), true),
+        local(string_ty(), true),
+    ];
+    let map_insert_base = vec![
+        collection_call(Some(lid(0)), CollectionOp::New, false, Vec::new()),
+        instruction(InstructionKind::MakeString {
+            dest: lid(1),
+            value: "k".to_owned(),
+        }),
+        instruction(InstructionKind::MakeString {
+            dest: lid(2),
+            value: "v".to_owned(),
+        }),
+        borrow_mut(0, lid(0)),
+        collection_call_full(
+            None,
+            CollectionOp::MapInsert,
+            Some(10),
+            Some(11),
+            false,
+            false,
+            vec![
+                Operand::Local(lid(0)),
+                Operand::Local(lid(1)),
+                Operand::Local(lid(2)),
+            ],
+        ),
+        end_borrow(0, lid(0)),
+    ];
+    check(
+        "MapInsert",
+        map_structs.clone(),
+        map_callbacks.clone(),
+        map_insert_locals,
+        map_insert_base,
+        vec![lid(1), lid(2)],
+    );
+
+    let map_remove_locals = vec![local(map_string, true), local(string_ty(), true)];
+    let map_remove_base = vec![
+        collection_call(Some(lid(0)), CollectionOp::New, false, Vec::new()),
+        instruction(InstructionKind::MakeString {
+            dest: lid(1),
+            value: "k".to_owned(),
+        }),
+        borrow_mut(0, lid(0)),
+        collection_call_full(
+            None,
+            CollectionOp::MapRemove,
+            Some(10),
+            Some(11),
+            false,
+            false,
+            vec![Operand::Local(lid(0)), Operand::Local(lid(1))],
+        ),
+        end_borrow(0, lid(0)),
+    ];
+    check(
+        "MapRemove",
+        map_structs,
+        map_callbacks.clone(),
+        map_remove_locals,
+        map_remove_base,
+        vec![lid(1)],
+    );
+
+    let set_string = Type::Struct(SymbolId::from_index(0));
+    let set_structs = vec![collection_struct(0, CollectionKind::Set, vec![string_ty()])];
+    let set_locals = vec![local(set_string, true), local(string_ty(), true)];
+    for (label, op) in [
+        ("SetInsert", CollectionOp::SetInsert),
+        ("SetRemove", CollectionOp::SetRemove),
+    ] {
+        let base = vec![
+            collection_call(Some(lid(0)), CollectionOp::New, false, Vec::new()),
+            instruction(InstructionKind::MakeString {
+                dest: lid(1),
+                value: "k".to_owned(),
+            }),
+            borrow_mut(0, lid(0)),
+            collection_call_full(
+                None,
+                op,
+                Some(10),
+                Some(11),
+                false,
+                false,
+                vec![Operand::Local(lid(0)), Operand::Local(lid(1))],
+            ),
+            end_borrow(0, lid(0)),
+        ];
+        check(
+            label,
+            set_structs.clone(),
+            map_callbacks.clone(),
+            set_locals.clone(),
+            base,
+            vec![lid(1)],
+        );
+    }
+
+    // Copy read arguments remain live after the call.
+    let list_int = Type::Struct(SymbolId::from_index(0));
+    let int_locals = vec![local(list_int, true), local(Type::int(), true)];
+    let int_base = vec![
+        collection_call(Some(lid(0)), CollectionOp::New, false, Vec::new()),
+        instruction(InstructionKind::Const {
+            dest: lid(1),
+            value: ConstValue::Int(7),
+        }),
+        borrow_mut(0, lid(0)),
+        collection_call(
+            None,
+            CollectionOp::ListPush,
+            true,
+            vec![Operand::Local(lid(0)), Operand::Local(lid(1))],
+        ),
+        end_borrow(0, lid(0)),
+        instruction(InstructionKind::Call {
+            dest: None,
+            target: CallTarget::Print,
+            args: vec![Operand::Local(lid(1))],
+        }),
+    ];
+    let copy_read = module_full(
+        Vec::new(),
+        vec![list_struct(0, Type::int())],
+        vec![function(vec![], int_locals, int_base)],
+    );
+    verify_module(&copy_read).expect("Copy read argument remains live");
+}
+
+#[test]
+fn lowered_collection_temporary_moves_verify() {
+    let module = lower_source(concat!(
+        "fn main():\n",
+        "    var xs: List[string] = List[string]()\n",
+        "    let one = \"x\"\n",
+        "    xs.push(move one)\n",
+    ));
+    verify_module(&module).expect("lowered non-Copy collection move verifies");
+}
+
+fn option_enum(symbol: usize, name: &str, payload: Type) -> MirEnum {
+    MirEnum {
+        symbol: SymbolId::from_index(symbol),
+        name: name.to_owned(),
+        variants: vec![
+            MirVariant {
+                name: "None".to_owned(),
+                discriminant: 0,
+                payload: Vec::new(),
+            },
+            MirVariant {
+                name: "Some".to_owned(),
+                discriminant: 1,
+                payload: vec![MirEnumField {
+                    ty: payload,
+                    offset: 8,
+                }],
+            },
+        ],
+        copyable: false,
+        payload_offset: 8,
+        layout: Layout { size: 16, align: 8 },
+    }
+}
+
+#[test]
+fn collection_option_destination_must_be_canonical_shell() {
+    let list_string = Type::Struct(SymbolId::from_index(0));
+    let structs = vec![list_struct(0, string_ty())];
+    let make_module = |name: &str| {
+        let option_sym = SymbolId::from_index(1);
+        let option_ty = Type::Enum(option_sym);
+        module_full(
+            vec![option_enum(1, name, string_ty())],
+            structs.clone(),
+            vec![function(
+                vec![],
+                vec![local(list_string, true), local(option_ty, true)],
+                vec![
+                    collection_call(Some(lid(0)), CollectionOp::New, false, Vec::new()),
+                    borrow_mut(0, lid(0)),
+                    collection_call(
+                        Some(lid(1)),
+                        CollectionOp::ListPop,
+                        false,
+                        vec![Operand::Local(lid(0))],
+                    ),
+                    end_borrow(0, lid(0)),
+                ],
+            )],
+        )
+    };
+    verify_module(&make_module("Option[string]")).expect("canonical Option shell verifies");
+    expect_invalid(
+        &make_module("user.Option[string]"),
+        "canonical `Option[...]` shell",
+    );
+    expect_invalid(
+        &make_module("CustomOption"),
+        "canonical `Option[...]` shell",
+    );
 }

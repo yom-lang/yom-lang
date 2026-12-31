@@ -6231,6 +6231,15 @@ fn resolve_option_payload_shell(
     owner: &str,
 ) -> Result<CollectionOptionShell, CodegenError> {
     let option = mir_enum_for_type(mir, dest_ty, owner)?;
+    if !option.name.starts_with("Option[")
+        || !option.name.ends_with(']')
+        || option.name.starts_with("user.")
+    {
+        return Err(CodegenError::Unsupported(format!(
+            "{owner} enum `{}` is not a canonical compiler Option specialization",
+            option.name
+        )));
+    }
     let none_variant = env_variant(option, "None", owner)?;
     env_unit_variant(none_variant, owner)?;
     if none_variant.discriminant != 0 {

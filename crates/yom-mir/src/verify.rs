@@ -4933,6 +4933,48 @@ fn flow_bool_value(function: &MirFunction, dest: LocalId, value: Option<bool>) -
     if dest_is_bool { value } else { None }
 }
 
+/// Applies the per-argument flow effects shared by every call target
+/// whose parameter modes are known (`Function`, `Env` and `Collection`):
+/// `take` arguments are consumed, exclusive slots keep their liveness but
+/// lose any statically known value, and read arguments are unchanged.
+fn apply_call_argument_modes(
+    function: &MirFunction,
+    state: &mut [LocalFlow],
+    modes: &[ParamMode],
+    args: &[Operand],
+    written: Option<LocalId>,
+) {
+    for (index, arg) in args.iter().enumerate() {
+        let Operand::Local(local) = arg else {
+            continue;
+        };
+        match modes.get(index).copied() {
+            Some(ParamMode::Take) => {
+                if let Some(slot) = state.get_mut(local.index()) {
+                    *slot = LocalFlow {
+                        live: false,
+                        consumed: true,
+                        bool_value: None,
+                        flag_implies_live: false,
+                        enum_variant: None,
+                        enum_stored: None,
+                    };
+                }
+                invalidate_flag_implications(function, state, *local, written);
+            }
+            Some(ParamMode::Mut | ParamMode::MutReceiver) => {
+                if let Some(slot) = state.get_mut(local.index()) {
+                    slot.bool_value = None;
+                    slot.flag_implies_live = false;
+                    slot.enum_variant = None;
+                    slot.enum_stored = None;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn apply_flow_transition(
     function: &MirFunction,
     maps: NominalMaps<'_>,
@@ -5133,36 +5175,32 @@ fn apply_flow_transition(
             // unknown contents, and read arguments (count/at) are
             // unchanged. The destination, when the operation is
             // not void, is a fresh initialized value.
-            let modes = op.modes();
-            for (index, arg) in args.iter().enumerate() {
-                let Operand::Local(local) = arg else {
-                    continue;
+            apply_call_argument_modes(function, state, op.modes(), args, written);
+            if let Some(dest) = instruction_dest(kind)
+                && let Some(slot) = state.get_mut(dest.index())
+            {
+                *slot = LocalFlow {
+                    live: true,
+                    consumed: false,
+                    bool_value: None,
+                    flag_implies_live: false,
+                    enum_variant: None,
+                    enum_stored: None,
                 };
-                match modes.get(index).copied() {
-                    Some(ParamMode::Take) => {
-                        if let Some(slot) = state.get_mut(local.index()) {
-                            *slot = LocalFlow {
-                                live: false,
-                                consumed: true,
-                                bool_value: None,
-                                flag_implies_live: false,
-                                enum_variant: None,
-                                enum_stored: None,
-                            };
-                        }
-                        invalidate_flag_implications(function, state, *local, written);
-                    }
-                    Some(ParamMode::Mut | ParamMode::MutReceiver) => {
-                        if let Some(slot) = state.get_mut(local.index()) {
-                            slot.bool_value = None;
-                            slot.flag_implies_live = false;
-                            slot.enum_variant = None;
-                            slot.enum_stored = None;
-                        }
-                    }
-                    _ => {}
-                }
             }
+        }
+        InstructionKind::Call {
+            target: CallTarget::Collection {
+                op, copy_a, copy_b, ..
+            },
+            args,
+            ..
+        } => {
+            // Collection `take` slots consume their moved source exactly
+            // like user-function and trusted-env calls; exclusive receivers
+            // lose statically known flow facts across the call.
+            let modes = op.modes_with(*copy_a, *copy_b);
+            apply_call_argument_modes(function, state, modes, args, written);
             if let Some(dest) = instruction_dest(kind)
                 && let Some(slot) = state.get_mut(dest.index())
             {
@@ -5196,35 +5234,7 @@ fn apply_flow_transition(
             // `flow_successors` prune a reachable branch on a
             // `$flag_N` local passed this way.
             if let Some(signature) = signatures.get(symbol) {
-                for (index, arg) in args.iter().enumerate() {
-                    let Operand::Local(local) = arg else {
-                        continue;
-                    };
-                    match signature.param_modes.get(index).copied() {
-                        Some(ParamMode::Take) => {
-                            if let Some(slot) = state.get_mut(local.index()) {
-                                *slot = LocalFlow {
-                                    live: false,
-                                    consumed: true,
-                                    bool_value: None,
-                                    flag_implies_live: false,
-                                    enum_variant: None,
-                                    enum_stored: None,
-                                };
-                            }
-                            invalidate_flag_implications(function, state, *local, written);
-                        }
-                        Some(ParamMode::Mut | ParamMode::MutReceiver) => {
-                            if let Some(slot) = state.get_mut(local.index()) {
-                                slot.bool_value = None;
-                                slot.flag_implies_live = false;
-                                slot.enum_variant = None;
-                                slot.enum_stored = None;
-                            }
-                        }
-                        _ => {}
-                    }
-                }
+                apply_call_argument_modes(function, state, &signature.param_modes, args, written);
             }
             if let Some(dest) = instruction_dest(kind)
                 && let Some(slot) = state.get_mut(dest.index())

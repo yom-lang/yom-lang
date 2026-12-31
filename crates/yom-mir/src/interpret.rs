@@ -890,6 +890,10 @@ struct Runner<'a, 'i> {
     /// last-to-first with the runner, and each owner's `Drop`
     /// performs its best-effort cleanup.
     children: HashMap<u64, process::InteractiveChild>,
+    /// Test-only record of heap handle drops in execution order, used
+    /// to pin deterministic cleanup order against the native runtime.
+    #[cfg(test)]
+    drop_trace: Vec<u64>,
 }
 
 /// The fully validated destination of one JSON `Result` operation
@@ -1016,6 +1020,8 @@ impl<'a, 'i> Runner<'a, 'i> {
             startup_arguments: arguments.to_vec(),
             environment: env::InjectedEnvironment::new(environment.to_vec()),
             children: HashMap::new(),
+            #[cfg(test)]
+            drop_trace: Vec::new(),
         };
         if !arguments.is_empty() {
             runner.allocations += 1 + arguments.len() as u64;
@@ -1344,6 +1350,8 @@ impl<'a, 'i> Runner<'a, 'i> {
     }
 
     fn drop_value(&mut self, value: Value) -> Result<(), RunError> {
+        #[cfg(test)]
+        self.record_drop_trace(&value);
         match value {
             Value::Bool(_)
             | Value::Int(_)
@@ -1511,6 +1519,31 @@ impl<'a, 'i> Runner<'a, 'i> {
         }
     }
 
+    #[cfg(test)]
+    fn record_drop_trace(&mut self, value: &Value) {
+        let id = match value {
+            Value::String(id)
+            | Value::Buffer(id)
+            | Value::Collection(id)
+            | Value::Arguments(id)
+            | Value::ProcessOutput(id)
+            | Value::Child(id)
+            | Value::Json(id) => Some(*id),
+            Value::Struct { id, .. } | Value::Enum { id, .. } | Value::Array { id, .. } => {
+                Some(*id)
+            }
+            Value::Bool(_)
+            | Value::Int(_)
+            | Value::Uint(_)
+            | Value::F32(_)
+            | Value::F64(_)
+            | Value::Uninit => None,
+        };
+        if let Some(id) = id {
+            self.drop_trace.push(id);
+        }
+    }
+
     fn collection_info_for_type(&self, ty: Type) -> Result<CollectionInfo, RunError> {
         let Type::Struct(symbol) = ty else {
             return Err(RunError::Internal(format!(
@@ -1547,6 +1580,8 @@ impl<'a, 'i> Runner<'a, 'i> {
             if some.payload.len() == 1
                 && some.payload[0].ty == payload
                 && enumeration.variants[none_index].payload.is_empty()
+                && enumeration.name.starts_with("Option[")
+                && enumeration.name.ends_with(']')
                 && !enumeration.name.starts_with("user.")
             {
                 return Ok((enumeration.symbol, none_index, some_index));
@@ -2162,7 +2197,13 @@ impl<'a, 'i> Runner<'a, 'i> {
                         values,
                         ..
                     }) => match info.kind {
-                        yom_types::CollectionKind::List => std::mem::take(elements),
+                        yom_types::CollectionKind::List => {
+                            // Clear drops in reverse storage order, matching
+                            // List drop and the native runtime's clear path.
+                            let mut drained = std::mem::take(elements);
+                            drained.reverse();
+                            drained
+                        }
                         yom_types::CollectionKind::Map | yom_types::CollectionKind::Set => {
                             let mut drained = Vec::new();
                             for index in (0..*capacity).rev() {
@@ -6552,13 +6593,15 @@ mod tests {
     use super::{DetailMode, HeapObject, RunError, Runner, Value};
     use crate::ir::{
         BasicBlock, CallTarget, Instruction, InstructionKind, LocalId, MirEnum, MirEnumField,
-        MirFunction, MirLocal, MirModule, MirVariant, Operand, ParamMode, Terminator,
+        MirFunction, MirLocal, MirModule, MirStruct, MirVariant, Operand, ParamMode, Terminator,
         TerminatorKind,
     };
     use std::ffi::OsString;
     use yom_resolve::SymbolId;
     use yom_source::{SourceId, SourceSpan};
-    use yom_types::{ConstValue, EnvOp, Layout, Primitive, Type};
+    use yom_types::{
+        CollectionInfo, CollectionKind, CollectionOp, ConstValue, EnvOp, Layout, Primitive, Type,
+    };
 
     fn empty_module() -> MirModule {
         MirModule {
@@ -10592,5 +10635,114 @@ mod tests {
             }
             assert_json_balanced(&runner);
         }
+    }
+
+    #[test]
+    fn collection_clear_drops_list_elements_in_reverse_order() {
+        let string_ty = Type::primitive(Primitive::String);
+        let list_sym = SymbolId::from_index(0);
+        let info = CollectionInfo {
+            kind: CollectionKind::List,
+            arguments: vec![string_ty],
+        };
+        let module = MirModule {
+            structs: vec![MirStruct {
+                symbol: list_sym,
+                name: "List[string]".to_owned(),
+                fields: Vec::new(),
+                destruction_hook: None,
+                copyable: false,
+                collection: Some(info.clone()),
+                layout: Layout { size: 8, align: 8 },
+            }],
+            enums: Vec::new(),
+            functions: Vec::new(),
+            tests: Vec::new(),
+        };
+        let mut runner = make_runner(&module, &[]);
+        let first = runner.allocate(HeapObject::String("first".to_owned()));
+        let second = runner.allocate(HeapObject::String("second".to_owned()));
+        let third = runner.allocate(HeapObject::String("third".to_owned()));
+        let collection = runner.allocate(HeapObject::Collection {
+            info,
+            elements: vec![
+                Value::String(first),
+                Value::String(second),
+                Value::String(third),
+            ],
+            capacity: 4,
+            states: Vec::new(),
+            keys: Vec::new(),
+            values: Vec::new(),
+        });
+        let function = MirFunction {
+            symbol: Some(SymbolId::from_index(50)),
+            name: "main".to_owned(),
+            params: Vec::new(),
+            locals: vec![MirLocal {
+                ty: Type::Struct(list_sym),
+                name: "list".to_owned(),
+                span: Some(env_span()),
+                mutable: true,
+                is_param: false,
+                is_borrowed: false,
+                param_mode: ParamMode::Read,
+            }],
+            blocks: vec![BasicBlock {
+                instructions: Vec::new(),
+                terminator: Terminator {
+                    kind: TerminatorKind::Return { value: None },
+                    span: env_span(),
+                },
+                span: env_span(),
+            }],
+            return_type: Type::void(),
+            span: env_span(),
+            destruction_hook_for: None,
+        };
+        let mut locals = vec![Some(Value::Collection(collection))];
+        runner
+            .exec_collection_call(
+                &function,
+                &mut locals,
+                None,
+                CollectionOp::Clear,
+                None,
+                None,
+                false,
+                false,
+                &[Operand::Local(LocalId::from_index(0))],
+                &[Value::Collection(collection)],
+                env_span(),
+            )
+            .expect("list clear succeeds");
+        assert_eq!(
+            runner.drop_trace,
+            vec![third, second, first],
+            "List.clear must drop elements last-to-first"
+        );
+        let fourth = runner.allocate(HeapObject::String("fourth".to_owned()));
+        let fifth = runner.allocate(HeapObject::String("fifth".to_owned()));
+        match runner.heap.get_mut(&collection) {
+            Some(HeapObject::Collection {
+                elements, capacity, ..
+            }) => {
+                assert_eq!(*capacity, 4, "clear keeps capacity for reuse");
+                assert!(elements.is_empty(), "clear empties the list");
+                elements.push(Value::String(fourth));
+                elements.push(Value::String(fifth));
+            }
+            _ => panic!("cleared collection handle missing"),
+        }
+        runner.drop_trace.clear();
+        runner
+            .drop_value(Value::Collection(collection))
+            .expect("refilled list drops");
+        assert_eq!(
+            runner.drop_trace,
+            vec![collection, fifth, fourth],
+            "List drop and List.clear must use the same reverse order"
+        );
+        assert!(runner.heap.is_empty());
     }
 }

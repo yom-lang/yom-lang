@@ -25,6 +25,22 @@ impl Verifier {
             self.error(span, format!("`{op}` destination enum {symbol} is missing"));
             return;
         };
+        // A user enum that structurally resembles `None`/`Some` is not the
+        // compiler-known specialization interned by `intern_option`; its
+        // MIR name is unqualified or carries the `user.` namespace prefix.
+        if !enumeration.name.starts_with("Option[")
+            || !enumeration.name.ends_with(']')
+            || enumeration.name.starts_with("user.")
+        {
+            self.error(
+                span,
+                format!(
+                    "`{op}` destination enum `{}` is not a compiler-known canonical `Option[...]` shell",
+                    enumeration.name
+                ),
+            );
+            return;
+        }
         let none = enumeration.variants.iter().find(|v| v.name == "None");
         let some = enumeration.variants.iter().find(|v| v.name == "Some");
         let valid = none
