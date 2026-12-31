@@ -216,83 +216,19 @@ const YOM_KEYWORDS: &[&str] = &[
 
 /// C provider keywords (names.md section 5).
 const C_PROVIDER_KEYWORDS: &[&str] = &[
-    "auto",
-    "break",
-    "case",
-    "char",
-    "const",
-    "continue",
-    "default",
-    "do",
-    "double",
-    "else",
-    "enum",
-    "extern",
-    "float",
-    "for",
-    "goto",
-    "if",
-    "inline",
-    "int",
-    "long",
-    "register",
-    "restrict",
-    "return",
-    "short",
-    "signed",
-    "sizeof",
-    "static",
-    "struct",
-    "switch",
-    "typedef",
-    "union",
-    "unsigned",
-    "void",
-    "volatile",
-    "while",
+    "auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else",
+    "enum", "extern", "float", "for", "goto", "if", "inline", "int", "long", "register",
+    "restrict", "return", "short", "signed", "sizeof", "static", "struct", "switch", "typedef",
+    "union", "unsigned", "void", "volatile", "while",
 ];
 
 /// Rust provider keywords, including reserved-for-future words and
 /// `main` (names.md section 5).
 const RUST_PROVIDER_KEYWORDS: &[&str] = &[
-    "as",
-    "async",
-    "await",
-    "crate",
-    "dyn",
-    "false",
-    "fn",
-    "impl",
-    "in",
-    "let",
-    "loop",
-    "match",
-    "mod",
-    "move",
-    "mut",
-    "pub",
-    "ref",
-    "self",
-    "super",
-    "trait",
-    "true",
-    "type",
-    "unsafe",
-    "use",
-    "where",
-    "abstract",
-    "become",
-    "box",
-    "final",
-    "macro",
-    "override",
-    "priv",
-    "typeof",
-    "unsized",
-    "virtual",
-    "yield",
-    "try",
-    "main",
+    "as", "async", "await", "crate", "dyn", "false", "fn", "impl", "in", "let", "loop", "match",
+    "mod", "move", "mut", "pub", "ref", "self", "super", "trait", "true", "type", "unsafe", "use",
+    "where", "abstract", "become", "box", "final", "macro", "override", "priv", "typeof",
+    "unsized", "virtual", "yield", "try", "main",
 ];
 
 /// Stdint typedef names that the pattern below does not spell out.
@@ -302,12 +238,7 @@ fn is_reserved_typedef(name: &str) -> bool {
     if RESERVED_TYPEDEF_NAMES.contains(&name) {
         return true;
     }
-    let mut rest = name;
-    if let Some(stripped) = rest.strip_prefix('u') {
-        if stripped.starts_with("int") {
-            rest = stripped;
-        }
-    }
+    let rest = name.strip_prefix('u').unwrap_or(name);
     let Some(mut rest) = rest.strip_prefix("int") else {
         return false;
     };
@@ -317,7 +248,10 @@ fn is_reserved_typedef(name: &str) -> bool {
             break;
         }
     }
-    let digits = rest.bytes().take_while(|&byte| byte.is_ascii_digit()).count();
+    let digits = rest
+        .bytes()
+        .take_while(|&byte| byte.is_ascii_digit())
+        .count();
     digits > 0 && &rest[digits..] == "_t"
 }
 
@@ -369,19 +303,19 @@ fn check_callable_name(field: &str, name: &str, noun: &str) -> Result<(), String
              (Yom keyword `{name}`); publish a new descriptor with a renamed {noun}, \
              a regenerated provider symbol and provider function; no alias was created"
         ),
-        CallableNameRejection::ReservedPrefix => format!(
-            "field `{field}` `{name}` uses a reserved prefix (yni_, yni3_, yom_)"
-        ),
+        CallableNameRejection::ReservedPrefix => {
+            format!("field `{field}` `{name}` uses a reserved prefix (yni_, yni3_, yom_)")
+        }
         CallableNameRejection::ReservedTypedef => format!(
             "field `{field}` `{name}` is a reserved typedef name \
              (u?int(_fast|_least)?[0-9]+_t, intptr_t, uintptr_t, intmax_t or uintmax_t)"
         ),
-        CallableNameRejection::CProviderKeyword => format!(
-            "field `{field}` `{name}` is a C provider keyword"
-        ),
-        CallableNameRejection::RustProviderKeyword => format!(
-            "field `{field}` `{name}` is a Rust provider keyword"
-        ),
+        CallableNameRejection::CProviderKeyword => {
+            format!("field `{field}` `{name}` is a C provider keyword")
+        }
+        CallableNameRejection::RustProviderKeyword => {
+            format!("field `{field}` `{name}` is a Rust provider keyword")
+        }
     })
 }
 
@@ -1166,8 +1100,7 @@ mod tests {
              \"artifact\":{{\"path\":\"artifact.a\",\"sha256\":\"{}\"}},\
              \"exports\":{}}}",
             serde_json::to_string(package).expect("package quotes"),
-            serde_json::to_string(crate::target::DEFAULT_TARGET.triple())
-                .expect("target quotes"),
+            serde_json::to_string(crate::target::DEFAULT_TARGET.triple()).expect("target quotes"),
             sha256_hex(b"native artifact"),
             exports_object,
         );
@@ -1181,11 +1114,11 @@ mod tests {
         // Direct validator coverage for names a Yom source cannot
         // import (Yom keywords and shape violations included). The
         // corpus is test-only: production validation never reads it.
-        let corpus_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../native-lab/sdk/yni/names.json");
+        let corpus_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../native-lab/sdk/yni/names.json");
         let corpus_text = fs::read_to_string(&corpus_path).expect("shared names corpus reads");
-        let corpus: serde_json::Value = serde_json::from_str(&corpus_text)
-            .expect("shared names corpus parses");
+        let corpus: serde_json::Value =
+            serde_json::from_str(&corpus_text).expect("shared names corpus parses");
         let rejected = corpus["rejected"]
             .as_array()
             .expect("shared names corpus rejected list");
@@ -1243,13 +1176,9 @@ mod tests {
             let root = native_validator_root(label);
             let descriptor_path = write_native_descriptor(&root, "bytecount", exports_object);
             let mut sources = SourceMap::new();
-            let package = validate_native_package(
-                &root,
-                &descriptor_path,
-                "bytecount",
-                &mut sources,
-            )
-            .expect("valid descriptor validates");
+            let package =
+                validate_native_package(&root, &descriptor_path, "bytecount", &mut sources)
+                    .expect("valid descriptor validates");
             let projection: Vec<(String, Vec<&str>, String, String)> = package
                 .exports
                 .iter()
@@ -1310,13 +1239,8 @@ mod tests {
             let root = native_validator_root(&format!("first-error-{index}"));
             let descriptor_path = write_native_descriptor(&root, "bytecount", exports_object);
             let mut sources = SourceMap::new();
-            let error = validate_native_package(
-                &root,
-                &descriptor_path,
-                "bytecount",
-                &mut sources,
-            )
-            .expect_err("invalid exports must reject");
+            let error = validate_native_package(&root, &descriptor_path, "bytecount", &mut sources)
+                .expect_err("invalid exports must reject");
             errors.push(error);
             let _ = fs::remove_dir_all(&root);
         }

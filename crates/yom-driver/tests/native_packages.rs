@@ -298,8 +298,7 @@ fn load_names_corpus() -> NamesCorpus {
         .join("names.json");
     let text = fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("names corpus reads ({}): {error}", path.display()));
-    let value: serde_json::Value = serde_json::from_str(&text)
-        .expect("shared names corpus parses");
+    let value: serde_json::Value = serde_json::from_str(&text).expect("shared names corpus parses");
     let string_list = |field: &str| -> Vec<String> {
         value[field]
             .as_array()
@@ -337,16 +336,10 @@ fn load_names_corpus() -> NamesCorpus {
 }
 
 fn assert_name_rejection(message: &str, name: &str, reason: &str, context: &str) {
-    assert!(
-        message.contains(reason),
-        "{context} {name:?}: {message}"
-    );
+    assert!(message.contains(reason), "{context} {name:?}: {message}");
     for fragment in NAME_REASON_FRAGMENTS {
         if *fragment != reason {
-            assert!(
-                !message.contains(fragment),
-                "{context} {name:?}: {message}"
-            );
+            assert!(!message.contains(fragment), "{context} {name:?}: {message}");
         }
     }
     if reason == "Yom keyword" {
@@ -360,10 +353,7 @@ fn assert_name_rejection(message: &str, name: &str, reason: &str, context: &str)
             "regenerated",
             "no alias",
         ] {
-            assert!(
-                message.contains(fragment),
-                "{context} {name:?}: {message}"
-            );
+            assert!(message.contains(fragment), "{context} {name:?}: {message}");
         }
     }
 }
@@ -1356,7 +1346,10 @@ fn names_corpus_lexes_with_the_integrated_keyword_table() {
     assert_eq!(corpus.yom_keywords.len(), 31);
     let mut seen = std::collections::HashSet::new();
     for keyword in &corpus.yom_keywords {
-        assert!(seen.insert(keyword.as_str()), "duplicate corpus keyword {keyword:?}");
+        assert!(
+            seen.insert(keyword.as_str()),
+            "duplicate corpus keyword {keyword:?}"
+        );
         let found = yom_lexer::Keyword::lookup(keyword)
             .unwrap_or_else(|| panic!("lexer parity: {keyword:?} must be a Yom keyword"));
         assert_eq!(found.as_str(), keyword.as_str());
@@ -1506,7 +1499,11 @@ fn descriptor_rejects_noncallable_corpus_names_for_both_roles() {
     for (name, reason) in &corpus.rejected {
         write_text(&fixture.descriptor_path, &descriptor_for("bytecount", name));
         let checked = check_file(&fixture.source);
-        assert!(!checked.internal, "export {name:?}: {:?}", checked.diagnostics);
+        assert!(
+            !checked.internal,
+            "export {name:?}: {:?}",
+            checked.diagnostics
+        );
         let diagnostic = e2024_diagnostic(&checked.diagnostics, "descriptor export");
         assert!(
             diagnostic.message.contains(&format!("exports.{name}")),
@@ -1523,7 +1520,11 @@ fn descriptor_rejects_noncallable_corpus_names_for_both_roles() {
     for (name, reason) in &corpus.rejected {
         write_text(&fixture.descriptor_path, &descriptor_for(name, "ok"));
         let checked = check_file(&fixture.source);
-        assert!(!checked.internal, "package {name:?}: {:?}", checked.diagnostics);
+        assert!(
+            !checked.internal,
+            "package {name:?}: {:?}",
+            checked.diagnostics
+        );
         let diagnostic = e2024_diagnostic(&checked.diagnostics, "descriptor package");
         assert!(
             diagnostic.message.contains("package"),
@@ -1562,18 +1563,37 @@ fn descriptor_rejects_noncallable_corpus_names_for_both_roles() {
     ];
     let mut first_errors = Vec::new();
     for exports_object in bad_exports {
-        write_text(&fixture.descriptor_path, &descriptor_with_exports(exports_object));
+        write_text(
+            &fixture.descriptor_path,
+            &descriptor_with_exports(exports_object),
+        );
         let checked = check_file(&fixture.source);
         let diagnostic = e2024_diagnostic(&checked.diagnostics, "reversed exports");
         first_errors.push(diagnostic.message.clone());
     }
     assert_eq!(first_errors.len(), 2);
     assert_eq!(first_errors[0], first_errors[1]);
-    assert!(first_errors[0].contains("exports.requires"), "{}", first_errors[0]);
-    assert!(!first_errors[0].contains("exports.test"), "{}", first_errors[0]);
-    assert_name_rejection(&first_errors[0], "requires", "Yom keyword", "reversed export");
+    assert!(
+        first_errors[0].contains("exports.requires"),
+        "{}",
+        first_errors[0]
+    );
+    assert!(
+        !first_errors[0].contains("exports.test"),
+        "{}",
+        first_errors[0]
+    );
+    assert_name_rejection(
+        &first_errors[0],
+        "requires",
+        "Yom keyword",
+        "reversed export",
+    );
 
-    write_text(&fixture.descriptor_path, &descriptor_with_exports(bad_exports[0]));
+    write_text(
+        &fixture.descriptor_path,
+        &descriptor_with_exports(bad_exports[0]),
+    );
     let checked = check_file(&fixture.source);
     let diagnostic = e2024_diagnostic(&checked.diagnostics, "descriptor export");
     let span = diagnostic.span.expect("E2024 carries the import span");
@@ -1583,14 +1603,21 @@ fn descriptor_rejects_noncallable_corpus_names_for_both_roles() {
     let built = build_file(&fixture.source, &executable);
     assert!(built.has_errors(), "{:?}", built.diagnostics);
     assert!(!built.internal, "{:?}", built.diagnostics);
-    assert!(has_code(&built.diagnostics, "E2024"), "{:?}", built.diagnostics);
+    assert!(
+        has_code(&built.diagnostics, "E2024"),
+        "{:?}",
+        built.diagnostics
+    );
     assert_eq!(built.artifact, None);
     assert!(!executable.exists(), "no artifact may be produced");
 
     let duplicate_exports = "{\"requires\":{\"symbol\":\"yni_bytecount_v1_requires\",\
         \"profile\":[\"int\"]},\
         \"requires\":{\"symbol\":\"yni_bytecount_v1_requires\",\"profile\":[\"int\"]}}";
-    write_text(&fixture.descriptor_path, &descriptor_with_exports(duplicate_exports));
+    write_text(
+        &fixture.descriptor_path,
+        &descriptor_with_exports(duplicate_exports),
+    );
     let checked = check_file(&fixture.source);
     let diagnostic = e2024_diagnostic(&checked.diagnostics, "duplicate export");
     assert!(
@@ -1599,8 +1626,8 @@ fn descriptor_rejects_noncallable_corpus_names_for_both_roles() {
         diagnostic.message
     );
 
-    let wrong_symbol = descriptor_for("bytecount", "ok")
-        .replace("yni_bytecount_v1_ok", "yni_bytecount_v2_ok");
+    let wrong_symbol =
+        descriptor_for("bytecount", "ok").replace("yni_bytecount_v1_ok", "yni_bytecount_v2_ok");
     write_text(&fixture.descriptor_path, &wrong_symbol);
     let checked = check_file(&fixture.source);
     let diagnostic = e2024_diagnostic(&checked.diagnostics, "wrong symbol");
