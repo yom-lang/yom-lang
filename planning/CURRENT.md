@@ -13,7 +13,8 @@ passed independent interface review at `c3d4fc7` and entered delivery review:
 [F instrumentation](native/F12-04.json). Alpha 5 `1918f5d` introduces project
 type merging; `git merge-tree` with `62c56ff` conflicts in `pipeline.rs`.
 The 31-case CLI/SDK runner [passed Linux and Windows](https://github.com/yom-lang/yom-lang/actions/runs/52913890423)
-at `97cf097`. The five design handoffs are at `743fb7d` and `2469570`.
+at `97cf097` and passed independent review. [Editor baseline](native/F01-01E.json)
+is pending interface review. The five design handoffs are at `743fb7d` and `2469570`.
 
 [YNI-01](native/YNI-01.json) mixed native
 signatures passed Linux and Windows qualification and independent review.

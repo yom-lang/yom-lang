@@ -1,0 +1,16 @@
+{
+  "id":"F01-01E","title":"Freeze trusted editor native-import rejection","status":"pending","phase":4,"required_phase_gate":"P3","dependencies":["F01-01"],"base":"33676b6","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "specifications":["planning/native/foundation/execution.md","planning/native/foundation/F01.md","planning/native/foundation/F10.md","docs/ADR-034.md"],
+  "scope":["Lane A on ni/yni: exercise the historical trusted editor rejection directly in the driver integration suite. Capture the source-package control first."],
+  "out_of_scope":["Production changes, descriptor projection, artifact validation, F10 parity, provider preparation, modifying the 31 frozen vectors."],
+  "allowed_files":["crates/yom-driver/tests/editor.rs"],
+  "inputs":["crates/yom-driver/tests/editor.rs: write_workspace, WorkspaceFixture and workspace_exporter_overlay_attributes_definition_hover_and_signature","crates/yom-driver/src/modules.rs:1269-1285","crates/yom-driver/tests/native_packages.rs: NATIVE_MANIFEST"],
+  "fixtures":[
+    "editor-source: write_workspace(\"native-baseline\", \"import arithmetic\\n\\nfn main():\\n    print(arithmetic.answer(41))\\n\", \"pub fn answer(value: int) -> int:\\n    return value\\n\"). Use roots [app,lib], sole open document (app_main, same text, version 1), cursor two bytes into answer. Require successful project analysis, no diagnostics and definition in canonical lib entry.",
+    "editor-native: same fixture, remove lib entry and overwrite lib/yom.toml with NATIVE_MANIFEST substituting arithmetic for bytecount; no descriptor or provider present. Repeat analyze_workspace with identical arguments. Require successful project query and exactly one error E2024 at app/main byte range [0,17) covering import arithmetic, message 'native package `arithmetic` is not supported by editor queries yet; remove the native dependency or use `yom check`/`yom build`', no related spans or preserved source definition. Clean up fixture."
+  ],
+  "deliverables":["One Rust integration test workspace_native_import_baseline exercising both named states; no extra process or provider required."],
+  "acceptance_criteria":["01a/b editor supplement: repeat with fresh fixture twice, same normalized outcomes, no fallback. Test exits 0, no program output or produced artifacts; runtime counters not applicable to in-process queries. No timing assertion; existing ni-compiler 45-minute job timeout. Preserve historical oracle in this order for future F10 promotion."],
+  "validation_commands":["rbuild cargo test --locked -p yom-driver --test editor workspace_native_import_baseline -- --exact","rbuild cargo test --locked -p yom-driver --test editor","rbuild --profile check","ni-compiler.yml on Linux and Windows"],
+  "rollback":"Revert the editor test alone. No production or phase gate change."
+}
