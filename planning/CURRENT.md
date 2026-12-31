@@ -23,6 +23,16 @@ Predicates over symbolic values and general bodies remain gated.
 [P4.04](phase-04/P4.04.json) trait declarations are in progress: parser,
 resolver and checker accept method signatures, generic traits, supertraits
 and validate reserved names, cycles and conflicting inherited signatures.
+[P4.19](phase-04/P4.19.json) and [P4.20](phase-04/P4.20.json) are implemented
+at `68b6226` and independently accepted: trait contracts are type-checked
+universally, effective contracts combine inherited requires/ensures with
+additive implementation ensures, matching clauses are deduplicated, strengthened
+or added requires are rejected (`E2029`), and inherited checks run once in
+concrete and generic MIR with trait spans and concrete implementation names.
+Final gate (`20261231T090314Z-b7c6ee47577a`), focused release
+(`20261231T090314Z-e5871955a2fc`) and
+[Windows/Linux native conformance](https://github.com/yom-lang/yom-lang/actions/runs/52936191192)
+(Linux 163890840250, Windows 163890840707, comparison 163898327238) passed.
 [P4.05](phase-04/P4.05.json) trait declarations, concrete/generic trait
 implementations, primitive and user-enum receivers, and module-qualified
 cross-package project types/traits/bounds are implemented at `859ec98`, with
