@@ -4623,9 +4623,11 @@ mod tests {
                 "import model\n",
                 "import facade\n\n",
                 "fn show(valid: bool):\n",
+                "    let base = live_allocations()\n",
                 "    let outcome: Result[model.Image, model.ImageError] = facade.load(valid)\n",
                 "    match outcome:\n",
                 "        case Result.Ok(image):\n",
+                "            assert live_allocations() - base == 3\n",
                 "            print(image.width)\n",
                 "            print(buffer_len(image.pixels))\n",
                 "            print(buffer_get(image.pixels, 0))\n",
@@ -4661,7 +4663,10 @@ mod tests {
             ExecutionOutcome::Exited { code: 0 },
             "02a: interpreter exit"
         );
-        assert_eq!(interpreted.stdout, "2\n2\n0\n255\n0\n-1\n0\n", "02a: interpreter");
+        assert_eq!(
+            interpreted.stdout, "2\n2\n0\n255\n0\n-1\n0\n",
+            "02a: interpreter"
+        );
         let executable = project.root.join(inherited_area_executable_name());
         let built = build_file(&project.app_source, &executable);
         assert!(
@@ -4674,7 +4679,11 @@ mod tests {
             .output()
             .expect("02a: native executable runs");
         assert_eq!(native.status.code(), Some(0), "02a: native exit");
-        assert_eq!(native.stdout, b"2\n2\n0\n255\n0\n-1\n0\n".to_vec(), "02a: native");
+        assert_eq!(
+            native.stdout,
+            b"2\n2\n0\n255\n0\n-1\n0\n".to_vec(),
+            "02a: native"
+        );
         assert!(native.stderr.is_empty(), "02a: native stderr");
     }
 
@@ -4708,7 +4717,11 @@ mod tests {
             ),
         );
         let analysis = analyze_path(&project.app_source);
-        assert!(!analysis.internal, "02a negative: {:?}", analysis.diagnostics);
+        assert!(
+            !analysis.internal,
+            "02a negative: {:?}",
+            analysis.diagnostics
+        );
         assert!(analysis.verified.is_none(), "02a negative: no verified MIR");
         assert!(
             analysis

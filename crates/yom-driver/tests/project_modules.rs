@@ -1141,7 +1141,12 @@ fn public_nominal_02b_shadow_and_reorder_mismatches() {
             assert!(!built.internal, "{argument}: {:?}", built.diagnostics);
             assert_eq!(built.artifact, None, "{argument}: no artifact");
             assert!(!executable.exists(), "{argument}: no executable file");
-            assert_eq!(built.diagnostics.len(), 1, "{argument}: {:?}", built.diagnostics);
+            assert_eq!(
+                built.diagnostics.len(),
+                1,
+                "{argument}: {:?}",
+                built.diagnostics
+            );
             let diagnostic = &built.diagnostics[0];
             assert_eq!(diagnostic.code, DiagnosticCode::TYPE_MISMATCH, "{argument}");
             assert_eq!(
