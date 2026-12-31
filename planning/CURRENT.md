@@ -38,11 +38,18 @@ review at `0967bac`, all 10 remote Linux controls and [both CI hosts](https://gi
 at `484623a`. Independent implementation review passed; paired collection remains outstanding.
 [Generic contract selector relocation](native/F05-03A.json) passed the red/green
 HIR regression and [typed grant and marker controls](native/F03-02A.json)
-passed focused verification. Both are in qualification.
+passed focused verification. Both passed independent implementation review
+and are in qualification at `9be9995`.
 Alpha `68b6226` adds trait contract checking and lowering; its simulation
 with `f14aece` still conflicts only in `pipeline.rs` (tree
 `f1fd570bb9be1675f4318026399c6b156b2a36d2`). Reconcile inherited clause
 provenance and selector handling before integrated acceptance.
+Alpha `cc7c62c` records P4.19–20 acceptance; simulation with `9be9995`
+still conflicts only in `pipeline.rs` (tree `7d994fe50ed327c9e5589b8dcd7a71cd1f53a72b`).
+For 05d, distinguish the synthetic HIR failure from source reachability:
+the old lowering passed `None` for the generic return type. Alpha `68b6226`
+resolves it before lowering selectors. Cross-module source execution, inherited
+guards, predicate counts and payload cleanup still need integrated evidence.
 
 [YNI-01](native/YNI-01.json) mixed native
 signatures passed Linux and Windows qualification and independent review.

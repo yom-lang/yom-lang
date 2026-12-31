@@ -1,6 +1,7 @@
 {
   "id":"F03-02A","title":"Pin typed foreign grant rejection and overlapping mutable marker rejection","phase":4,"required_phase_gate":"P3","status":"testing","dependencies":["F01-01","F02-01","F02-01A"],"base":"f14aece","alpha":"68b6226","owner":"Lead","review_required":true,
   "handoff":"YomYNI01 foreign_calls 20261231T100010Z-7aad954fdccf passed 9, manual benchmark ignored; fmt 20261231T095936Z-a196859fa850.",
+  "review":"Independent implementation ACCEPT 9be9995. Verifier-only signed controls and structural marker rejection.",
   "evidence":["Independent interface ACCEPT cd46f8d; ready then dispatched to Lead."],
   "specifications":["planning/native/foundation/execution.md","planning/native/foundation/identity.md","planning/native/foundation/identity-alpha-delta.md","docs/ADR-036.md"],
   "scope":["03b verifier-only controls for the current all-read foreign ABI. Exercise the actual typed grant path, isolating wrong identity, wrong signature and overlapping mutable markers."],
