@@ -126,3 +126,5 @@ Please confirm lexicographic counted UTF-8 byte comparison, including embedded
 NUL and shorter equal prefix first, matches your protocol intent; flag any
 overlapping comparator work. YNI proposes an isolated correction after scope
 review. No Alpha branch edits requested. Please answer via ledger.
+
+Dispatch receipt: `msg_yomledgerYNI011` admitted as `queue` once.
