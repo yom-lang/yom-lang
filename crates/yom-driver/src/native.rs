@@ -762,8 +762,7 @@ fn build_native_plan(
                 "field `exports.{name}.symbol` must match yom_[a-z][a-z0-9_]*_v1_count, got `{symbol}`"
             ));
         }
-        if expect_string(&export.profile, &format!("exports.{name}.profile"))? != NATIVE_PROFILE
-        {
+        if expect_string(&export.profile, &format!("exports.{name}.profile"))? != NATIVE_PROFILE {
             return Err(format!(
                 "field `exports.{name}.profile` must be exactly `{NATIVE_PROFILE}`"
             ));
@@ -806,9 +805,7 @@ fn build_native_plan(
                 .and_then(|v| u32::try_from(v).ok())
                 .unwrap_or(0);
             yom_mir::ForeignSignature::owned(&params, result, capacity).ok_or_else(|| {
-                format!(
-                    "exports.{name}: expected 1–4 parameters and integer capacity 1–16777216"
-                )
+                format!("exports.{name}: expected 1–4 parameters and integer capacity 1–16777216")
             })?
         } else {
             yom_mir::ForeignSignature::signed(&params).ok_or_else(invalid)?
@@ -1408,9 +1405,15 @@ mod tests {
             let _ = fs::remove_dir_all(&root);
         }
         assert_eq!(signatures[0], yom_mir::ForeignSignature::LegacyCount);
-        assert!(matches!(signatures[1], yom_mir::ForeignSignature::Signed(_)));
+        assert!(matches!(
+            signatures[1],
+            yom_mir::ForeignSignature::Signed(_)
+        ));
         for signature in &signatures {
-            assert_eq!(signature.params().to_vec(), vec![yom_types::Primitive::String]);
+            assert_eq!(
+                signature.params().to_vec(),
+                vec![yom_types::Primitive::String]
+            );
             assert_eq!(signature.result(), yom_types::Primitive::Int);
             assert_eq!(signature.capacity(), None);
         }
@@ -1422,8 +1425,7 @@ mod tests {
         let root = native_validator_root("plan-schema2-mix");
         let exports_object = "{\"mix\":{\"symbol\":\"yni_bytecount_v1_mix\",\
             \"profile\":[\"int\",\"string\",\"int\"]}}";
-        let descriptor_path =
-            write_native_plan_descriptor(&root, 2, &digest, exports_object);
+        let descriptor_path = write_native_plan_descriptor(&root, 2, &digest, exports_object);
         let mut sources = SourceMap::new();
         let package = validate_native_package(&root, &descriptor_path, "bytecount", &mut sources)
             .expect("valid mix descriptor validates");
@@ -1447,8 +1449,7 @@ mod tests {
         for (index, capacity) in [4, 1, 16_777_216].iter().enumerate() {
             let root = native_validator_root(&format!("plan-schema3-accept-{index}"));
             let exports_object = template.replace("{capacity}", &capacity.to_string());
-            let descriptor_path =
-                write_native_plan_descriptor(&root, 3, &digest, &exports_object);
+            let descriptor_path = write_native_plan_descriptor(&root, 3, &digest, &exports_object);
             let mut sources = SourceMap::new();
             let package =
                 validate_native_package(&root, &descriptor_path, "bytecount", &mut sources)
@@ -1466,8 +1467,7 @@ mod tests {
         for (index, capacity) in [0, 16_777_217].iter().enumerate() {
             let root = native_validator_root(&format!("plan-schema3-reject-{index}"));
             let exports_object = template.replace("{capacity}", &capacity.to_string());
-            let descriptor_path =
-                write_native_plan_descriptor(&root, 3, &digest, &exports_object);
+            let descriptor_path = write_native_plan_descriptor(&root, 3, &digest, &exports_object);
             let mut sources = SourceMap::new();
             sources.add_file("preseeded.yom", "fn preseeded():\n");
             let before = native_plan_snapshot(&sources);
@@ -1489,8 +1489,7 @@ mod tests {
         let root = native_validator_root("plan-schema4");
         let exports_object =
             "{\"count\":{\"symbol\":\"yni_bytecount_v1_count\",\"profile\":[\"string\"]}}";
-        let descriptor_path =
-            write_native_plan_descriptor(&root, 4, &digest, exports_object);
+        let descriptor_path = write_native_plan_descriptor(&root, 4, &digest, exports_object);
         let mut sources = SourceMap::new();
         sources.add_file("preseeded.yom", "fn preseeded():\n");
         let before = native_plan_snapshot(&sources);
@@ -1578,8 +1577,8 @@ mod tests {
     #[test]
     fn native_plan_rejects_duplicate_and_unknown_keys() {
         let digest = sha256_hex(b"native artifact");
-        let target = serde_json::to_string(crate::target::DEFAULT_TARGET.triple())
-            .expect("target quotes");
+        let target =
+            serde_json::to_string(crate::target::DEFAULT_TARGET.triple()).expect("target quotes");
         let valid_export = "\"a\":{\"symbol\":\"yni_bytecount_v1_a\",\"profile\":[\"int\"]}";
         let valid_exports = format!("{{{valid_export}}}");
         let duplicate_exports = format!("{{{valid_export},{valid_export}}}");
@@ -1649,7 +1648,10 @@ mod tests {
         };
         let build = |reverse: bool| {
             let mut exports = vec![
-                ("a".to_owned(), export("yni_bytecount_v1_a", serde_json::json!(["int"]))),
+                (
+                    "a".to_owned(),
+                    export("yni_bytecount_v1_a", serde_json::json!(["int"])),
+                ),
                 (
                     "b".to_owned(),
                     export("yni_bytecount_v1_b", serde_json::json!(["string", "int"])),
@@ -1660,10 +1662,10 @@ mod tests {
             }
             exports
         };
-        let forward = build_native_plans(2, "bytecount", &build(false))
-            .expect("valid exports build plans");
-        let reverse = build_native_plans(2, "bytecount", &build(true))
-            .expect("valid exports build plans");
+        let forward =
+            build_native_plans(2, "bytecount", &build(false)).expect("valid exports build plans");
+        let reverse =
+            build_native_plans(2, "bytecount", &build(true)).expect("valid exports build plans");
         assert_eq!(forward, reverse);
         assert_eq!(forward.len(), 2);
         assert_eq!(forward[0].name, "a");
@@ -1692,8 +1694,7 @@ mod tests {
         let mut outcomes = Vec::new();
         for (index, exports_object) in orders.iter().enumerate() {
             let root = native_validator_root(&format!("plan-success-{index}"));
-            let descriptor_path =
-                write_native_plan_descriptor(&root, 2, &digest, exports_object);
+            let descriptor_path = write_native_plan_descriptor(&root, 2, &digest, exports_object);
             let mut sources = SourceMap::new();
             sources.add_file("preseeded.yom", "fn preseeded():\n");
             let package =
@@ -1711,8 +1712,14 @@ mod tests {
             outcomes[0],
             vec![
                 ("preseeded.yom".to_owned(), "fn preseeded():\n".to_owned()),
-                ("__native_bytecount_a_0".to_owned(), "yni_bytecount_v1_a".to_owned()),
-                ("__native_bytecount_b_1".to_owned(), "yni_bytecount_v1_b".to_owned()),
+                (
+                    "__native_bytecount_a_0".to_owned(),
+                    "yni_bytecount_v1_a".to_owned()
+                ),
+                (
+                    "__native_bytecount_b_1".to_owned(),
+                    "yni_bytecount_v1_b".to_owned()
+                ),
             ]
         );
     }
@@ -1723,8 +1730,7 @@ mod tests {
         let wrong_digest = "0".repeat(64);
         let exports_object = "{\"a\":{\"symbol\":\"yni_bytecount_v1_a\",\"profile\":[\"int\"]},\
             \"z\":{\"symbol\":\"yni_bytecount_v1_wrong\",\"profile\":[\"int\"]}}";
-        let descriptor_path =
-            write_native_plan_descriptor(&root, 2, &wrong_digest, exports_object);
+        let descriptor_path = write_native_plan_descriptor(&root, 2, &wrong_digest, exports_object);
         let mut sources = SourceMap::new();
         sources.add_file("preseeded.yom", "fn preseeded():\n");
         let before = native_plan_snapshot(&sources);
