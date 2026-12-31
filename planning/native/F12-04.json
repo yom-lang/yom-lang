@@ -1,0 +1,10 @@
+{
+  "id":"F12-04","status":"ready","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "specifications":["foundation/F12.md","foundation/F09.md"],
+  "scope":"Lane F design only. Full PNG instrumentation and failure injection protocol independent of normal archives.",
+  "allowed_files":["planning/native/foundation/instrumentation.md"],
+  "inputs":["native-lab/png/check.py","native-lab/png/provider.c","native-lab/png/probe.c"],
+  "acceptance_criteria":"12c per-object coverage evidence, clean build isolation, acquisition and conversion failure oracle and platform limitations.",
+  "validation_commands":["Independent source review against actual build inputs and cleanup paths."],
+  "rollback":"Withdraw protocol before instrumentation changes."
+}

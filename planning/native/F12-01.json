@@ -1,0 +1,10 @@
+{
+  "id":"F12-01","status":"ready","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "specifications":["foundation/F12.md"],
+  "scope":"Lane E design only. Map actual build recipes to CRT and archive qualification checks.",
+  "allowed_files":["planning/native/foundation/portability.md"],
+  "inputs":["native-lab/{png,zlib,http_body}/check.py","crates/yom-driver/src/linker.rs",".agents/skills/yom-yni/qualification.md"],
+  "acceptance_criteria":"12a/b expected directives, private code/data collision cases, exact preparation and clean consumer separation. Distinguish source flags from measured objects.",
+  "validation_commands":["Independent source and prior CI evidence review."],
+  "rollback":"Withdraw proposal; no flags changed."
+}

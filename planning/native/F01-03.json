@@ -1,0 +1,10 @@
+{
+  "id":"F01-03","status":"ready","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "specifications":["foundation/F01.md","foundation/F11.md","foundation/execution.md"],
+  "scope":"Lane B design only. Pin paired verifier and output-memory measurement protocol.",
+  "inputs":["benchmarks/yni_verifier.py",".github/workflows/yni-verifier.yml","crates/yom-runtime/src/runtime.c"],
+  "allowed_files":["planning/native/foundation/measurement.md"],
+  "acceptance_criteria":"Specify raw fields, units, sample pairing, noise, missing data, 01c/d and 11a/b/c golden arithmetic. No timing claims.",
+  "validation_commands":["Independent trace from existing benchmark to proposed raw records; recompute examples. No executable changes."],
+  "rollback":"Withdraw design before workflow changes."
+}

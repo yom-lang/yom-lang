@@ -1,0 +1,10 @@
+{
+  "id":"F08-01","status":"ready","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "specifications":["foundation/F08.md","foundation/F10.md"],
+  "scope":"Lane D design only. Keyword and editor expectation matrix before SDK changes.",
+  "allowed_files":["planning/native/foundation/names.md"],
+  "inputs":["Both lexer keyword tables","native-lab/sdk/yni/generate.py","driver native and editor loaders"],
+  "acceptance_criteria":"Inventory hard and contextual names, separate provider naming, direct and transitive query outcomes and 08a/10a-c negative controls. No production edits.",
+  "validation_commands":["Independent comparison against lexer, SDK and descriptor paths."],
+  "rollback":"Withdraw matrix without changing baseline."
+}

@@ -5,8 +5,12 @@ The [Lead readiness audit](native/lead-audit-2026-12-31.md) records the
 compiler, verifier, conversion, library and ABI gaps and proposed exit gates.
 The [15 foundation work orders](native/foundation/README.md) and
 [parallel delivery board](native/foundation/dispatch.md) group related fixes,
-define independent lanes and specify integration gates. All are pending;
-no new implementation order has been dispatched.
+define independent lanes and specify integration gates. Six opening slices
+submitted for interface review: [A baseline](native/F01-01.json),
+[B measurements](native/F01-03.json), [C Alpha 5 reconciliation](native/F02-01.json),
+[D names](native/F08-01.json), [E portability](native/F12-01.json) and
+[F instrumentation](native/F12-04.json). Alpha 5 `1918f5d` introduces project
+type merging; `git merge-tree` with `62c56ff` conflicts in `pipeline.rs`.
 
 [YNI-01](native/YNI-01.json) mixed native
 signatures passed Linux and Windows qualification and independent review.

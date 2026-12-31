@@ -1,0 +1,13 @@
+{
+  "id":"F01-01","phase":4,"required_phase_gate":"P3","status":"ready","dependencies":["YNI-07A"],
+  "owner":"Lead","base":"62c56ff","alpha":"1918f5d","review_required":true,
+  "specifications":["foundation/F01.md","foundation/execution.md","lead-audit-2026-12-31.md"],
+  "scope":"Lane A. First runner slice only: CLI check and SDK validate audit cases, no runtime or editor execution. Independent interface verdict before implementation.",
+  "allowed_files":["native-lab/foundation/check.py","native-lab/foundation/cases/F01/audit.json","native-lab/foundation/test_check.py",".github/workflows/ni-compiler.yml"],
+  "inputs":"Sibling manifests from audit; separate local controls and used exports. Current compiler debug binary and SDK only.",
+  "deliverables":"Python 3.11 standard library runner --order F01 or --all. Separate ordered source and expected maps keyed by stable ID; verify exact inventory, status, stdout bytes and diagnostic codes plus primary path/line/column, SDK accept/reject. Record both hosts with explicit non-applicable fields for check-only operations. Canonical JSON stdout, nonzero on mismatch.",
+  "fixtures":"Four conversions, seven package shapes with seven local controls, keyword syntax, binary file, resource, contract, image, error, list, qualified, generic and four SDK cases = 31.",
+  "acceptance_criteria":"01a mutation tests for missing case, byte change, timeout, invalid selection; 01b two temp roots identical. Fail unexpected errors. Preserve baseline separately. Full F01 including editor and runtime remains pending.",
+  "validation_commands":["rbuild cargo build --locked -p yom-cli","rbuild python3 native-lab/foundation/test_check.py","rbuild python3 native-lab/foundation/check.py --all","rbuild --profile check","ni-compiler.yml both hosts"],
+  "rollback":"Revert runner and workflow step together. No production changes."
+}

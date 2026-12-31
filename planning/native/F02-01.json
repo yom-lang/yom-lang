@@ -1,0 +1,10 @@
+{
+  "id":"F02-01","status":"ready","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "specifications":["foundation/F02.md","foundation/F03.md","foundation/F05.md","../../docs/ADR-032.md","../../docs/ADR-039.md"],
+  "scope":"Lane C design only. Reconcile Alpha 5 module merge with public identity, loan/drop and inherited clause requirements.",
+  "allowed_files":["planning/native/foundation/identity.md"],
+  "inputs":["1918f5d driver module merge and tests","62c56ff driver pipeline, verifier and HIR"],
+  "acceptance_criteria":"Locate conflict and propose single integration path. Map 02a-e, 03b-c, 05a-c to preserved vs missing behavior. Include independent nominal and ownership counterexamples. No branch merge.",
+  "validation_commands":["git merge-tree --write-tree --name-only 1918f5d 62c56ff","Independent source and fixture review"],
+  "rollback":"Withdraw proposal; preserve both branches."
+}

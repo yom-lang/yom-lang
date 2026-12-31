@@ -2,7 +2,8 @@
 
 Lead proposal · 2026-12-31 · baseline `ni/yni@1d95d19` · [audit](../lead-audit-2026-12-31.md)
 
-**All 15 orders are pending.** This is the design and handoff plan, not permission
+**Opening slices submitted for review; see [current work](../../CURRENT.md).**
+This is the design and handoff plan, not permission
 to implement new semantics. No integrations, release or Alpha 5 merge are
 authorized. F-numbers are native suborders, not new project phases or completion
 credits. The [project gates](../../../docs/PHASES.md) always take precedence.
