@@ -1,5 +1,6 @@
 {
-  "id":"F08-01A","phase":4,"required_phase_gate":"P3","status":"review","owner":"Lead","review_required":true,
+  "id":"F08-01A","phase":4,"required_phase_gate":"P3","status":"completed","owner":"Lead","review_required":true,
+  "acceptance":"Independent ACCEPT all three tasks and complete seven-file join ce5d86c..38bccb772d675214c6aeca3fd8fa3faea1806cc3, no blockers. Lead accepts naming policy and deterministic projection on isolated candidate only. SDK negative harness checks nonzero and reason; generator explicitly exits 1. Optional exact-exit assertion and reader accepted-package loop deferred. No merge, phase gate or ABI change.",
   "joined_ci":"F03-02B/F05-03B/F08-01A 38bccb772d675214c6aeca3fd8fa3faea1806cc3 https://github.com/yom-lang/yom-lang/actions/runs/52991386680 passed Linux 164074582434, Windows 164074582819, comparison 164082108482. Push-only integrated main 164074585463 skipped. Python SDK qualification ran on remote Linux, not claimed on Windows.",
   "candidate":"70022e0fa53acdfa13ed41faf6f57c902458922b on 7aae0fa as a784a85ba8611f0dab70abe4caeb7da93d7ced9a. Shared integrated qualification with F03 and F05.",
   "correction":"da561a7512f574e31a5b0ad44151a76f4f683bc6 applied remote rustfmt suggestions and simplified optional unsigned typedef prefix without lint suppression. Joined clean snapshot 38bccb772d675214c6aeca3fd8fa3faea1806cc3 submitted to YomYNI01 for full rerun.",

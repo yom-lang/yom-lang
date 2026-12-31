@@ -2,10 +2,8 @@
 
 **Native priority on `ni/yni`:** New integrations paused for foundation work.
 Owner authorized six parallel workstreams with balanced agent allocation.
-Compiler completed F02-02D. Five parallel design investigations cover
-verifier grant rejection (F03), integer boundaries (F04), inherited
-contract failures (F05), SDK naming (F08) and archive symbols (F12).
-These are not five implementation approvals. Keep code writers isolated,
+Twenty bounded foundation assignments completed, not twenty capabilities.
+Keep code writers isolated,
 review concrete orders before dispatch and serialize validation on YomYNI01.
 Local specialist profiles live in the original Yom checkout; supply the
 profile root and exact worktree separately. If sibling reads are denied,
@@ -24,10 +22,10 @@ F03 and F05 passed all eight focused tests at `f670685` from `ce5d86c`;
 joined `a784a85` passed SDK qualification and 209 driver/MIR tests.
 Corrected `38bccb7` passed remote workspace (2,036 tests), focused
 controls and SDK qualification. [Dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/52991386680)
-passed on Linux and Windows, including comparison. All three tasks
-are in independent review on the exact joined revision.
-Lead owns one integrated qualification on `ni/f03-f05-join`, including a
-fresh CLI build before the SDK check.
+passed on Linux and Windows, including comparison. Independent review
+accepted all three tasks and the join without blockers. All three are
+complete on `ni/f03-f05-join` only. The Python SDK ran on remote Linux
+with a freshly built CLI. No development-branch promotion or phase change.
 The [Lead readiness audit](native/lead-audit-2026-12-31.md) records the
 compiler, verifier, conversion, library and ABI gaps and proposed exit gates.
 The [15 foundation work orders](native/foundation/README.md) and
