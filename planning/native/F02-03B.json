@@ -1,5 +1,6 @@
 {
-  "id":"F02-03B","title":"Intern project declaration identity for canonicalization and symbol remapping","phase":4,"required_phase_gate":"P3","status":"review","owner":"Lead","review_required":true,
+  "id":"F02-03B","title":"Intern project declaration identity for canonicalization and symbol remapping","phase":4,"required_phase_gate":"P3","status":"completed","owner":"Lead","review_required":true,
+  "acceptance":"Independent ACCEPT 3a45f49 and complete 38bccb7..ed065f7 diff, no blockers. Lead accepts isolated registry only. Loader uniqueness and single entry per package required. Alpha adoption and G1 remain open.",
   "joined_ci":"ed065f7978db193fba8b0d13e606a24d8a608a95 https://github.com/yom-lang/yom-lang/actions/runs/52999798981 passed Windows 164102880968 Linux 164102881412 comparison 164108472463. Integrated main 164102883109 skipped as expected.",
   "candidate":"3a45f49fd13d107197bcf2b79234e75499079695; pipeline.rs supplies borrowed project owners and program.rs maps keys to canonical spellings and merged symbols. Testing on join after baseline.",
   "joined":"ed065f7978db193fba8b0d13e606a24d8a608a95 = fd11805 plus 3a45f49, isolated ni/f02-03-join. Clean checkout-index snapshot, dedicated YomYNI01 config, no uncommitted source.",
