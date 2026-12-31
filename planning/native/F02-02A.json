@@ -1,0 +1,11 @@
+{
+  "id":"F02-02A","title":"Freeze functions-only mixed source and native execution before dispatcher integration","phase":4,"required_phase_gate":"P3","status":"pending","dependencies":["F02-01A","F01-01"],"base":"d24c2b9","owner":"Lead","review_required":true,
+  "specifications":["planning/native/foundation/identity-alpha-delta.md §6.1","planning/native/foundation/execution.md","docs/ADR-039.md"],
+  "allowed_files":["crates/yom-driver/tests/native_packages.rs","crates/yom-driver/tests/project_modules.rs","crates/yom-driver/tests/support/relay.yom","crates/yom-driver/tests/support/exercise.yom"],
+  "inputs":["Move RELAY and the exercise function (through the blank line before main) verbatim from project_modules.rs to shared include_str! fixtures. Reuse them in the original test, preserving exact Yom input, and new native_packages test functions_only_relay_and_native_leaf_run_together."],
+  "fixtures":["prepare_fixture with C bytecount, APP_MANIFEST plus relay path ../relay, relay/yom.toml per library_manifest and relay/src/lib.yom. Import relay and bytecount only, then exercise, then main. Match relay.number on typed Result[int,int] Ok(-7), then bytecount.count on café, printing each Ok and asserting false on either Err. Bracket exercise with live_allocations and print delta. No arithmetic dependency or user types."],
+  "acceptance_criteria":["check_file and build_file empty diagnostics and non-internal; artifact path matches requested executable, exit 0, exact stdout -7\\n5\\n0\\n. Reuse build_and_run via a shared strict helper if needed. Preserve all prior assertions. Both suites, remote workspace, dual-host CI and independent implementation review."],
+  "out_of_scope":["No production code, new providers or public analysis accessors. Private native_inputs cardinality, merged routing, trait inheritance and G1 require integrated follow-up. Stop on unexpected diagnostics or runtime failure."],
+  "validation_commands":["rbuild cargo test --locked -p yom-driver --test project_modules --test native_packages","rbuild --profile check","ni-compiler.yml Linux and Windows"],
+  "rollback":"Revert the fixture extraction and new test together; reopen the functions-only mixed control."
+}
