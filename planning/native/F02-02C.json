@@ -1,7 +1,8 @@
 {
-  "id":"F02-02C","phase":4,"required_phase_gate":"P3","status":"pending","title":"Mixed project dispatch with public Point and native bytecount","owner":"Lead","review_required":true,
+  "id":"F02-02C","phase":4,"required_phase_gate":"P3","status":"ready","title":"Mixed project dispatch with public Point and native bytecount","owner":"Lead","review_required":true,
   "base":"896f42f","alpha":"cc7c62c","dependencies":["F02-02B"],
-  "interface":"Combined design ACCEPT at 144155d. Await B acceptance and exact candidate pin.",
+  "interface":"Combined design ACCEPT at 144155d. B independently accepted, P3 approved. No unresolved semantics.",
+  "candidate_base":"fdabf6359c0cc0501424e437c294450f273b38bf",
   "specifications":["planning/native/F02-02B.json","planning/native/foundation/F02.md","planning/native/foundation/identity-alpha-delta.md §6.1","docs/ADR-039.md","Alpha docs/CONTRACTS.md"],
   "allowed_files":["crates/yom-driver/tests/native_packages.rs"],
   "dependency_control":"Third fresh direct-area variant: move the bytecount import and dependency from app to arithmetic only (../bytecount), add pub fn count(input: string) -> Result[int, int] returning bytecount.count(input) there, and match arithmetic.count(\"café\") in main. Same strict output. This exercises remapped non-entry foreign placeholders; no generic body calls native.",
