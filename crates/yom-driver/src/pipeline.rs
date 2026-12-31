@@ -2831,8 +2831,7 @@ mod driver_signed_grant_tail {
         }
         assert!(
             diagnostics.iter().any(|diagnostic| {
-                diagnostic.message.contains(needle)
-                    && diagnostic.span == Some(call_span())
+                diagnostic.message.contains(needle) && diagnostic.span == Some(call_span())
             }),
             "expected a diagnostic containing {needle:?} at the call span, got {:?}",
             diagnostics
@@ -2917,11 +2916,8 @@ mod driver_signed_grant_tail {
     #[test]
     fn synthetic_signed_grant_success_is_verified_without_linking() {
         let signature = ForeignSignature::signed(&[Primitive::String]).unwrap();
-        let analysis = synthetic_analysis(
-            target_span(),
-            signature,
-            trusted_result_keys(RESULT_SYMBOL),
-        );
+        let analysis =
+            synthetic_analysis(target_span(), signature, trusted_result_keys(RESULT_SYMBOL));
         assert!(
             analysis.diagnostics.is_empty(),
             "synthetic success diagnostics: {:?}",

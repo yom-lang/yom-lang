@@ -134,9 +134,8 @@ fn granted_foreign_call_emits_symbol_and_string_len() {
     let mut sources = SourceMap::new();
     let file = sources.add_file("virtual.yom", SYMBOL);
     let target = SourceSpan::from_bounds(file, 0, SYMBOL.len()).expect("valid span");
-    let verified =
-        verify_module_with_grants(&foreign_module(target), None, &bound_grants(target))
-            .expect("granted foreign call verifies");
+    let verified = verify_module_with_grants(&foreign_module(target), None, &bound_grants(target))
+        .expect("granted foreign call verifies");
     let artifact = emit_object(&verified, EntryPoint::None, &sources).expect("foreign call emits");
     assert!(
         contains_bytes(&artifact.bytes, SYMBOL.as_bytes()),
@@ -155,9 +154,8 @@ fn invalid_virtual_symbol_text_is_rejected_at_emission() {
     let target = SourceSpan::from_bounds(file, 0, "bad-symbol!".len()).expect("valid span");
     // The verifier grants by span only; symbol-text validation is
     // codegen's job (ADR-034), so emission must reject it.
-    let verified =
-        verify_module_with_grants(&foreign_module(target), None, &bound_grants(target))
-            .expect("span-granted call verifies");
+    let verified = verify_module_with_grants(&foreign_module(target), None, &bound_grants(target))
+        .expect("span-granted call verifies");
     let error = emit_object(&verified, EntryPoint::None, &sources)
         .expect_err("invalid symbol text must be rejected");
     assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
