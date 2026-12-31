@@ -2925,6 +2925,18 @@ fn remap_template(block: &mut yom_hir::TemplateBlock, map: &dyn Fn(SymbolId) -> 
     }
 }
 
+fn remap_contracts(clauses: &mut [yom_hir::HirContractClause], map: &dyn Fn(SymbolId) -> SymbolId) {
+    for clause in clauses {
+        clause.owner = map(clause.owner);
+        // ADR-025: the selector follows the same canonical Result
+        // specialization as the return type, including pending instances.
+        if let Some(selector) = &mut clause.selector {
+            selector.enum_symbol = map(selector.enum_symbol);
+        }
+        remap_expr(&mut clause.expr, map);
+    }
+}
+
 fn remap_hir_module(module: &mut HirModule, map: &dyn Fn(SymbolId) -> SymbolId) {
     for pending in &mut module.instances {
         let instance = &mut pending.request;
@@ -2936,10 +2948,7 @@ fn remap_hir_module(module: &mut HirModule, map: &dyn Fn(SymbolId) -> SymbolId) 
         if let Some(result) = &mut instance.result_symbol {
             *result = map(*result);
         }
-        for clause in &mut pending.contracts {
-            clause.owner = map(clause.owner);
-            remap_expr(&mut clause.expr, map);
-        }
+        remap_contracts(&mut pending.contracts, map);
         instance.template = map(instance.template);
         instance.target = map(instance.target);
         for target in instance.targets.values_mut() {
@@ -3000,17 +3009,7 @@ fn remap_hir_module(module: &mut HirModule, map: &dyn Fn(SymbolId) -> SymbolId) 
             remap_type(&mut param.ty, map);
         }
         remap_type(&mut function.return_type, map);
-        for clause in &mut function.contracts {
-            clause.owner = map(clause.owner);
-            // P3.32 (ADR-025): a guarded clause's selector names the
-            // function's `Result[T, E]` specialization, so it relocates
-            // with the return type through the same map (offset for
-            // source enums, structural key for compiler enums).
-            if let Some(selector) = &mut clause.selector {
-                selector.enum_symbol = map(selector.enum_symbol);
-            }
-            remap_expr(&mut clause.expr, map);
-        }
+        remap_contracts(&mut function.contracts, map);
         if let Some(symbol) = &mut function.result_symbol {
             *symbol = map(*symbol);
         }
@@ -4063,7 +4062,7 @@ mod tests {
             tests: Vec::new(),
             span: span(),
         };
-        let imported = HirModule {
+        let mut imported = HirModule {
             instances: Vec::new(),
             imports: Vec::new(),
             structs: Vec::new(),
@@ -4134,6 +4133,52 @@ mod tests {
             tests: Vec::new(),
             span: span(),
         };
+        // Pending specializations must relocate both outcome selectors,
+        // preserving their distinct source locations and the unguarded clause.
+        let mut contracts = Vec::new();
+        for (ordinal, guard) in [
+            Some((HirResultTag::Ok, 2, 4)),
+            Some((HirResultTag::Err, 6, 9)),
+            None,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut clause = imported.functions[0].contracts[0].clone();
+            clause.owner = sym(8);
+            clause.ordinal = ordinal;
+            clause.selector = guard.map(|(tag, start, end)| HirContractSelector {
+                tag,
+                enum_symbol: result_symbol,
+                span: SourceSpan::from_bounds(SourceId::from_index(0), start, end).unwrap(),
+            });
+            contracts.push(clause);
+        }
+        let mut expected = contracts.clone();
+        imported.instances.push(yom_hir::HirInstance {
+            request: yom_types::GenericInstance {
+                template: sym(7),
+                target: sym(8),
+                name: "forward".to_owned(),
+                arguments: vec![Type::int()],
+                layouts: vec![Type::Enum(result_symbol)],
+                projections: HashMap::new(),
+                literals: HashMap::new(),
+                params: Vec::new(),
+                result: yom_types::GenericSlot::Layout(0),
+                result_symbol: None,
+                targets: HashMap::new(),
+                constructors: HashMap::new(),
+                locals: Vec::new(),
+                span: span(),
+                call_span: span(),
+            },
+            contracts,
+            block: yom_hir::TemplateBlock {
+                span: span(),
+                statements: Vec::new(),
+            },
+        });
         let mut enum_keys = HashMap::new();
         enum_keys.insert(
             result_symbol,
@@ -4171,6 +4216,20 @@ mod tests {
         assert_eq!(selector.tag, HirResultTag::Err);
         assert_eq!(selector.enum_symbol, sym(30));
         assert_eq!(selector.span, span());
+
+        assert_eq!(merged.instances.len(), 1);
+        let pending = &merged.instances[0];
+        let request = &pending.request;
+        assert_eq!(request.template, sym(17));
+        assert_eq!(request.target, sym(18));
+        assert_eq!(request.resolve(request.result), Some(Type::Enum(sym(30))));
+        for clause in &mut expected {
+            clause.owner = sym(18);
+            if let Some(selector) = &mut clause.selector {
+                selector.enum_symbol = sym(30);
+            }
+        }
+        assert_eq!(pending.contracts, expected);
     }
 }
 

@@ -1,5 +1,7 @@
 {
-  "id":"F05-03A","title":"Relocate guarded generic contracts through the HIR module merge","phase":4,"required_phase_gate":"P3","status":"pending","dependencies":["F02-01","F02-01A","F01-01"],"base":"9ab9bf3","alpha":"859ec98","owner":"Lead","review_required":true,
+  "id":"F05-03A","title":"Relocate guarded generic contracts through the HIR module merge","phase":4,"required_phase_gate":"P3","status":"testing","dependencies":["F02-01","F02-01A","F01-01"],"base":"9ab9bf3","alpha":"859ec98","owner":"Lead","review_required":true,
+  "handoff":"YomYNI01 red 20261231T095708Z-e623e3a817b2 both selectors 20 instead of 30. Green 20261231T100010Z-852e167915d9; project_modules 19 and result_contracts 15 passed 20261231T100010Z-880a5ad274ca; fmt 20261231T095936Z-a196859fa850.",
+  "evidence":["Independent interface ACCEPT f14aece; ready then dispatched to Lead. Source-level 05d remains owed against Alpha 68b6226."],
   "specifications":["planning/native/foundation/execution.md","planning/native/foundation/F05.md","planning/native/foundation/identity.md","planning/native/foundation/identity-alpha-delta.md","docs/ADR-025.md","docs/CONTRACTS.md"],
   "scope":["Bounded 05d regression and correction in existing separate HIR merge. Ordinary functions remap selector.enum_symbol but pending HirInstance contracts leave the exporter symbol behind. Reuse one relocation routine."],
   "allowed_files":["crates/yom-driver/src/modules.rs"],
