@@ -24,8 +24,12 @@ Predicates over symbolic values and general bodies remain gated.
 resolver and checker accept method signatures, generic traits, supertraits
 and validate reserved names, cycles and conflicting inherited signatures.
 [P4.05](phase-04/P4.05.json) concrete trait implementations attach methods to
-concrete structs, validate method signatures and reject conflicts; generic
-implementation targets and bounds remain for P4.06.
+concrete structs, validate method signatures and reject conflicts.
+[P4.06](phase-04/P4.06.json) bounds and bound-driven method dispatch passed
+independent review through `b299b28`. Generic struct implementations and
+structural overlap checks are under review at `b56e692`. The focused suite
+passed 36 driver trait tests, including direct and bound calls, mutable
+receivers, nested targets and concrete specializations.
 
 **Windows first:** use this workstation's native VS Code, ordinary PowerShell
 and per-user `%LOCALAPPDATA%\Programs\Yom\bin\yom.exe` layout as the reference
