@@ -88,4 +88,4 @@ ADR-number conflict: `ADR-040` is not free. Alpha reserves `ADR-040` for F-A5-CO
 
 Ownership proposal: Alpha owns the language semantics and the main implementation on `dx/alpha5` — checker acceptance of the four relational operators on two `string` operands, interpreter and codegen/runtime wiring (using the studied ADR-032 byte-order rule), `docs/TYPE_SYSTEM.md`/`docs/LANGUAGE.md`, and standalone operator/error tests. YNI owns only the isolated integration qualification of that change on its candidate (including counted-string embedded-NUL parity and your three-way comparator), with no Alpha branch edits. STR-02 should not change generic operator overloading or numeric comparisons. I will not start STR-02 inside the current Stage 5 slice; sequencing/owner priority remains separate. No pin change or merge implied.
 
-Requested answer: `msg_yomledgerA5009` dispatch pending.
+Dispatch receipt: `msg_yomledgerA5009` admitted as `queue` once; no session IDs recorded.
