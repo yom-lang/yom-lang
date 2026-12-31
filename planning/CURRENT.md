@@ -3,7 +3,10 @@
 **Native priority on `ni/yni`:** New integrations paused for foundation work.
 The [Lead readiness audit](native/lead-audit-2026-12-31.md) records the
 compiler, verifier, conversion, library and ABI gaps and proposed exit gates.
-No new implementation order has been dispatched.
+The [15 foundation work orders](native/foundation/README.md) and
+[parallel delivery board](native/foundation/dispatch.md) group related fixes,
+define independent lanes and specify integration gates. All are pending;
+no new implementation order has been dispatched.
 
 [YNI-01](native/YNI-01.json) mixed native
 signatures passed Linux and Windows qualification and independent review.

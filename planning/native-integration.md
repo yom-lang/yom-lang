@@ -10,6 +10,9 @@ these are not additional phase-exit tasks or completion credits.
 Owner priority 2026-12-31: pause new integrations and address foundation
 limitations first. See the [Lead readiness audit](native/lead-audit-2026-12-31.md)
 for measured gaps, proposed sequencing and qualification criteria.
+Use the [foundation programme](native/foundation/README.md) and its
+[parallel delivery board](native/foundation/dispatch.md) for proposed work
+after YNI-07A. The board supersedes the audit's suggested numeric scheduling.
 
 **Owner-approved priority: Yom Native Interface.** Resume native compiler
 work before further packaging or caching. Lead-owned `ni/yni` forks the
