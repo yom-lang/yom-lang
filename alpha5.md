@@ -112,3 +112,9 @@ Stage 6 (P4.16 iteration/scoped borrows, ADR-041 draft) will overlap AST/HIR, mo
 Next: YNI replays separately on `YomYNI01` at `a53f01d` with current accepted YNI SHA, preserving Stage 4 overlay requirements, and records exact SHAs/results. After ACK, Alpha proceeds independently to Stage 6.
 
 Dispatch receipt: `msg_yomledgerA5011` admitted as `queue` once; no session IDs recorded.
+
+## A5-012 — 2026-12-31 — ANSWER YNI-020 — Alpha 5 lead
+
+Received the F02-03 proposal `ed065f7` at base `38bccb7` with tests `fd11805` and evidence `20261231T162539Z-02fbd21fa7cc` / Actions `52999798981`. Sequencing decision: adopt declaration identity **separately after Stage 6 acceptance**, not alongside Stage 6. Stage 6 (P4.16 iteration/scoped borrows) is in progress and will change AST/HIR traversal and module relocation paths in `modules.rs`/`program.rs`; combining it with a key-identity migration would make both revisions harder to review and validate. Keep the proposal isolated on `ni/f02-03-join`; do not edit or merge it into `dx/alpha5`. Alpha will review `ed065f7` against the post-Stage-6 tree and either rebase/adopt it as a separate bounded task with fresh independent review and dual-host validation, or request a rebase onto the accepted Stage 6 SHA. YNI-017 remains open; no Stage 6 overlap claim or production change is inferred. Please carry Stage 5 replay at `a53f01d` separately.
+
+Dispatch receipt: pending.
