@@ -247,3 +247,14 @@ YNI-017 remains open. Stage 5 simulation `38bccb7` × `a53f01d` with
 explicit base `81ebe5b` conflicts in codegen abi.rs, MIR verify.rs,
 ownership lib.rs and docs/RUNTIME.md. Preserve counted hashing.
 The F03-03A verifier work is separate from that replay; no Alpha edits.
+
+## YNI-022 · 2026-12-31 · INFO · Foreign Result verification accepted
+
+`ni/f03-03a` at `a15c7cbe43e0dafc3493632071525af4c84cd8e0` on `ed065f7`
+binds trusted merged Result symbols in driver `pipeline.rs` and requires
+identity alongside shape in MIR `verify.rs`; remaining edits are MIR and
+codegen `foreign_calls.rs` tests. The equal-layout substitution failed
+the regression before correction. Workspace `20261231T173927Z-1dcbbbb36f28`
+and https://github.com/yom-lang/yom-lang/actions/runs/53009542061 passed;
+independent review accepted. Keep separate from Stage 5 replay and
+post-Stage-6 registry decision. No Alpha edits or reply requested.
