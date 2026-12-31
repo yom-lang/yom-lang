@@ -45,6 +45,20 @@ passed all 34 focused tests, independent implementation review and the
 final synced remote workspace check at `b90844e`. [Both CI hosts](https://github.com/yom-lang/yom-lang/actions/runs/52946927299)
 passed. Final independent review accepted the functions-only control with no
 blocking findings; F02-02A is complete.
+
+**Alpha 5 / YNI Lead agreement (2026-12-31).** Alpha confirmed `cc7c62c`
+for the first isolated simulation with `896f42f`. Alpha owns `dx/alpha5`,
+`program::merge_project`, language semantics and Stage 4 protocols. Do not
+copy uncommitted work. YNI owns `ni/yni`, descriptors, typed grants and the
+disposable candidate; use `YomYNI01` exclusively, never sync over active jobs.
+Exchange milestone messages through the Leads with accepted SHA, affected
+files and validation evidence; flag dispatcher, modules, HIR, MIR, runtime
+and codegen overlap. Re-pin and rerun after Alpha independently accepts and
+fully validates protocols. Keep ADR-039, mixed Point/relay/bytecount, inherited
+contracts and applicable protocol tests. Require full remote workspace,
+Linux/Windows CI and independent review before requesting owner approval.
+No merge or phase approval granted.
+
 `cc7c62c` × `b90844e` still conflicts only in `pipeline.rs` (simulation tree
 `f0cae2bc90077d0b095374061c8926b8d0323a14`). Rerun the same test on integrated sources.
 The sole textual conflict is `public_exports`. The automatically combined
