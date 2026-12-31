@@ -1,5 +1,6 @@
 {
-  "id":"F01-04B","title":"Collect one child process elapsed time and peak memory","phase":4,"required_phase_gate":"P3","status":"pending","dependencies":["F01-03","F01-04A"],"base":"d8fcaea","alpha":"859ec98","owner":"Lead","review_required":true,
+  "id":"F01-04B","title":"Collect one child process elapsed time and peak memory","phase":4,"required_phase_gate":"P3","status":"in_progress","dependencies":["F01-03","F01-04A"],"base":"d8fcaea","alpha":"859ec98","owner":"Lead","review_required":true,
+  "evidence":["Independent interface ACCEPT 0967bac; ready then dispatched to lane B. Lead owns workflow and remote qualification."],
   "specifications":["planning/native/foundation/measurement.md","planning/native/foundation/F01.md","planning/native/foundation/execution.md"],
   "scope":["Lane B. Lead authorizes Python 3.11 standard library process collector and direct-child controls on Linux x64 and Windows x64, plus a separate Actions job for collector controls in the existing verifier workflow."],
   "out_of_scope":["No production, compiler, provider, arithmetic or legacy benchmark changes. No actual comparison, paired scheduler, inner timer, build orchestration, process trees, output equivalence or performance verdict."],
