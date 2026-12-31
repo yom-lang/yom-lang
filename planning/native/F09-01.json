@@ -1,5 +1,6 @@
 {
-  "id":"F09-01","phase":4,"required_phase_gate":"P3","status":"in_progress","owner":"Lead","review_required":true,
+  "id":"F09-01","phase":4,"required_phase_gate":"P3","status":"testing","owner":"Lead","review_required":true,
+  "candidate":"1443c4f27baa422d7c89fad5e0ea327ebc46d423; document only.",
   "dispatch":"contracts-builder ni/wave-F09 efc386c",
   "design":"Independent combined ACCEPT dcd9c8c; P3 and predecessors confirmed.",
   "title":"Propose logical structured result schema and rejection traces",

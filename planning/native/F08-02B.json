@@ -1,5 +1,9 @@
 {
-  "id":"F08-02B","phase":4,"required_phase_gate":"P3","status":"in_progress","owner":"Lead","review_required":true,
+  "id":"F08-02B","phase":4,"required_phase_gate":"P3","status":"testing","owner":"Lead","review_required":true,
+  "candidate":"0cc9dfc8ffa10ae4b131ffb1cae3ded1d34eab54; test module only; 8 successes and 3 rejections.",
+  "correction":"4f60f15e128dee5ccdb486e8482749281ed49004 applies both formatter hunks.",
+  "rerun":"Clean 5bade9a086ed2a32e13d5ac16717786d88387648 YomYNI01 with dedicated config only: rbuild --profile fmt 20261231T222452Z-4b976f7aa423 and rbuild --no-sync cargo test --locked -p yom-driver --lib native_plan 12/12 20261231T222535Z-e3167b38b06f passed. Combined validation pending.",
+  "validation":"Clean 0cc9dfc YomYNI01 dedicated config: rbuild --profile fmt 20261231T222239Z-5d01615ebcb1 failed two wrapping hunks; returned to builder.",
   "dispatch":"native-builder ni/wave-F08 efc386c",
   "design":"Independent combined ACCEPT dcd9c8c; P3 and predecessors confirmed.",
   "title":"Legacy operation-plan compatibility matrix",

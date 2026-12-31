@@ -1,5 +1,6 @@
 {
-  "id":"F06-01","phase":4,"required_phase_gate":"P3","status":"in_progress","owner":"Lead","review_required":true,
+  "id":"F06-01","phase":4,"required_phase_gate":"P3","status":"testing","owner":"Lead","review_required":true,
+  "candidate":"ec95ae0c0c6341b5a263fcc038a451be3d1cc9a7; 74 codec and 6 file reference cases, 4 mutation controls.",
   "dispatch":"reliability-builder ni/wave-F06 efc386c",
   "design":"Independent combined ACCEPT dcd9c8c; P3 and predecessors confirmed.",
   "title":"Independent binary codec and file reference fixtures",
