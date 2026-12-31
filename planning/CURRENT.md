@@ -2,7 +2,7 @@
 
 **Native priority on `ni/yni`:** New integrations paused for foundation work.
 Owner authorized six parallel workstreams with balanced agent allocation.
-Compiler is testing F02-02D. Five parallel design investigations cover
+Compiler is reviewing F02-02D. Five parallel design investigations cover
 verifier grant rejection (F03), integer boundaries (F04), inherited
 contract failures (F05), SDK naming (F08) and archive symbols (F12).
 These are not five implementation approvals. Keep code writers isolated,
@@ -96,7 +96,7 @@ protocols, the full workspace and [Linux/Windows conformance and comparison](htt
 D1 passed independent review without blockers. D2 `ce5d86c` restores the three
 accepted mixed application tests. All 393 focused tests and full workspace
 passed; [dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/52975479937)
-and independent review remain outstanding. Direct string operators
+passed; independent review remains outstanding. Direct string operators
 are a separate language change, not part of D1/D2.
 Candidate `fdabf63` passed 162 focused tests after distinguishing Alpha's
 private-type diagnostic from the functions-only boundary rejection. Full
