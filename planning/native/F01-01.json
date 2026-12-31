@@ -1,6 +1,11 @@
 {
-  "id":"F01-01","title":"CLI and SDK historical baseline runner","status":"testing","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
-  "evidence":["Independent interface ACCEPT c3d4fc7; ready then dispatched to Lead.","YomYNI01 Linux: CLI 20261231T060911Z-253f39a7c1d7, mutation and root reproducibility 20261231T060938Z-5df4370c74a0, all 31 cases 20261231T061003Z-e24fc1ea774c passed."],
+  "id":"F01-01","title":"CLI and SDK historical baseline runner","status":"review","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "evidence":[
+    "Independent interface ACCEPT c3d4fc7; ready then dispatched to Lead.",
+    "YomYNI01 Linux ecb8c313d31771e60fc138e81157c7c9d4fc4c80: CLI 20261231T060911Z-253f39a7c1d7, mutation and root reproducibility 20261231T060938Z-5df4370c74a0, all 31 cases 20261231T061003Z-e24fc1ea774c passed.",
+    "Initial sync 20261231T061014Z-2f7f1ea4ca67 blocked by Python cache ownership. Repaired 20261231T061041Z-a442051e83a1. Full workspace check passed 20261231T061053Z-cf2cdf74b1b4; cache-free self-tests passed 20261231T061144Z-1b17f7b820ff after reattachment.",
+    "97cf097506729051e01c0cf0fb437422b91c35fe https://github.com/yom-lang/yom-lang/actions/runs/52913890423 Linux 163817581137 and Windows 163817581722 passed including self-tests and all 31 cases."
+  ],
   "specifications":["planning/native/foundation/execution.md","planning/native/foundation/F01.md","planning/native/foundation/audit-v1.md","planning/native/lead-audit-2026-12-31.md"],
   "scope":["A: ni/yni CLI check and SDK validation only. Lead owns workflow."],
   "out_of_scope":["Editor, runtime, production changes, full F01 step 1 acceptance."],

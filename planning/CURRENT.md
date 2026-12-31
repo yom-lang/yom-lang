@@ -6,12 +6,14 @@ compiler, verifier, conversion, library and ABI gaps and proposed exit gates.
 The [15 foundation work orders](native/foundation/README.md) and
 [parallel delivery board](native/foundation/dispatch.md) group related fixes,
 define independent lanes and specify integration gates. Six opening slices
-passed independent interface review at `c3d4fc7` and are in progress:
+passed independent interface review at `c3d4fc7` and entered delivery review:
 [A baseline](native/F01-01.json),
 [B measurements](native/F01-03.json), [C Alpha 5 reconciliation](native/F02-01.json),
 [D names](native/F08-01.json), [E portability](native/F12-01.json) and
 [F instrumentation](native/F12-04.json). Alpha 5 `1918f5d` introduces project
 type merging; `git merge-tree` with `62c56ff` conflicts in `pipeline.rs`.
+The 31-case CLI/SDK runner [passed Linux and Windows](https://github.com/yom-lang/yom-lang/actions/runs/52913890423)
+at `97cf097`. The five design handoffs are at `743fb7d` and `2469570`.
 
 [YNI-01](native/YNI-01.json) mixed native
 signatures passed Linux and Windows qualification and independent review.
