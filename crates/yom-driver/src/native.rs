@@ -1484,6 +1484,95 @@ mod tests {
     }
 
     #[test]
+    fn native_plan_owned_matrix() {
+        let digest = sha256_hex(b"native artifact");
+        let profiles: [(&str, &[yom_types::Primitive]); 2] = [
+            ("[\"string\"]", &[yom_types::Primitive::String]),
+            (
+                "[\"buffer\",\"int\",\"string\",\"int\"]",
+                &[
+                    yom_types::Primitive::Buffer,
+                    yom_types::Primitive::Int,
+                    yom_types::Primitive::String,
+                    yom_types::Primitive::Int,
+                ],
+            ),
+        ];
+        let results: [(&str, yom_types::Primitive); 2] = [
+            ("string", yom_types::Primitive::String),
+            ("buffer", yom_types::Primitive::Buffer),
+        ];
+        let capacities = [1_u32, 16_777_216_u32];
+        let template = "{\"copy\":{\"symbol\":\"yni3_bytecount_v1_copy\",\
+            \"profile\":{profile},\"result\":\"{result}\",\"capacity\":{capacity}}}";
+        let mut successes = 0_usize;
+        for (profile_index, &(profile, expected_params)) in profiles.iter().enumerate() {
+            for (result_index, &(result, expected_result)) in results.iter().enumerate() {
+                for (capacity_index, &capacity) in capacities.iter().enumerate() {
+                    successes += 1;
+                    let root = native_validator_root(&format!(
+                        "plan-owned-matrix-{profile_index}-{result_index}-{capacity_index}"
+                    ));
+                    let exports_object = template
+                        .replace("{profile}", profile)
+                        .replace("{result}", result)
+                        .replace("{capacity}", &capacity.to_string());
+                    let descriptor_path =
+                        write_native_plan_descriptor(&root, 3, &digest, &exports_object);
+                    let mut sources = SourceMap::new();
+                    let package =
+                        validate_native_package(&root, &descriptor_path, "bytecount", &mut sources)
+                            .expect("valid schema 3 owned matrix descriptor validates");
+                    assert_eq!(package.exports.len(), 1);
+                    let export = &package.exports[0];
+                    assert_eq!(export.name, "copy");
+                    let file = sources
+                        .file(export.symbol_span.file())
+                        .expect("virtual file exists");
+                    assert_eq!(file.text(), "yni3_bytecount_v1_copy");
+                    assert!(matches!(export.signature, yom_mir::ForeignSignature::Owned(_)));
+                    assert_eq!(export.signature.params().to_vec(), expected_params.to_vec());
+                    assert_eq!(export.signature.result(), expected_result);
+                    assert_eq!(export.signature.capacity(), Some(capacity));
+                    let _ = fs::remove_dir_all(&root);
+                }
+            }
+        }
+        assert_eq!(successes, 8);
+
+        let failures: [(&str, &str, &str); 3] = [
+            (
+                "[]",
+                "string",
+                "exports.copy: expected 1\u{2013}4 parameters and integer capacity 1\u{2013}16777216",
+            ),
+            (
+                "[\"buffer\",\"int\",\"string\",\"int\",\"int\"]",
+                "string",
+                "field `exports.copy.profile` requires 1\u{2013}4 supported parameters",
+            ),
+            ("[\"string\"]", "int", "exports.copy.result requires string or buffer"),
+        ];
+        for (index, &(profile, result, expected_error)) in failures.iter().enumerate() {
+            let root = native_validator_root(&format!("plan-owned-matrix-reject-{index}"));
+            let exports_object = template
+                .replace("{profile}", profile)
+                .replace("{result}", result)
+                .replace("{capacity}", "1");
+            let descriptor_path = write_native_plan_descriptor(&root, 3, &digest, &exports_object);
+            let mut sources = SourceMap::new();
+            sources.add_file("preseeded.yom", "fn preseeded():\n");
+            let before = native_plan_snapshot(&sources);
+            let error = validate_native_package(&root, &descriptor_path, "bytecount", &mut sources)
+                .expect_err("invalid schema 3 owned matrix descriptor must reject");
+            let after = native_plan_snapshot(&sources);
+            let _ = fs::remove_dir_all(&root);
+            assert_eq!(error, expected_error);
+            assert_eq!(after, before);
+        }
+    }
+
+    #[test]
     fn native_plan_rejects_invalid_schema() {
         let digest = sha256_hex(b"native artifact");
         let root = native_validator_root("plan-schema4");
