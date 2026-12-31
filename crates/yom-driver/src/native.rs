@@ -1263,6 +1263,49 @@ mod tests {
     }
 
     #[test]
+    fn native_plan_rejection_is_atomic() {
+        // Sorted `a` is valid and sorted `z` has the wrong symbol.
+        // Both JSON orders are exercised (and their exact errors
+        // asserted) before the unchanged-map assertion, so the red
+        // failure is the leaked virtual file for `a`, not setup or
+        // the first order alone.
+        let expected_error =
+            "field `exports.z.symbol` requires a lowercase package and `yni_bytecount_v1_z`";
+        let valid_a = "\"a\":{\"symbol\":\"yni_bytecount_v1_a\",\"profile\":[\"int\"]}";
+        let wrong_z = "\"z\":{\"symbol\":\"yni_bytecount_v1_wrong\",\"profile\":[\"int\"]}";
+        let orders = [
+            format!("{{{valid_a},{wrong_z}}}"),
+            format!("{{{wrong_z},{valid_a}}}"),
+        ];
+        let mut outcomes = Vec::new();
+        for (index, exports_object) in orders.iter().enumerate() {
+            let root = native_validator_root(&format!("plan-rejection-{index}"));
+            let descriptor_path = write_native_descriptor(&root, "bytecount", exports_object);
+            let mut sources = SourceMap::new();
+            sources.add_file("preseeded.yom", "fn preseeded():\n");
+            let before: Vec<(String, String)> = sources
+                .files()
+                .iter()
+                .map(|file| (file.name().to_owned(), file.text().to_owned()))
+                .collect();
+            let error = validate_native_package(&root, &descriptor_path, "bytecount", &mut sources)
+                .expect_err("wrong z symbol must reject");
+            assert_eq!(error, expected_error);
+            let after: Vec<(String, String)> = sources
+                .files()
+                .iter()
+                .map(|file| (file.name().to_owned(), file.text().to_owned()))
+                .collect();
+            outcomes.push((before, after));
+            let _ = fs::remove_dir_all(&root);
+        }
+        assert_eq!(outcomes.len(), 2, "both JSON orders must be exercised");
+        for (before, after) in &outcomes {
+            assert_eq!(after, before, "rejection must not publish virtual files");
+        }
+    }
+
+    #[test]
     fn native_link_input_copies_system_libraries() {
         let package = NativePackage {
             package: "bytecount".to_owned(),
