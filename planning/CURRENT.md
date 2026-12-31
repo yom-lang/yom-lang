@@ -16,8 +16,8 @@ The 31-case CLI/SDK runner [passed Linux and Windows](https://github.com/yom-lan
 at `97cf097` and passed independent review. [Editor baseline](native/F01-01E.json)
 is pending interface review. The five design handoffs are at `743fb7d` and `2469570`.
 B (measurement protocol) and D (names and query matrix) passed independent
-design review at `76e40a7`. E (archive compatibility) and F (instrumentation)
-were resubmitted after corrections. [Paired statistics](native/F01-04A.json)
+design review at `76e40a7`; F (instrumentation design) passed at `48be955`.
+E (archive compatibility) is back in review. [Paired statistics](native/F01-04A.json)
 is pending interface review.
 
 [YNI-01](native/YNI-01.json) mixed native

@@ -186,7 +186,7 @@ Declared `system_libraries` (ADR-035: ≤64 unique bare names matching
 `^[A-Za-z][A-Za-z0-9_]*$`, no paths/flags/search paths) are justified by
 exactly two sources, both recorded (§3.0, §4):
 
-1. **Measured need:** a library whose measured export set (§3.2) covers
+1. **Measured need:** a member of the declared set whose measured export set (§3.2) covers
    some unresolved symbol of the archive, or which a measured
    default-library directive names. An unresolved symbol explained *only*
    by an undeclared library is an undeclared-dependency reject (the
@@ -315,10 +315,23 @@ independent by construction**:
    no first-match choice is ever made, so reordering inputs cannot
    change the record. (Same-graph attribution is unique in practice:
    check 2 has already rejected any *u* defined by two packages.)
-   Declared-set validity is checked separately per §2.6: *Dᵢ* must equal
-   justified-need ∪ pinned-note-*Nᵢ* (§2.6 sources 1–2); a note entry
-   with no attributed symbol is recorded “transitive (pinned note)” and
-   accepted, while an entry in neither source rejects as stale.
+   Check each **declared** entry separately: reject *L ∈ Dᵢ* as stale
+   unless it satisfies §2.6 source 1 or belongs to *Nᵢ*. Require all
+   pinned note entries for R2 (*Nᵢ ⊆ Dᵢ*); otherwise *Nᵢ* is empty.
+   Do not enumerate other host libraries to infer additional declarations.
+   A default owner in *S* requires no declaration just because it supplies
+   a symbol. This does not excuse a missing mandatory R2 note entry.
+
+   Worked expectations, subject to §3.0 measurement:
+   - PNG Linux `D = ["m"]`: if `pow` is in `X_m` but outside the other
+     owner sets, `m` is justified and dropping it breaks closure. A libc
+     reference covered by `S` needs no `c` entry. PNG Windows `D = []`
+     is sufficient only if all references are covered without `X_L`.
+   - R2 example (synthetic note, not a measured HTTP inventory): if
+     `N = D = {c, dl}` and `dl` has no attributed symbol, record it as
+     “transitive (pinned note)”. Both libraries must be measurable.
+     Omitting `dl` rejects even if closure holds. Adding `util` without
+     a measured reference, directive or note rejects as stale.
 4. **No order exploitation:** because both linkers extract only needed
    archive members (and GNU `ld` extraction is order-sensitive), a
    collision that a given order happens to mask is still a reject.
@@ -337,10 +350,10 @@ mechanism, and there is no symbol hijacking/renaming at consumer time.
   does not rename the `z_errmsg` *data* array
   (`native-lab/png/check.py` `compile_archive`, and its Linux `nm` audit
   already asserts no `[TU] inflate/deflate/…`, no `z_errmsg`, and
-  `png_z_errmsg` present). Standalone zlib defines the unprefixed code
-  symbols and the `z_errmsg` data symbol. Hence §3.2(2) passes for
-  png+zlib only because *both* renames are present; either omission
-  collides (§5 B1/B2).
+  `png_z_errmsg` present). The standalone zlib recipe is expected to
+  define unprefixed code symbols and `z_errmsg` data. PNG+zlib would
+  pass §3.2(2) only after the §3.0 inventory on each host confirms both
+  renames and no remaining collisions; test either omission in §5 B1/B2.
 - **`png_*`** remains public-to-linker: a second libpng copy with a
   different build/prefix collides on `png_*` code and data and is
   rejected unless one copy is renamed at its own preparation, recorded

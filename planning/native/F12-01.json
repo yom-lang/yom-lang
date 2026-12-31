@@ -1,6 +1,7 @@
 {
   "id":"F12-01","title":"CRT and multi-archive qualification design","status":"review","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
   "revision":"Specify per-toolchain symbol baselines, attribution sets, pinned Rust transitive notes and conditional Windows A1/A2/A4 acceptance after CRT correction. Real archive inventories remain required.",
+  "second_review":"1d1a2e9 changes requested: restrict measured need to declared entries and remove unmeasured pass claim. Revised sections 2.6, 3.2 and 3.3 with PNG and synthetic R2 examples for re-review.",
   "review":"743fb7d: define baseline system-symbol attribution and evidence for transitive rustc native-static-libs; distinguish historical zlib success from proposed CRT rejection.",
   "handoff":"743fb7d: desk trace 12a-b through C and Rust recipes and run 52858371823; prior combined link does not prove CRT compatibility.",
   "evidence":["Independent interface ACCEPT c3d4fc7; ready then dispatched to lane E."],

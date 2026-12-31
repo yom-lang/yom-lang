@@ -1,9 +1,9 @@
 {
-  "id":"F12-04","title":"Instrumented PNG stack and fault injection protocol","status":"review","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "id":"F12-04","title":"Instrumented PNG stack and fault injection protocol","status":"completed","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
   "revision":"27 compiled, 26 archived; zero selection inconclusive exit 2; Windows heap-overflow control and live counters distinct from Linux-only checks.",
   "review":"743fb7d: reconcile 27 compiled vs 26 archived objects, zero-case verdict and MSVC ASan preflight coverage.",
   "handoff":"743fb7d: desk trace 12c per-object compilation and stage-specific provider cleanup; instrumentation remains proposed.",
-  "evidence":["Independent interface ACCEPT c3d4fc7; ready then dispatched to lane F."],
+  "evidence":["Independent interface ACCEPT c3d4fc7; ready then dispatched to lane F.","Independent desk re-review ACCEPT 48be955; Lead accepts the 12c instrumentation design only. Full-stack diagnostic runs remain outstanding."],
   "specifications":["planning/native/foundation/execution.md","planning/native/foundation/F12.md","planning/native/foundation/F09.md"],
   "scope":["F: ni/yni design for isolated full-stack instrumentation and failure accounting."],
   "out_of_scope":["Build or provider edits, replacement of normal archive qualification."],
