@@ -17,8 +17,8 @@ at `97cf097` and passed independent review. [Editor baseline](native/F01-01E.jso
 is pending interface review. The five design handoffs are at `743fb7d` and `2469570`.
 B (measurement protocol) and D (names and query matrix) passed independent
 design review at `76e40a7`; F (instrumentation design) passed at `48be955`.
-E (archive compatibility) is back in review. [Paired statistics](native/F01-04A.json)
-is pending interface review.
+E (archive compatibility design) passed at `1e0c8df`. [Paired statistics](native/F01-04A.json)
+and [zlib Windows CRT alignment](native/F12-01A.json) are pending interface review.
 
 [YNI-01](native/YNI-01.json) mixed native
 signatures passed Linux and Windows qualification and independent review.
