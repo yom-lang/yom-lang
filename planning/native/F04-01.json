@@ -1,5 +1,6 @@
 {
-  "id":"F04-01","phase":4,"required_phase_gate":"P3","status":"review","owner":"Lead","review_required":true,
+  "id":"F04-01","phase":4,"required_phase_gate":"P3","status":"completed","owner":"Lead","review_required":true,
+  "acceptance":"Individual and combined independent ACCEPT 0dd8765 on 73e32ae; E2023, E2002, 4/4 layout corrected. Proposal only, D1–D12 open.",
   "revision_evidence":"Desk check and combined 73e32ae evidence in foundation/value-wave.md; no semantic adoption.",
   "revision_candidate":"0dd8765c02d93d6a00da64923086403da3017ae8; conversion proposal correction only.",
   "revision_dispatch":"stdlib-builder correcting all findings on ni/wave-F04 e92c5b6 (carry onto efc386c). Design ACCEPT dcd9c8c. Historical dispatch below.",

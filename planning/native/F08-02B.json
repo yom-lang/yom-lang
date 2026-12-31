@@ -1,5 +1,6 @@
 {
-  "id":"F08-02B","phase":4,"required_phase_gate":"P3","status":"review","owner":"Lead","review_required":true,
+  "id":"F08-02B","phase":4,"required_phase_gate":"P3","status":"completed","owner":"Lead","review_required":true,
+  "acceptance":"Individual and combined independent ACCEPT 4f60f15 on 73e32ae. OWN-MATRIX only; no production ABI changes.",
   "combined":"73e32ae 12 native_plan and 846 driver tests passed per foundation/value-wave.md; supersedes pending rerun note.",
   "candidate":"0cc9dfc8ffa10ae4b131ffb1cae3ded1d34eab54; test module only; 8 successes and 3 rejections.",
   "correction":"4f60f15e128dee5ccdb486e8482749281ed49004 applies both formatter hunks.",

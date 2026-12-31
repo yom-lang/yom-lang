@@ -70,3 +70,7 @@ from 25dd3ed unchanged. None is production qualification.
 on the same SHA passed Windows 164264038991, Linux 164264039291 and
 comparison 164269846137. Integrated main 164264040855 skipped as expected.
 This conformance workflow does not run the F06 Python corpus on Windows.
+
+Independent ACCEPT on `73e32ae` for all five orders individually and
+together. No blockers. Optional wording, span assertion and richer
+reference report suggestions deferred. No language or ABI decisions made.

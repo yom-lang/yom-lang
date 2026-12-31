@@ -2,16 +2,16 @@
 
 **Native priority on `ni/yni`:** New integrations paused for foundation work.
 Owner authorized six parallel workstreams with balanced agent allocation.
-Twenty-six bounded foundation assignments completed, not twenty-six capabilities.
-[Parallel preparation](native/foundation/value-wave.md) is in review from
+Thirty-one bounded foundation assignments completed, not thirty-one capabilities.
+[Parallel preparation](native/foundation/value-wave.md) accepted from
 INT-01 after combined design ACCEPT `dcd9c8c`: F04-01 proposal corrections,
 F06-01 binary reference corpus, F08-02B schema 3 tests and F09-01 logical
-outcome proposal. `ni/value-wave` at `73e32ae` also carries F12-03 for
-joint review. YomYNI01 and [CI](https://github.com/yom-lang/yom-lang/actions/runs/53048250474)
+outcome proposal. `73e32ae` including F12-03 passed individual and combined
+independent review. YomYNI01 and [CI](https://github.com/yom-lang/yom-lang/actions/runs/53048250474)
 passed (2,104 workspace tests); no production adoption.
-[F03-04A](native/F03-04A.json) in progress from INT-01 on
-`ni/identity-hardening`: reproduce malformed collection Option shapes
-before correcting the shared verifier helper. Trusted identity remains open.
+[F03-04A](native/F03-04A.json) testing on `ni/identity-hardening`:
+both malformed collection Option shapes reproduced and corrected;
+qualifying with `73e32ae`. Trusted identity remains open.
 Owner authorized a shared integration lane now: `ni/alpha5-yni-integration`
 at `efc386c` combines accepted stack `a7d4a91` with Stage 5 replay
 `89509ce` (merge base `38bccb7`). See [INT-01](native/INT-01.json), now
@@ -59,8 +59,8 @@ the model variants and updated reliability prompt. These untracked local
 profiles do not travel with a clone. [F04-01](native/F04-01.json) and
 [F12-03](native/F12-03.json) passed combined order review at `643f74c`
 and entered independent document review in separate worktrees from
-`a9732e1` (conversion `fafafb9` needs corrections, inventory `25dd3ed`
-accepted individually). Neither document authorizes new semantics.
+`a9732e1` (conversion corrected at `0dd8765`, inventory `25dd3ed`
+unchanged). Both accepted at `73e32ae`; neither authorizes new semantics.
 [F03-02B](native/F03-02B.json), [F05-03B](native/F05-03B.json) and
 [F08-01A](native/F08-01A.json) passed combined design review at `ef0abbf`.
 F03 and F05 passed all eight focused tests at `f670685` from `ce5d86c`;

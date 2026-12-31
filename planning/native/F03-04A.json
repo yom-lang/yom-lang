@@ -1,6 +1,9 @@
 {
   "id":"F03-04A","title":"Enforce the exact ordered Option shell at collection destinations",
-  "phase":4,"required_phase_gate":"P3","status":"in_progress","owner":"Lead","review_required":true,
+  "phase":4,"required_phase_gate":"P3","status":"testing","owner":"Lead","review_required":true,
+  "candidate":"fb9749b3fb11324eabfbf5adba9d88cabe8c7750; exact ordered slice match without cloning enum metadata.",
+  "integrated_candidate":"7994247a1d617af524d7d2a8b3cfd261debaed06, parents f955287 and accepted 73e32ae. Clean YomYNI01 dedicated config and https://github.com/yom-lang/yom-lang/actions/runs/53051246871 launched; rerun F06 reference, native_plan, CLI and SDK alongside required commands.",
+  "preflight":"Clean fb9749b dedicated config, YomYNI01 focused 3/3 20261231T224846Z-c5c7f2000e57, default check 20261231T224926Z-f2062bbe2161 passed, fmt 20261231T224942Z-6805d540abc6 failed one test wrap corrected by f955287. Join accepted disjoint 73e32ae before final validation; compare verifier delta against that accepted base.",
   "red":"Clean 5a4d7cf checkout-index with dedicated config only, YomYNI01 rbuild cargo test --locked -p yom-mir --test collections collection_option_destination 20261231T224625Z-55ec1ec62094: control passed, both malformed shapes wrongly received VerifiedMir (exit 101). Production correction released to builder.",
   "red_candidate":"5a4d7cf576169e96805df124f529b39797bd0f04 (tests only)",
   "dispatch":"verifier-builder ni/identity-hardening efc386c. Test-only first; Lead owns remote jobs.",
