@@ -1294,27 +1294,25 @@ impl<'a> CodegenContext<'a> {
             ));
         };
         if primitive == Primitive::String {
-            let func_ref = self
-                .module
-                .declare_func_in_func(self.runtime.string_different, builder.func);
-            let call = builder.ins().call(func_ref, &[left, right]);
-            let Some(&result) = builder.inst_results(call).first() else {
-                return Err(CodegenError::Unsupported(
-                    "string comparison returned no result".to_owned(),
-                ));
-            };
-            let cc = match op {
-                BinaryOp::Eq => IntCC::Equal,
-                BinaryOp::Ne => IntCC::NotEqual,
-                BinaryOp::Lt => IntCC::SignedLessThan,
-                BinaryOp::Le => IntCC::SignedLessThanOrEqual,
-                BinaryOp::Gt => IntCC::SignedGreaterThan,
-                BinaryOp::Ge => IntCC::SignedGreaterThanOrEqual,
+            let (symbol, cc) = match op {
+                BinaryOp::Eq => (self.runtime.string_different, IntCC::Equal),
+                BinaryOp::Ne => (self.runtime.string_different, IntCC::NotEqual),
+                BinaryOp::Lt => (self.runtime.string_compare, IntCC::SignedLessThan),
+                BinaryOp::Le => (self.runtime.string_compare, IntCC::SignedLessThanOrEqual),
+                BinaryOp::Gt => (self.runtime.string_compare, IntCC::SignedGreaterThan),
+                BinaryOp::Ge => (self.runtime.string_compare, IntCC::SignedGreaterThanOrEqual),
                 _ => {
                     return Err(CodegenError::Unsupported(format!(
                         "operator {op:?} is not valid on strings"
                     )));
                 }
+            };
+            let func_ref = self.module.declare_func_in_func(symbol, builder.func);
+            let call = builder.ins().call(func_ref, &[left, right]);
+            let Some(&result) = builder.inst_results(call).first() else {
+                return Err(CodegenError::Unsupported(
+                    "string comparison returned no result".to_owned(),
+                ));
             };
             return Ok(builder.ins().icmp_imm_s(cc, result, 0));
         }

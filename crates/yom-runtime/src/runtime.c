@@ -887,6 +887,31 @@ int32_t yom_string_different(const char *left, const char *right) {
     return n != (size_t)yom_string_len(right) || (n && memcmp(left, right, n) != 0);
 }
 
+/* ADR-037 counted ordering: compare the stored byte prefix as unsigned
+ * bytes, then the shorter prefix first. Borrowed managed handles only;
+ * no allocation, mutation, or C-string probing. */
+int32_t yom_string_compare(const char *left, const char *right) {
+    size_t left_len = (size_t)yom_string_len(left);
+    size_t right_len = (size_t)yom_string_len(right);
+    size_t common = left_len < right_len ? left_len : right_len;
+    if (common > 0) {
+        int order = memcmp(left, right, common);
+        if (order < 0) {
+            return -1;
+        }
+        if (order > 0) {
+            return 1;
+        }
+    }
+    if (left_len < right_len) {
+        return -1;
+    }
+    if (left_len > right_len) {
+        return 1;
+    }
+    return 0;
+}
+
 void yom_print_string(const char *text) {
     fwrite(text, 1, (size_t)yom_string_len(text), stdout);
     fputc('\n', stdout);
