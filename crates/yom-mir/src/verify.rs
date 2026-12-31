@@ -4221,7 +4221,6 @@ impl Verifier {
                 ))
             }
             InstructionKind::Call {
-<<<<<<< 38bccb7
                 target: CallTarget::Foreign(target),
                 args,
                 ..
@@ -4236,7 +4235,8 @@ impl Verifier {
                     &types[..params.len()],
                     &[ParamMode::Read; ForeignSignature::MAX_PARAMS][..params.len()],
                 ))
-=======
+            }
+            InstructionKind::Call {
                 target:
                     CallTarget::Collection {
                         op, copy_a, copy_b, ..
@@ -4295,7 +4295,6 @@ impl Verifier {
                     _ => {}
                 }
                 Some(expected_borrows(args, &params, modes))
->>>>>>> a53f01d
             }
             InstructionKind::Call { .. } => Some(Vec::new()),
             _ => None,

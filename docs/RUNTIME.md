@@ -51,19 +51,17 @@ The C ABI runtime shim (`crates/yom-runtime/src/runtime.c`) provides:
   fatal helper (never a normal return).
 - Owned UTF-8 string helpers (`yom_string_new`, `yom_string_drop`,
   `yom_string_clone`, `yom_string_concat`, `yom_string_len`). Strings are
-<<<<<<< 38bccb7
   counted UTF-8 ([ADR-037](ADR-037.md)). One handle points into one
   allocation: eight private length bytes, payload, trailing zero.
   The count excludes the terminator and includes embedded NUL. Only
   managed handles support length lookup and `yom_string_drop`. Generated
   code uses counted `_string` wrappers for JSON and OS calls. Native
   names reject embedded NUL before host calls. Rebuild objects and runtime together.
-=======
-  NUL-terminated heap allocations owned uniquely by one runtime handle.
   Primitive hash helpers `yom_hash_int` (value-preserving 64-bit integer hash)
-  and `yom_hash_string` (FNV-1a 64-bit over UTF-8 bytes) implement the
-  compiler-synthesized `Hashable.hash` functions.
->>>>>>> a53f01d
+  and `yom_hash_string` (FNV-1a 64-bit over the counted UTF-8 payload:
+  exactly `yom_string_len` bytes, including embedded NUL bytes and
+  excluding the trailing terminator) implement the compiler-synthesized
+  `Hashable.hash` functions.
 - `yom_read_line(char **out, line, column)` for the trusted
   `__read_line` operation (P3.23, ADR-020): flushes stdout first
   (a sticky prior flush failure, not just a failed flush now, is

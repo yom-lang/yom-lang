@@ -1278,3 +1278,99 @@ fn list_type_errors_are_diagnosed() {
         moved_element.diagnostics
     );
 }
+
+#[test]
+fn counted_collection_hash_parity() {
+    let source = concat!(
+        "fn hash_of[T: Hashable](x: T) -> int:\n",
+        "    return x.hash()\n",
+        "fn main():\n",
+        "    print(hash_of(\"\"))\n",
+        "    print(hash_of(\"a\"))\n",
+        "    print(hash_of(\"a\\0\"))\n",
+        "    print(hash_of(\"a\\0b\"))\n",
+        "    print(hash_of(\"a\\0c\"))\n",
+        "    print(hash_of(\"é\\0b\"))\n",
+    );
+    let cases: [&[u8]; 6] = [
+        &[],
+        &[b'a'],
+        &[b'a', 0],
+        &[b'a', 0, b'b'],
+        &[b'a', 0, b'c'],
+        &[0xC3, 0xA9, 0, b'b'],
+    ];
+    let mut expected = String::new();
+    for bytes in cases {
+        let mut hash: u64 = 14695981039346656037_u64;
+        for &byte in bytes {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(1099511628211);
+        }
+        expected.push_str(&format!("{}\n", hash as i64));
+    }
+    assert_eq!(run_parity("counted_collection_hash", source), expected);
+}
+
+#[test]
+fn counted_collection_key_parity() {
+    let source = concat!(
+        "fn work():\n",
+        "    var m: Map[string, int] = Map[string, int]()\n",
+        "    let a = \"a\"\n",
+        "    match m.insert(move a, 1):\n",
+        "        case Option.Some(previous):\n",
+        "            print(previous)\n",
+        "            assert false\n",
+        "        case Option.None:\n",
+        "            assert true\n",
+        "    let b = \"a\\0b\"\n",
+        "    match m.insert(move b, 2):\n",
+        "        case Option.Some(previous):\n",
+        "            print(previous)\n",
+        "            assert false\n",
+        "        case Option.None:\n",
+        "            assert true\n",
+        "    let c = \"a\\0c\"\n",
+        "    match m.insert(move c, 3):\n",
+        "        case Option.Some(previous):\n",
+        "            print(previous)\n",
+        "            assert false\n",
+        "        case Option.None:\n",
+        "            assert true\n",
+        "    print(m.len())\n",
+        "    match m.get_copy(\"a\"):\n",
+        "        case Option.Some(value):\n",
+        "            print(value)\n",
+        "        case Option.None:\n",
+        "            print(-1)\n",
+        "    match m.get_copy(\"a\\0b\"):\n",
+        "        case Option.Some(value):\n",
+        "            print(value)\n",
+        "        case Option.None:\n",
+        "            print(-1)\n",
+        "    match m.get_copy(\"a\\0c\"):\n",
+        "        case Option.Some(value):\n",
+        "            print(value)\n",
+        "        case Option.None:\n",
+        "            print(-1)\n",
+        "    var s: Set[string] = Set[string]()\n",
+        "    let s1 = \"a\"\n",
+        "    print(s.insert(move s1))\n",
+        "    let s2 = \"a\\0b\"\n",
+        "    print(s.insert(move s2))\n",
+        "    let s3 = \"a\\0c\"\n",
+        "    print(s.insert(move s3))\n",
+        "    let dup = \"a\\0b\"\n",
+        "    print(s.insert(move dup))\n",
+        "    print(s.len())\n",
+        "fn main():\n",
+        "    let baseline = live_allocations()\n",
+        "    work()\n",
+        "    print(live_allocations() - baseline)\n",
+    );
+    assert_eq!(
+        run_parity("counted_collection_keys", source),
+        "3\n1\n2\n3\ntrue\ntrue\ntrue\nfalse\n3\n0\n"
+    );
+}

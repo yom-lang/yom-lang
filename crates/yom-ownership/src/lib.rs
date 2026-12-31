@@ -1342,15 +1342,10 @@ fn apply_instruction(
                     diagnostics.as_deref_mut(),
                     span,
                     match target {
-<<<<<<< 38bccb7
-                        CallTarget::Function(_) | CallTarget::Env(_) | CallTarget::Foreign(_) => {
-                            "call argument"
-                        }
-=======
                         CallTarget::Function(_)
                         | CallTarget::Env(_)
+                        | CallTarget::Foreign(_)
                         | CallTarget::Collection { .. } => "call argument",
->>>>>>> a53f01d
                         CallTarget::Print => "print argument",
                         _ => "builtin argument",
                     },
@@ -1380,14 +1375,11 @@ fn apply_instruction(
             let call_modes: Option<Vec<ParamMode>> = match target {
                 CallTarget::Function(symbol) => param_modes.get(symbol).cloned(),
                 CallTarget::Env(op) => Some(op.modes().to_vec()),
-<<<<<<< 38bccb7
                 // Native exports only read arguments for the call.
                 CallTarget::Foreign(_) => Some(vec![ParamMode::Read; args.len()]),
-=======
                 CallTarget::Collection {
                     op, copy_a, copy_b, ..
                 } => Some(op.modes_with(*copy_a, *copy_b).to_vec()),
->>>>>>> a53f01d
                 _ => None,
             };
             if let Some(modes) = &call_modes {

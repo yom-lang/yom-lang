@@ -89,10 +89,8 @@ pub(crate) struct RuntimeSymbols {
     pub(crate) buffer_push: FuncId,
     pub(crate) buffer_get: FuncId,
     pub(crate) buffer_len: FuncId,
-<<<<<<< 38bccb7
     pub(crate) buffer_data: FuncId,
     pub(crate) foreign_copy: FuncId,
-=======
     pub(crate) list_new: FuncId,
     pub(crate) list_len: FuncId,
     pub(crate) list_push: FuncId,
@@ -116,7 +114,6 @@ pub(crate) struct RuntimeSymbols {
     pub(crate) set_remove: FuncId,
     pub(crate) set_contains: FuncId,
     pub(crate) set_clear: FuncId,
->>>>>>> a53f01d
     pub(crate) write_stream: FuncId,
     pub(crate) decode_utf8: FuncId,
     pub(crate) encode_utf8: FuncId,
