@@ -2522,7 +2522,10 @@ impl Verifier {
                     }
                     let valid = match op {
                         BinaryOp::Eq | BinaryOp::Ne => operand_ty.is_value_type(),
-                        _ => operand_ty.is_numeric(),
+                        _ => {
+                            operand_ty.is_numeric()
+                                || *operand_ty == Type::primitive(Primitive::String)
+                        }
                     };
                     if !valid {
                         self.error(
@@ -3150,14 +3153,7 @@ impl Verifier {
                         );
                     }
                     if let Some(arg) = args.first() {
-                        self.check_operand(
-                            function,
-                            arg,
-                            Type::int(),
-                            initialized,
-                            span,
-                            "to_string argument",
-                        );
+                        self.check_print_operand(function, arg, initialized, span);
                     }
                     if let Some(dest) = dest
                         && let Some(dest_ty) = self.local_type(function, *dest, span)

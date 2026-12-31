@@ -256,7 +256,18 @@ impl<'m> TypeChecker<'_, 'm> {
         };
         self.validate_trait_method_type_bounds(supertrait, declaration);
         if is_protocol_trait_name(&supertrait.name.name) {
-            let expected = usize::from(supertrait.name.name == "Iterator");
+            let Some(protocol) = Protocol::from_name(&supertrait.name.name) else {
+                self.error(
+                    DiagnosticCode::INVALID_TRAIT,
+                    format!(
+                        "protocol trait `{}` is reserved but not available in Alpha 5",
+                        supertrait.name.name
+                    ),
+                    supertrait.span,
+                );
+                return;
+            };
+            let expected = protocol.type_arity();
             let args = supertrait.type_args.as_deref().unwrap_or_default();
             if args.len() != expected {
                 self.error(
@@ -272,6 +283,7 @@ impl<'m> TypeChecker<'_, 'm> {
             for arg in args {
                 let _ = self.resolve_type_with(arg, false, &bindings);
             }
+            let _ = self.ensure_protocol_trait(&supertrait.name.name, supertrait.span);
             return;
         }
         let Some(&target) = self.trait_symbols.get(&supertrait.name.name) else {
@@ -584,7 +596,17 @@ impl<'m> TypeChecker<'_, 'm> {
                 self.validate_type_expr_bounds(bound, context, self_pattern.as_ref(), bound.span);
                 let name = bound.name.name.as_str();
                 if is_protocol_trait_name(name) {
-                    let expected = usize::from(name == "Iterator");
+                    let Some(protocol) = Protocol::from_name(name) else {
+                        self.error(
+                            DiagnosticCode::INVALID_GENERIC,
+                            format!(
+                                "protocol trait `{name}` is reserved but not available in Alpha 5"
+                            ),
+                            bound.span,
+                        );
+                        continue;
+                    };
+                    let expected = protocol.type_arity();
                     let args = bound.type_args.as_deref().unwrap_or_default();
                     if args.len() != expected {
                         self.error(
@@ -599,6 +621,7 @@ impl<'m> TypeChecker<'_, 'm> {
                     for arg in args {
                         let _ = self.resolve_type_with(arg, false, &bindings);
                     }
+                    let _ = self.ensure_protocol_trait(name, bound.span);
                     continue;
                 }
                 let Some(&trait_symbol) = self.trait_symbols.get(name) else {
@@ -612,9 +635,7 @@ impl<'m> TypeChecker<'_, 'm> {
                     );
                     continue;
                 };
-                let Some(declaration) =
-                    self.trait_declarations.get(&trait_symbol).copied().cloned()
-                else {
+                let Some(declaration) = self.trait_declarations.get(&trait_symbol).cloned() else {
                     continue;
                 };
                 let args = bound.type_args.as_deref().unwrap_or_default();
@@ -679,15 +700,50 @@ impl<'m> TypeChecker<'_, 'm> {
                     if !seen_protocols.insert(name.to_owned()) {
                         continue;
                     }
-                    self.error(
-                        DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED,
-                        format!(
-                            "`{}` does not satisfy protocol bound `{name}` on type parameter `{}` of `{}`; protocol trait bounds are not implemented yet",
-                            self.display_type(target), param.name, owner
-                        ),
-                        span,
-                    );
-                    satisfied = false;
+                    let Some(protocol) = Protocol::from_name(name) else {
+                        self.error(
+                            DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED,
+                            format!(
+                                "`{}` does not satisfy protocol bound `{name}` on type parameter `{}` of `{}`; the protocol is reserved but not available in Alpha 5",
+                                self.display_type(target),
+                                param.name,
+                                owner
+                            ),
+                            span,
+                        );
+                        satisfied = false;
+                        continue;
+                    };
+                    let bindings = TypeBindings {
+                        self_type,
+                        params: type_params,
+                        args: types,
+                        validate_only: false,
+                    };
+                    let bound_args = bound
+                        .type_args
+                        .as_deref()
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|arg| self.resolve_type_with(arg, false, &bindings))
+                        .collect::<Vec<_>>();
+                    let implemented =
+                        match self.protocol_bound_proof(protocol, target, &bound_args, span) {
+                            Proof::Proven => true,
+                            Proof::Limit => return false,
+                            Proof::Missing => false,
+                        };
+                    if !implemented {
+                        self.error(
+                            DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED,
+                            format!(
+                                "`{}` does not satisfy protocol bound `{name}` on type parameter `{}` of `{}`",
+                                self.display_type(target), param.name, owner
+                            ),
+                            span,
+                        );
+                        satisfied = false;
+                    }
                     continue;
                 }
                 let Some(&trait_symbol) = self.trait_symbols.get(name) else {
@@ -750,6 +806,9 @@ impl<'m> TypeChecker<'_, 'm> {
     }
 
     pub(super) fn trait_visible_to(&self, trait_symbol: SymbolId, caller: SourceId) -> bool {
+        if self.protocol_traits.contains_key(&trait_symbol) {
+            return true;
+        }
         let Some(declaration) = self.trait_declarations.get(&trait_symbol) else {
             return false;
         };
@@ -871,11 +930,18 @@ impl<'m> TypeChecker<'_, 'm> {
                 .iter()
                 .map(|arg| self.resolve_type_with(arg, false, &bindings))
                 .collect::<Vec<_>>();
-            pending.push((
-                self.trait_symbols.get(&supertrait.name.name).copied(),
-                supertrait.name.name.clone(),
-                args,
-            ));
+            let symbol = self
+                .trait_symbols
+                .get(&supertrait.name.name)
+                .copied()
+                .or_else(|| {
+                    if is_protocol_trait_name(&supertrait.name.name) {
+                        self.ensure_protocol_trait(&supertrait.name.name, supertrait.span)
+                    } else {
+                        None
+                    }
+                });
+            pending.push((symbol, supertrait.name.name.clone(), args));
         }
         let mut required = Vec::new();
         let mut visited: HashSet<(SymbolId, Vec<Type>)> = HashSet::new();
@@ -906,7 +972,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 break;
             }
             required.push(RequiredSupertrait::User(symbol, args.clone()));
-            let Some(child) = self.trait_declarations.get(&symbol).copied().cloned() else {
+            let Some(child) = self.trait_declarations.get(&symbol).cloned() else {
                 continue;
             };
             let child_params = child.type_params.clone();
@@ -924,11 +990,18 @@ impl<'m> TypeChecker<'_, 'm> {
                     .iter()
                     .map(|arg| self.resolve_type_with(arg, false, &bindings))
                     .collect::<Vec<_>>();
-                pending.push((
-                    self.trait_symbols.get(&supertrait.name.name).copied(),
-                    supertrait.name.name.clone(),
-                    next_args,
-                ));
+                let next_symbol = self
+                    .trait_symbols
+                    .get(&supertrait.name.name)
+                    .copied()
+                    .or_else(|| {
+                        if is_protocol_trait_name(&supertrait.name.name) {
+                            self.ensure_protocol_trait(&supertrait.name.name, supertrait.span)
+                        } else {
+                            None
+                        }
+                    });
+                pending.push((next_symbol, supertrait.name.name.clone(), next_args));
             }
         }
         required
@@ -956,9 +1029,25 @@ impl<'m> TypeChecker<'_, 'm> {
                 continue;
             }
             let trait_name = &implementation.trait_ref.name.name;
+            if let Some(protocol) = Protocol::from_name(trait_name) {
+                if !protocol.allows_manual_impl() {
+                    self.error(
+                        DiagnosticCode::INVALID_TRAIT_IMPL,
+                        format!(
+                            "manual implementation of protocol trait `{trait_name}` is not allowed; the compiler derives it automatically"
+                        ),
+                        implementation.trait_ref.span,
+                    );
+                    headers.push(None);
+                    continue;
+                }
+                let _ = self.ensure_protocol_trait(trait_name, implementation.trait_ref.span);
+            }
             let Some(&trait_symbol) = self.trait_symbols.get(trait_name) else {
                 let message = if is_protocol_trait_name(trait_name) {
-                    format!("implementing protocol trait `{trait_name}` is not supported yet")
+                    format!(
+                        "protocol trait `{trait_name}` is reserved but not available in Alpha 5"
+                    )
                 } else {
                     format!("unknown trait `{trait_name}`")
                 };
@@ -970,8 +1059,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 headers.push(None);
                 continue;
             };
-            let Some(declaration) = self.trait_declarations.get(&trait_symbol).copied().cloned()
-            else {
+            let Some(declaration) = self.trait_declarations.get(&trait_symbol).cloned() else {
                 headers.push(None);
                 continue;
             };
@@ -1203,7 +1291,7 @@ impl<'m> TypeChecker<'_, 'm> {
                     )
                 } else {
                     format!(
-                        "trait `{trait_name}` requires protocol supertrait `{super_name}{args_display}` for `{}`; protocol trait implementations are not supported yet",
+                        "trait `{trait_name}` requires protocol supertrait `{super_name}{args_display}` for `{}`; protocol trait `{super_name}` is not available",
                         self.display_type(header.target_type)
                     )
                 };

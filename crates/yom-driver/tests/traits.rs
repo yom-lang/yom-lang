@@ -2369,7 +2369,7 @@ fn trait_bounds_accept_satisfied_types_and_reject_unsatisfied() {
             DiagnosticCode::INVALID_GENERIC,
         ),
         (
-            "fn show[T: Equatable](x: T) -> int:\n    return 0\nfn main():\n    print(show(1))\n"
+            "fn show[T: Equatable](x: T) -> int:\n    return 0\nfn main():\n    print(show(1.5))\n"
                 .to_owned(),
             DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED,
         ),

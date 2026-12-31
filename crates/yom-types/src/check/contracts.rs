@@ -181,8 +181,10 @@ impl TypeChecker<'_, '_> {
             else {
                 continue;
             };
-            let Some(declaration) = self.trait_declarations.get(&trait_symbol).copied().cloned()
-            else {
+            if self.is_protocol_symbol(trait_symbol) {
+                continue;
+            }
+            let Some(declaration) = self.trait_declarations.get(&trait_symbol).cloned() else {
                 continue;
             };
             if !implementation.type_params.is_empty()

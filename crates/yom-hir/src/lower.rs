@@ -1,13 +1,15 @@
 //! Lowering checked AST + resolution + type information into typed HIR.
 
 use yom_ast::{
-    Block, ContractClause, EnumDecl, Expr, ExprKind, Function, Ident, Module, ParamMode,
+    BinaryOp, Block, ContractClause, EnumDecl, Expr, ExprKind, Function, Ident, Module, ParamMode,
     ReceiverMode, Stmt, StmtKind, StructDecl, Test, UnaryOp,
 };
 use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_resolve::{Resolution, SymbolId, SymbolKind};
 use yom_source::SourceSpan;
-use yom_types::{ConstValue, EnvOp, Primitive, Type, TypeInfo};
+use yom_types::{
+    ConstValue, EnvOp, Primitive, ProtocolPrimitiveFunction, ProtocolPrimitiveOp, Type, TypeInfo,
+};
 
 use crate::{
     CallTarget, ContractKind, HirBlock, HirContractClause, HirContractSelector, HirEnum,
@@ -218,6 +220,7 @@ pub fn lower_module(
             block,
         });
     }
+    functions.extend(lower_protocol_functions(type_info));
     Ok(HirModule {
         instances,
         imports,
@@ -227,6 +230,116 @@ pub fn lower_module(
         tests,
         span: module.span,
     })
+}
+
+fn lower_protocol_functions(type_info: &TypeInfo) -> Vec<HirFunction> {
+    let mut functions = Vec::with_capacity(type_info.protocol_functions().len());
+    for record in type_info.protocol_functions() {
+        let ProtocolPrimitiveFunction {
+            symbol,
+            receiver,
+            receiver_type,
+            receiver_mode,
+            params: explicit,
+            return_type,
+            operation,
+            span,
+        } = record;
+        let receiver_local = || HirExpr {
+            kind: HirExprKind::Local(*receiver),
+            ty: *receiver_type,
+            span: *span,
+        };
+        let return_expr = match operation {
+            ProtocolPrimitiveOp::Equals | ProtocolPrimitiveOp::LessThan => {
+                let op = if *operation == ProtocolPrimitiveOp::Equals {
+                    BinaryOp::Eq
+                } else {
+                    BinaryOp::Lt
+                };
+                let other = explicit
+                    .first()
+                    .expect("protocol comparison has an explicit parameter");
+                let right = HirExpr {
+                    kind: HirExprKind::Local(other.0),
+                    ty: other.2,
+                    span: *span,
+                };
+                HirExpr {
+                    kind: HirExprKind::Binary {
+                        op,
+                        left: Box::new(receiver_local()),
+                        right: Box::new(right),
+                    },
+                    ty: Type::bool(),
+                    span: *span,
+                }
+            }
+            ProtocolPrimitiveOp::Hash => HirExpr {
+                kind: HirExprKind::Literal(ConstValue::Int(0)),
+                ty: Type::int(),
+                span: *span,
+            },
+            ProtocolPrimitiveOp::ToText => {
+                let target = if *receiver_type == Type::Primitive(Primitive::String) {
+                    CallTarget::Clone
+                } else {
+                    CallTarget::IntToString
+                };
+                HirExpr {
+                    kind: HirExprKind::Call {
+                        target,
+                        args: vec![receiver_local()],
+                    },
+                    ty: Type::Primitive(Primitive::String),
+                    span: *span,
+                }
+            }
+        };
+        let mut params = Vec::with_capacity(explicit.len() + 1);
+        params.push(HirParam {
+            symbol: *receiver,
+            name: "self".to_owned(),
+            mode: match receiver_mode {
+                ReceiverMode::Mut => ParamMode::MutReceiver,
+                ReceiverMode::Value => ParamMode::Read,
+            },
+            ty: *receiver_type,
+            span: *span,
+        });
+        for (symbol, name, ty, mode) in explicit {
+            params.push(HirParam {
+                symbol: *symbol,
+                name: name.clone(),
+                mode: *mode,
+                ty: *ty,
+                span: *span,
+            });
+        }
+        functions.push(HirFunction {
+            symbol: *symbol,
+            name: format!("protocol.{operation:?}${}", symbol.index()),
+            is_pub: false,
+            receiver: Some(*receiver_mode),
+            owner_struct: None,
+            destruction_hook_for: None,
+            params,
+            return_type: *return_type,
+            contracts: Vec::new(),
+            result_symbol: None,
+            body: HirBlock {
+                statements: vec![HirStmt {
+                    kind: HirStmtKind::Return {
+                        value: Some(return_expr),
+                    },
+                    span: *span,
+                }],
+                span: *span,
+            },
+            span: *span,
+        });
+    }
+    functions
 }
 
 fn collect_result_symbol(expr: &Expr, resolution: &Resolution) -> Option<SymbolId> {
@@ -379,6 +492,26 @@ impl Lowerer<'_> {
         if let ExprKind::Call { callee, args, .. } = &expr.kind
             && request.targets.contains_key(&expr.span)
         {
+            if matches!(&callee.kind, ExprKind::Name(name) if name.name == "print")
+                && args.len() == 1
+            {
+                let receiver = if let ExprKind::Call {
+                    callee: inner,
+                    args: inner_args,
+                    type_args: None,
+                } = &args[0].kind
+                    && matches!(&inner.kind, ExprKind::Name(name) if name.name == "to_string")
+                    && inner_args.len() == 1
+                {
+                    &inner_args[0]
+                } else {
+                    &args[0]
+                };
+                return Ok(crate::TemplateValue::Print(
+                    expr.span,
+                    Box::new(self.template_value(receiver, request)?),
+                ));
+            }
             let mut lowered = Vec::with_capacity(args.len() + 1);
             if let ExprKind::Member { object, .. } = &callee.kind {
                 lowered.push(self.template_value(object, request)?);
@@ -1482,6 +1615,25 @@ impl Lowerer<'_> {
                     HirExprKind::Call {
                         target: CallTarget::Function(method_symbol),
                         args: lowered_args,
+                    }
+                } else if let Some(display_target) = self.type_info.display_target(expr.span) {
+                    let method = HirExpr {
+                        kind: HirExprKind::Call {
+                            target: CallTarget::Function(display_target),
+                            args: vec![self.lower_expr(&args[0])?],
+                        },
+                        ty: Type::Primitive(Primitive::String),
+                        span: expr.span,
+                    };
+                    let print =
+                        matches!(&callee.kind, ExprKind::Name(name) if name.name == "print");
+                    if print {
+                        HirExprKind::Call {
+                            target: CallTarget::Print,
+                            args: vec![method],
+                        }
+                    } else {
+                        method.kind
                     }
                 } else {
                     let target = match self.type_info.generic_target(expr.span) {

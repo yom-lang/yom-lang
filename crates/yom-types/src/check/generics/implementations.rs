@@ -151,6 +151,21 @@ impl<'m> TypeChecker<'_, 'm> {
             if params.is_empty() {
                 continue;
             }
+            if let Some(protocol) = Protocol::from_name(&decl.trait_ref.name.name) {
+                if !protocol.allows_manual_impl() {
+                    self.rejected_impl_spans.push(decl.span);
+                    self.error(
+                        DiagnosticCode::INVALID_TRAIT_IMPL,
+                        format!(
+                            "manual implementation of protocol trait `{}` is not allowed; the compiler derives it automatically",
+                            decl.trait_ref.name.name
+                        ),
+                        decl.trait_ref.span,
+                    );
+                    continue;
+                }
+                let _ = self.ensure_protocol_trait(&decl.trait_ref.name.name, decl.trait_ref.span);
+            }
             let Some(&trait_id) = self.trait_symbols.get(&decl.trait_ref.name.name) else {
                 self.rejected_impl_spans.push(decl.span);
                 self.error(
@@ -348,7 +363,7 @@ impl<'m> TypeChecker<'_, 'm> {
     pub(in crate::check) fn validate_impl_patterns(&mut self) {
         for h in self.generic_impls.clone() {
             let d = h.decl;
-            let tr = self.trait_declarations[&h.trait_id];
+            let tr = self.trait_declarations[&h.trait_id].clone();
             let context = BoundContext {
                 type_params: &d.type_params,
                 type_param_bounds: &h.bounds,
@@ -455,7 +470,7 @@ impl<'m> TypeChecker<'_, 'm> {
         actual: &Pattern,
         bound: &TypeExpr,
     ) {
-        let tr = self.trait_declarations[&h.trait_id];
+        let tr = self.trait_declarations[&h.trait_id].clone();
         let args = bound
             .type_args
             .iter()

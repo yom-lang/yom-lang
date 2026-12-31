@@ -93,6 +93,26 @@ fn specialize_value(
                 span: *site,
             })
         }
+        TemplateValue::Print(site, receiver) => {
+            let target = *instance.targets.get(site)?;
+            let receiver = specialize_value(receiver, instance, params, results)?;
+            let text = HirExpr {
+                kind: HirExprKind::Call {
+                    target: CallTarget::Function(target),
+                    args: vec![receiver],
+                },
+                ty: *results.get(&target)?,
+                span: *site,
+            };
+            Some(HirExpr {
+                kind: HirExprKind::Call {
+                    target: CallTarget::Print,
+                    args: vec![text],
+                },
+                ty: Type::void(),
+                span: *site,
+            })
+        }
         TemplateValue::Local(index, span) => {
             let &(_, symbol, slot) = instance.locals.get(*index)?;
             Some(HirExpr {

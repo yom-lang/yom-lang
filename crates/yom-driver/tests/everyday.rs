@@ -586,14 +586,13 @@ fn wrong_argument_types_report_exact_diagnostics() {
         )],
     );
     assert_exact_diagnostics(
-        "to-string-bool",
-        "fn main():\n    print(to_string(true))\n",
-        &[("E2005", "expected `int`, found `bool`", "true")],
-    );
-    assert_exact_diagnostics(
-        "to-string-string",
-        "fn main():\n    print(to_string(\"x\"))\n",
-        &[("E2005", "expected `int`, found `string`", "\"x\"")],
+        "to-string-buffer",
+        "fn main():\n    print(to_string(buffer_new()))\n",
+        &[(
+            "E2005",
+            "`to_string` expects a `Display` value, found `buffer`",
+            "buffer_new()",
+        )],
     );
 }
 

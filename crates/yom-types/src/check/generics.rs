@@ -60,7 +60,6 @@ enum ForwardType {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum BoundKind {
     Trait(SymbolId),
-    Protocol(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -1085,6 +1084,44 @@ impl<'m> TypeChecker<'_, 'm> {
         })
     }
 
+    fn template_parameter_slot(&self, body: &TemplateBody, expr: &Expr) -> Option<usize> {
+        let ExprKind::Name(name) = &expr.kind else {
+            return None;
+        };
+        let id = self.resolution.symbol_at(name.span)?;
+        match body.slots.get(&id) {
+            Some(GenericSlot::Parameter(index)) => Some(*index),
+            _ => None,
+        }
+    }
+
+    fn template_display_receiver<'b>(
+        &self,
+        body: &TemplateBody,
+        arg: &'b Expr,
+    ) -> Option<&'b Expr> {
+        if self.template_parameter_slot(body, arg).is_some() {
+            return Some(arg);
+        }
+        let ExprKind::Call {
+            callee,
+            args,
+            type_args: None,
+        } = &arg.kind
+        else {
+            return None;
+        };
+        if matches!(&callee.kind, ExprKind::Name(name) if name.name == "to_string")
+            && self.is_builtin_callee(callee)
+            && args.len() == 1
+            && self.template_parameter_slot(body, &args[0]).is_some()
+        {
+            Some(&args[0])
+        } else {
+            None
+        }
+    }
+
     fn binding_slot(&self, body: &TemplateBody, expr: &Expr) -> Option<GenericSlot> {
         let ExprKind::Name(name) = &expr.kind else {
             return None;
@@ -1190,6 +1227,13 @@ impl<'m> TypeChecker<'_, 'm> {
                         self.check_statement(statement);
                     } else if let ExprKind::Member { object, field } = &callee.kind {
                         self.check_template_method_call(f, body, expr, object, field, args)?;
+                    } else if self.is_builtin_callee(callee)
+                        && matches!(&callee.kind, ExprKind::Name(id) if id.name == "print")
+                        && args.len() == 1
+                        && let Some(receiver) = self.template_display_receiver(body, &args[0])
+                    {
+                        let method = Ident::new("to_text", expr.span);
+                        self.check_template_method_call(f, body, expr, receiver, &method, &[])?;
                     } else {
                         self.check_forwarding(f, body, expr, None)?;
                     }
@@ -1782,10 +1826,8 @@ impl<'m> TypeChecker<'_, 'm> {
         };
         let mut candidates = Vec::new();
         for key in self.caller_bound_keys(caller, param_index, &Pattern::Parameter(param_index)) {
-            let BoundKind::Trait(symbol) = key.kind else {
-                continue;
-            };
-            let declaration = self.trait_declarations[&symbol];
+            let BoundKind::Trait(symbol) = key.kind;
+            let declaration = self.trait_declarations[&symbol].clone();
             if let Some(method) = declaration
                 .methods
                 .iter()
@@ -2078,6 +2120,19 @@ impl<'m> TypeChecker<'_, 'm> {
             && let ExprKind::Member { object, field } = &callee.kind
         {
             self.check_template_method_call(f, body, value, object, field, args)?
+        } else if let ExprKind::Call {
+            callee,
+            args,
+            type_args: None,
+        } = &value.kind
+            && let ExprKind::Name(name) = &callee.kind
+            && name.name == "to_string"
+            && self.is_builtin_callee(callee)
+            && args.len() == 1
+            && self.template_parameter_slot(body, &args[0]).is_some()
+        {
+            let method = Ident::new("to_text", value.span);
+            self.check_template_method_call(f, body, value, &args[0], &method, &[])?
         } else if matches!(value.kind, ExprKind::Call { .. }) {
             self.check_forwarding(f, body, value, expected)?
         } else {
@@ -2123,11 +2178,11 @@ impl<'m> TypeChecker<'_, 'm> {
         params: &[Ident],
         self_pattern: &Pattern,
     ) -> Option<BoundKey> {
-        let kind = if is_protocol_trait_name(&bound.name.name) {
-            BoundKind::Protocol(bound.name.name.clone())
+        let kind = BoundKind::Trait(if is_protocol_trait_name(&bound.name.name) {
+            self.ensure_protocol_trait(&bound.name.name, bound.span)?
         } else {
-            BoundKind::Trait(self.trait_symbols.get(&bound.name.name).copied()?)
-        };
+            self.trait_symbols.get(&bound.name.name).copied()?
+        });
         let identity = (0..params.len())
             .map(Pattern::Parameter)
             .collect::<Vec<_>>();
@@ -2252,9 +2307,7 @@ impl<'m> TypeChecker<'_, 'm> {
             if seen.insert(base.clone()) {
                 keys.push(base.clone());
             }
-            let BoundKind::Trait(root) = base.kind else {
-                continue;
-            };
+            let BoundKind::Trait(root) = base.kind;
             let mut pending = vec![(root, base.args.clone())];
             let mut visited: HashSet<(SymbolId, Vec<Pattern>)> = HashSet::new();
             while let Some((trait_symbol, args)) = pending.pop() {
@@ -2269,8 +2322,7 @@ impl<'m> TypeChecker<'_, 'm> {
                     );
                     return Vec::new();
                 }
-                let Some(ancestor) = self.trait_declarations.get(&trait_symbol).copied().cloned()
-                else {
+                let Some(ancestor) = self.trait_declarations.get(&trait_symbol).cloned() else {
                     continue;
                 };
                 for supertrait in &ancestor.supertraits {
@@ -2284,25 +2336,25 @@ impl<'m> TypeChecker<'_, 'm> {
                             false,
                         ));
                     }
-                    let key = if is_protocol_trait_name(&supertrait.name.name) {
-                        BoundKey {
-                            kind: BoundKind::Protocol(supertrait.name.name.clone()),
-                            args: next_args.clone(),
-                        }
-                    } else if let Some(&symbol) = self.trait_symbols.get(&supertrait.name.name) {
-                        BoundKey {
-                            kind: BoundKind::Trait(symbol),
-                            args: next_args.clone(),
-                        }
-                    } else {
+                    let symbol =
+                        if let Some(&symbol) = self.trait_symbols.get(&supertrait.name.name) {
+                            Some(symbol)
+                        } else if is_protocol_trait_name(&supertrait.name.name) {
+                            self.ensure_protocol_trait(&supertrait.name.name, supertrait.span)
+                        } else {
+                            None
+                        };
+                    let Some(symbol) = symbol else {
                         continue;
+                    };
+                    let key = BoundKey {
+                        kind: BoundKind::Trait(symbol),
+                        args: next_args.clone(),
                     };
                     if seen.insert(key.clone()) {
                         keys.push(key.clone());
                     }
-                    if let BoundKind::Trait(symbol) = key.kind {
-                        pending.push((symbol, next_args));
-                    }
+                    pending.push((symbol, next_args));
                 }
             }
         }
@@ -2316,7 +2368,6 @@ impl<'m> TypeChecker<'_, 'm> {
                 .get(symbol)
                 .map(|decl| decl.name.name.clone())
                 .unwrap_or_else(|| "<unknown>".to_owned()),
-            BoundKind::Protocol(name) => name.clone(),
         };
         if key.args.is_empty() {
             name
@@ -2354,52 +2405,50 @@ impl<'m> TypeChecker<'_, 'm> {
                 Proof::Missing
             };
         }
-        if let BoundKind::Trait(symbol) = required.kind {
-            match self.match_impl(caller, actual, symbol, &required.args, span) {
-                MatchImpl::Matched(..) => return Proof::Proven,
-                MatchImpl::Limit => return Proof::Limit,
-                MatchImpl::Missing => {}
-            }
+        let BoundKind::Trait(symbol) = required.kind;
+        match self.match_impl(caller, actual, symbol, &required.args, span) {
+            MatchImpl::Matched(..) => return Proof::Proven,
+            MatchImpl::Limit => return Proof::Limit,
+            MatchImpl::Missing => {}
         }
         if !actual.is_concrete() {
             return Proof::Missing;
         }
-        match &required.kind {
-            BoundKind::Protocol(_) => Proof::Missing,
-            BoundKind::Trait(trait_symbol) => {
-                if !required.args.iter().all(Pattern::is_concrete) {
-                    return Proof::Missing;
-                }
-                let empty = Bindings {
-                    names: &[],
-                    values: Vec::new(),
-                };
-                let Some(target) = self.substitute(actual, &empty, span) else {
-                    return Proof::Missing;
-                };
-                if target.is_error() {
-                    return Proof::Missing;
-                }
-                let mut resolved_args = Vec::with_capacity(required.args.len());
-                for arg in &required.args {
-                    let Some(ty) = self.substitute(arg, &empty, span) else {
-                        return Proof::Missing;
-                    };
-                    if ty.is_error() {
-                        return Proof::Missing;
-                    }
-                    resolved_args.push(ty);
-                }
-                if self.trait_implementations.iter().any(|record| {
-                    record.trait_symbol == *trait_symbol
-                        && record.trait_args == resolved_args
-                        && record.target == target
-                }) {
-                    Proof::Proven
-                } else {
-                    Proof::Missing
-                }
+        let BoundKind::Trait(trait_symbol) = required.kind;
+        if !required.args.iter().all(Pattern::is_concrete) {
+            return Proof::Missing;
+        }
+        let empty = Bindings {
+            names: &[],
+            values: Vec::new(),
+        };
+        let Some(target) = self.substitute(actual, &empty, span) else {
+            return Proof::Missing;
+        };
+        if target.is_error() {
+            return Proof::Missing;
+        }
+        let mut resolved_args = Vec::with_capacity(required.args.len());
+        for arg in &required.args {
+            let Some(ty) = self.substitute(arg, &empty, span) else {
+                return Proof::Missing;
+            };
+            if ty.is_error() {
+                return Proof::Missing;
             }
+            resolved_args.push(ty);
+        }
+        if let Some(protocol) = self.protocol_trait(trait_symbol) {
+            return self.protocol_bound_proof(protocol, target, &resolved_args, span);
+        }
+        if self.trait_implementations.iter().any(|record| {
+            record.trait_symbol == trait_symbol
+                && record.trait_args == resolved_args
+                && record.target == target
+        }) {
+            Proof::Proven
+        } else {
+            Proof::Missing
         }
     }
 
@@ -2453,16 +2502,10 @@ impl<'m> TypeChecker<'_, 'm> {
                 }
                 let actual_display = self.describe_pattern(actual, caller.type_params);
                 let bound_display = self.explain_bound_key(&required, caller.type_params);
-                let message = match required.kind {
-                    BoundKind::Protocol(_) => format!(
-                        "`{actual_display}` does not satisfy protocol bound `{bound_display}` required by type parameter `{}` of `{owner}`; protocol trait bounds are not implemented yet",
-                        param.name
-                    ),
-                    BoundKind::Trait(_) => format!(
-                        "`{actual_display}` does not satisfy trait bound `{bound_display}` required by type parameter `{}` of `{owner}`",
-                        param.name
-                    ),
-                };
+                let message = format!(
+                    "`{actual_display}` does not satisfy trait bound `{bound_display}` required by type parameter `{}` of `{owner}`",
+                    param.name
+                );
                 self.error(DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED, message, span);
             }
         }
@@ -2540,7 +2583,7 @@ impl<'m> TypeChecker<'_, 'm> {
             self.check_bound_patterns(context, &name, &params, &bounds, &patterns, span);
         }
         if let Some(&trait_symbol) = self.trait_symbols.get(&ty.name.name)
-            && let Some(declaration) = self.trait_declarations.get(&trait_symbol).copied().cloned()
+            && let Some(declaration) = self.trait_declarations.get(&trait_symbol).cloned()
             && !declaration.type_param_bounds.is_empty()
             && type_args.len() == declaration.type_params.len()
         {
@@ -2846,7 +2889,16 @@ impl<'m> TypeChecker<'_, 'm> {
                     MethodInstance::Limit => return,
                     MethodInstance::Missing => {}
                 }
-                match self.trait_method_symbols.get(&lookup).copied() {
+                let existing_target = self.trait_method_symbols.get(&lookup).copied();
+                let method_target = existing_target.or_else(|| {
+                    self.primitive_protocol_method_symbol(
+                        call.trait_symbol,
+                        self_ty,
+                        &call.method,
+                        call.span,
+                    )
+                });
+                match method_target {
                     Some(method_target) => {
                         self.info.instances[index]
                             .targets

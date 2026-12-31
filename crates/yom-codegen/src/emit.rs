@@ -1297,10 +1297,18 @@ impl<'a> CodegenContext<'a> {
                     "strcmp call returned no result".to_owned(),
                 ));
             };
-            let cc = if op == BinaryOp::Eq {
-                IntCC::Equal
-            } else {
-                IntCC::NotEqual
+            let cc = match op {
+                BinaryOp::Eq => IntCC::Equal,
+                BinaryOp::Ne => IntCC::NotEqual,
+                BinaryOp::Lt => IntCC::SignedLessThan,
+                BinaryOp::Le => IntCC::SignedLessThanOrEqual,
+                BinaryOp::Gt => IntCC::SignedGreaterThan,
+                BinaryOp::Ge => IntCC::SignedGreaterThanOrEqual,
+                _ => {
+                    return Err(CodegenError::Unsupported(format!(
+                        "operator {op:?} is not valid on strings"
+                    )));
+                }
             };
             return Ok(builder.ins().icmp_imm_s(cc, result, 0));
         }
@@ -1752,18 +1760,61 @@ impl<'a> CodegenContext<'a> {
                         "to_string requires an argument".to_owned(),
                     ));
                 };
-                let value = self.emit_operand(builder, arg, Type::int(), function, slots)?;
+                let arg_ty = operand_type(function, arg)?;
+                let Some(primitive) = arg_ty.as_primitive() else {
+                    return Err(CodegenError::Unsupported(format!(
+                        "`to_string` argument has invalid type `{arg_ty}`"
+                    )));
+                };
                 let (line, column) = trap_location(self.sources, span);
                 let line_value = builder.ins().iconst(types::I64, line);
                 let column_value = builder.ins().iconst(types::I64, column);
-                let to_string_fn = self
-                    .module
-                    .declare_func_in_func(self.runtime.int_to_string, builder.func);
+                let (func_id, argument) = match primitive {
+                    Primitive::String => {
+                        let value = self.emit_operand(builder, arg, arg_ty, function, slots)?;
+                        (self.runtime.string_clone, value)
+                    }
+                    Primitive::Bool => {
+                        let value = self.emit_operand(builder, arg, arg_ty, function, slots)?;
+                        (self.runtime.bool_to_string, to_i64(builder, value, false))
+                    }
+                    Primitive::I8
+                    | Primitive::I16
+                    | Primitive::I32
+                    | Primitive::Int
+                    | Primitive::I64 => {
+                        let value = self.emit_operand(builder, arg, arg_ty, function, slots)?;
+                        (self.runtime.int_to_string, to_i64(builder, value, true))
+                    }
+                    Primitive::U8
+                    | Primitive::U16
+                    | Primitive::U32
+                    | Primitive::U64
+                    | Primitive::Usize => {
+                        let value = self.emit_operand(builder, arg, arg_ty, function, slots)?;
+                        (self.runtime.uint_to_string, to_i64(builder, value, false))
+                    }
+                    Primitive::F32 => {
+                        let value = self.emit_operand(builder, arg, arg_ty, function, slots)?;
+                        let wide = builder.ins().fpromote(types::F64, value);
+                        (self.runtime.f64_to_string, wide)
+                    }
+                    Primitive::F64 | Primitive::Float => {
+                        let value = self.emit_operand(builder, arg, arg_ty, function, slots)?;
+                        (self.runtime.f64_to_string, value)
+                    }
+                    Primitive::Void | Primitive::Buffer => {
+                        return Err(CodegenError::Unsupported(format!(
+                            "`to_string` argument has unsupported type `{arg_ty}`"
+                        )));
+                    }
+                };
+                let to_string_fn = self.module.declare_func_in_func(func_id, builder.func);
                 let call = builder
                     .ins()
-                    .call(to_string_fn, &[value, line_value, column_value]);
+                    .call(to_string_fn, &[argument, line_value, column_value]);
                 let result = *builder.inst_results(call).first().ok_or_else(|| {
-                    CodegenError::Unsupported("yom_int_to_string returned no value".to_owned())
+                    CodegenError::Unsupported("to_string helper returned no value".to_owned())
                 })?;
                 if let Some(dest) = dest {
                     store_local(builder, dest, slots, result)?;

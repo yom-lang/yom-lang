@@ -2656,9 +2656,9 @@ fn remap_template(block: &mut yom_hir::TemplateBlock, map: &dyn Fn(SymbolId) -> 
                     remap_value(value, map);
                 }
             }
-            TemplateValue::Argument(_, _, payload) | TemplateValue::Member(_, _, payload) => {
-                remap_value(payload, map)
-            }
+            TemplateValue::Argument(_, _, payload)
+            | TemplateValue::Member(_, _, payload)
+            | TemplateValue::Print(_, payload) => remap_value(payload, map),
             TemplateValue::Variant(_, _, args) | TemplateValue::Call(_, args) => {
                 for arg in args {
                     remap_value(arg, map);

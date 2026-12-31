@@ -2,15 +2,19 @@
 
 mod contracts;
 mod generics;
+mod protocols;
 mod traits;
 pub use contracts::{EffectiveContractClause, EffectiveContracts};
 pub use generics::{GenericInstance, GenericParameter, GenericSlot, MAX_GENERIC_INSTANCES};
+use protocols::Protocol;
+pub use protocols::{ProtocolPrimitiveFunction, ProtocolPrimitiveOp};
 
 use std::collections::{HashMap, HashSet};
 
 use yom_ast::{
     AssignOp, BinaryOp, Block, ContractClause, ContractKind, Expr, ExprKind, FieldInit, Function,
-    Ident, MatchArm, Module, ParamMode, ResultSelector, Stmt, StmtKind, TypeExpr, UnaryOp,
+    Ident, MatchArm, Module, ParamMode, ResultSelector, Stmt, StmtKind, TraitDecl, TypeExpr,
+    UnaryOp,
 };
 use yom_diagnostics::{Diagnostic, DiagnosticCode, RelatedDiagnostic, Severity};
 use yom_resolve::{Resolution, SymbolId, SymbolKind, TrustedPrivateOp};
@@ -1080,6 +1084,8 @@ pub struct TypeInfo {
     enums: Vec<EnumInfo>,
     effective_contracts: HashMap<SymbolId, EffectiveContracts>,
     method_targets: Vec<(SourceSpan, SymbolId)>,
+    protocol_functions: Vec<ProtocolPrimitiveFunction>,
+    display_targets: Vec<(SourceSpan, SymbolId)>,
     /// Number of compiler-interned enum and generic instance/parameter
     /// symbols allocated past the resolution symbol
     /// table (P3.08/P3.09, ADR-016). The driver adds this to the
@@ -1117,6 +1123,21 @@ impl TypeInfo {
             .rev()
             .find(|(recorded, _)| *recorded == span)
             .map(|(_, ty)| *ty)
+    }
+
+    /// Synthesized primitive protocol method functions used by HIR lowering.
+    pub fn protocol_functions(&self) -> &[ProtocolPrimitiveFunction] {
+        &self.protocol_functions
+    }
+
+    /// User `Display.to_text` method target recorded for a `print` or
+    /// `to_string` call expression.
+    pub fn display_target(&self, span: SourceSpan) -> Option<SymbolId> {
+        self.display_targets
+            .iter()
+            .rev()
+            .find(|(recorded, _)| *recorded == span)
+            .map(|(_, symbol)| *symbol)
     }
 
     /// Returns the inferred/declared type of a local, parameter or symbol.
@@ -1286,6 +1307,10 @@ impl TypeInfo {
 
     fn record_method_target(&mut self, span: SourceSpan, symbol: SymbolId) {
         self.method_targets.push((span, symbol));
+    }
+
+    fn record_display_target(&mut self, span: SourceSpan, symbol: SymbolId) {
+        self.display_targets.push((span, symbol));
     }
 }
 
@@ -1486,7 +1511,10 @@ struct TypeChecker<'a, 'm> {
     struct_templates: HashMap<SymbolId, &'m yom_ast::StructDecl>,
     enum_templates: HashMap<SymbolId, (&'m yom_ast::EnumDecl, Vec<u32>)>,
     trait_symbols: HashMap<String, SymbolId>,
-    trait_declarations: HashMap<SymbolId, &'m yom_ast::TraitDecl>,
+    trait_declarations: HashMap<SymbolId, TraitDecl>,
+    protocol_traits: HashMap<SymbolId, protocols::Protocol>,
+    protocol_symbols: HashMap<protocols::Protocol, SymbolId>,
+    protocol_function_symbols: HashMap<(protocols::Protocol, Type, ProtocolPrimitiveOp), SymbolId>,
     trait_method_types: HashMap<SourceSpan, (Vec<Type>, Type)>,
     invalid_trait_methods: HashSet<SourceSpan>,
     /// Primitive and enum receivers have no inherent struct method table.
@@ -1644,6 +1672,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             enum_templates: HashMap::new(),
             trait_symbols: HashMap::new(),
             trait_declarations: HashMap::new(),
+            protocol_traits: HashMap::new(),
+            protocol_symbols: HashMap::new(),
+            protocol_function_symbols: HashMap::new(),
             trait_method_types: HashMap::new(),
             invalid_trait_methods: HashSet::new(),
             non_struct_methods: HashMap::new(),
@@ -1972,7 +2003,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             if let Some(symbol) = self.resolution.symbol_at(declaration.name.span) {
                 self.trait_symbols
                     .insert(declaration.name.name.clone(), symbol);
-                self.trait_declarations.insert(symbol, declaration);
+                self.trait_declarations.insert(symbol, declaration.clone());
             }
         }
         // A cyclic declaration graph can produce infinitely many distinct
@@ -9509,21 +9540,30 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     return return_type;
                 }
                 let object_ty = self.infer_expr(object, None);
+                let protocol_candidate = if matches!(object_ty, Type::Primitive(_)) {
+                    self.protocol_primitive_method(object_ty, &field.name, span)
+                } else {
+                    None
+                };
                 match object_ty {
                     Type::Struct(_) | Type::Enum(_) | Type::Primitive(_)
                         if matches!(object_ty, Type::Struct(_))
-                            || self.receiver_method(object_ty, &field.name).is_some() =>
+                            || self.receiver_method(object_ty, &field.name).is_some()
+                            || protocol_candidate.is_some() =>
                     {
                         let attach_failed = if let Type::Struct(id) = object_ty {
                             self.attach_impl_method(id, &field.name, span)
                         } else {
                             false
                         };
-                        let candidates = self
+                        let mut candidates = self
                             .trait_method_candidates
                             .get(&(object_ty, field.name.clone()))
                             .cloned()
                             .unwrap_or_default();
+                        if let Some(candidate) = protocol_candidate {
+                            candidates.push(candidate);
+                        }
                         let method = if !candidates.is_empty() {
                             let caller = span.file();
                             let visible = candidates
@@ -9974,7 +10014,10 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 check_arity(self, 1);
                 for arg in args {
                     let arg_ty = self.infer_expr(arg, None);
-                    if !arg_ty.is_error() && !arg_ty.is_printable() {
+                    if !arg_ty.is_error()
+                        && !arg_ty.is_printable()
+                        && !self.record_display_builtin(arg_ty, span, arg.span)
+                    {
                         let arg_display = self.display_type(arg_ty);
                         self.error(
                             DiagnosticCode::INVALID_CALL,
@@ -10142,7 +10185,15 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             "to_string" => {
                 check_arity(self, 1);
                 if let Some(arg) = args.first() {
-                    let _ = self.infer_expr(arg, Some(Type::int()));
+                    let arg_ty = self.infer_expr(arg, None);
+                    if !arg_ty.is_error() && !self.record_display_builtin(arg_ty, span, arg.span) {
+                        let arg_display = self.display_type(arg_ty);
+                        self.error(
+                            DiagnosticCode::TYPE_MISMATCH,
+                            format!("`to_string` expects a `Display` value, found `{arg_display}`"),
+                            arg.span,
+                        );
+                    }
                 }
                 for arg in args.iter().skip(1) {
                     let _ = self.infer_expr(arg, None);
