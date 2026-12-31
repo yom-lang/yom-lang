@@ -1,5 +1,6 @@
 {
-  "id":"F03-02B","phase":4,"required_phase_gate":"P3","status":"in_progress","owner":"Lead","review_required":true,
+  "id":"F03-02B","phase":4,"required_phase_gate":"P3","status":"testing","owner":"Lead","review_required":true,
+  "candidate":"8b6650647d16ffc52573712d4430e1d1780a7404 cherry-picked as f670685 on ni/f03-f05-join. Await joined validation.",
   "dispatch":"verifier-builder in ../Yom-yni-f03-02b. Lead owns joined remote validation.",
   "review":"Independent ACCEPT f81d07d. P3 and predecessors confirmed. Joined validation requires CLI build before SDK.",
   "title":"Exercise typed grant rejection through the actual driver build tail",

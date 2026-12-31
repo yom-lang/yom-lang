@@ -20,7 +20,8 @@ and entered independent document review in separate worktrees from
 accepted individually). Neither document authorizes new semantics.
 [F03-02B](native/F03-02B.json), [F05-03B](native/F05-03B.json) and
 [F08-01A](native/F08-01A.json) passed combined design review at `ef0abbf`.
-Implementation is in progress in three isolated worktrees based on `ce5d86c`.
+F03 and F05 are testing together at `f670685` from `ce5d86c`; F08
+implementation remains isolated pending the three-way join.
 Lead owns one integrated qualification on `ni/f03-f05-join`, including a
 fresh CLI build before the SDK check.
 The [Lead readiness audit](native/lead-audit-2026-12-31.md) records the

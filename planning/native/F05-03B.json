@@ -1,5 +1,6 @@
 {
-  "id":"F05-03B","phase":4,"required_phase_gate":"P3","status":"in_progress","owner":"Lead","review_required":true,
+  "id":"F05-03B","phase":4,"required_phase_gate":"P3","status":"testing","owner":"Lead","review_required":true,
+  "candidate":"cf5e536f1136290e748f3432ab329e8c2705f4dc cherry-picked as da69ec2 on ni/f03-f05-join. Four private tests only. Await joined validation; no result yet.",
   "dispatch":"contracts-builder in ../Yom-yni-f05-03b. Lead owns joined remote validation.",
   "review":"Independent ACCEPT f81d07d. P3 and predecessors confirmed. Joined validation requires CLI build before SDK.",
   "title":"Trace inherited Shape postcondition failure to dependency source",
