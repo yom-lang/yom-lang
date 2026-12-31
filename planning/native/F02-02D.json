@@ -1,5 +1,6 @@
 {
-  "id":"F02-02D","phase":4,"required_phase_gate":"P3","status":"pending","owner":"Lead","review_required":true,
+  "id":"F02-02D","phase":4,"required_phase_gate":"P3","status":"ready","owner":"Lead","review_required":true,
+  "design":"Independent ACCEPT 2bfaf80, no blockers. Verified P3, B/C completion and A5-006. Fresh stage4 index materialized from Git and matches e1bf9363a8c4d7587c5ebfa93ca9306e2733edb0.",
   "title":"Isolated Stage 4 protocol replay of the accepted dispatcher and mixed controls",
   "dependencies":["F02-02B","F02-02C"],
   "prerequisites":"Owner continue after replay proposal. P3 approved. A5-006 accepted protocol slice (review and CI 52957844923, recorded af5262b); not completion of the broader Alpha tasks. No changes to phase gates.",
