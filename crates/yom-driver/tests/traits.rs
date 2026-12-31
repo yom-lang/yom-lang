@@ -948,6 +948,18 @@ fn invalid_trait_impl_headers_emit_one_root_diagnostic() {
             "impl[T] Shape for Box[T]:\n    fn area() -> int:\n        return 1\n",
             "E2029",
         ),
+        (
+            "impl Shape for void:\n    fn area(self) -> int:\n        return 1\n",
+            "E2006",
+        ),
+        (
+            "impl Shape for Choice[int, string]:\n    fn area(self) -> int:\n        return 1\n",
+            "E2032",
+        ),
+        (
+            "impl[T] Shape for Choice[T]:\n    fn area(self) -> int:\n        return 1\n",
+            "E2029",
+        ),
     ] {
         let result = checked(&format!("{prefix}{impl_block}fn main():\n    print(0)\n"));
         assert_eq!(
@@ -970,17 +982,33 @@ fn primitive_and_enum_receivers_use_the_same_resolved_trait_calls() {
         "impl Score for Flag:\n    fn score(self) -> int:\n        match self:\n",
         "            case Flag.Yes:\n                return 9\n",
         "            case Flag.No:\n                return 0\n",
+        "trait Bump:\n    fn bump(mut self, by: int) -> int\n",
+        "impl Bump for int:\n    fn bump(mut self, by: int) -> int:\n        return self + by\n",
+        "impl Bump for Flag:\n    fn bump(mut self, by: int) -> int:\n        return by\n",
         "fn points[T: Score](x: T) -> int:\n    return x.score()\n",
         "fn main():\n    let n = 4\n    let s = \"abc\"\n    let f = Flag.Yes\n",
         "    print(n.score())\n    print(points(n))\n",
         "    print(s.score())\n    print(points(s))\n",
         "    print(f.score())\n    print(points(f))\n",
+        "    var m = 3\n    var g = Flag.No\n    print(m.bump(2))\n    print(g.bump(4))\n",
     );
-    assert_eq!(run_parity("score", source), "5\n5\n3\n3\n9\n9\n");
-    let duplicate = checked(&source.replace("for string", "for int"));
-    assert!(duplicate.diagnostics.iter().any(|d| {
-        d.code == DiagnosticCode::INVALID_TRAIT_IMPL && d.message.contains("duplicate")
-    }));
+    assert_eq!(run_parity("score", source), "5\n5\n3\n3\n9\n9\n5\n4\n");
+    for immutable in [
+        source.replace("var m = 3", "let m = 3"),
+        source.replace("var g = Flag.No", "let g = Flag.No"),
+    ] {
+        let result = checked(&immutable);
+        assert_eq!(codes(&result), ["E2004"], "{:?}", result.diagnostics);
+    }
+    let duplicate = checked(concat!(
+        "trait Score:\n    fn score(self) -> int\n",
+        "impl Score for int:\n    fn score(self) -> int:\n        return 1\n",
+        "impl Score for int:\n    fn score(self) -> int:\n        return 2\n",
+        "fn main():\n    print(0)\n",
+    ));
+    assert_eq!(codes(&duplicate), ["E2029"], "{:?}", duplicate.diagnostics);
+    assert!(duplicate.diagnostics[0].message.contains("duplicate"));
+    assert_eq!(duplicate.diagnostics[0].related.len(), 1);
     let ambiguous = checked(&format!(
         "{source}trait Bonus:\n    fn score(self) -> int\nimpl Bonus for int:\n    fn score(self) -> int:\n        return 2\n"
     ));
@@ -998,6 +1026,32 @@ fn primitive_and_enum_receivers_use_the_same_resolved_trait_calls() {
         "{:?}",
         overlap.diagnostics
     );
+}
+
+#[test]
+fn trait_implementations_reject_sealed_and_compiler_known_targets() {
+    for target in [
+        "Arguments",
+        "ProcessOutput",
+        "JsonValue",
+        "Child",
+        "InputError",
+        "JsonError",
+        "FileError",
+        "Option[int]",
+        "Result[int, InputError]",
+    ] {
+        let source = format!(
+            "trait Shape:\n    fn area(self) -> int\nimpl Shape for {target}:\n    fn area(self) -> int:\n        return 1\nfn main():\n    print(0)\n"
+        );
+        let result = checked(&source);
+        assert_eq!(
+            codes(&result),
+            ["E2029"],
+            "{target}: {:?}",
+            result.diagnostics
+        );
+    }
 }
 
 #[test]

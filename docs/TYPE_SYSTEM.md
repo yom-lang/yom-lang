@@ -478,10 +478,12 @@ fn points[T: Score](x: T) -> int:
 ```
 
 `n.score()` selects the same method. Other integer widths need their own
-implementation. Resource targets and protocol trait implementations are
-rejected until later stages (`E2029` or `E2032`). Implementations of traits
-with protocol supertraits are rejected while protocol implementations are
-unsupported. Trait contract inheritance is
+implementation. Resource targets, sealed owners (`Arguments`, `ProcessOutput`,
+`JsonValue`, `Child`), compiler-known enums (including `Option[T]` and
+`Result[T, E]`), generic enum specializations, void, and protocol trait
+implementations are rejected until later stages (`E2029` or `E2032`).
+Implementations of traits with protocol supertraits are rejected while
+protocol implementations are unsupported. Trait contract inheritance is
 deferred to `P4.19`–`P4.20`; contracts written on an implementation method are
 currently checked as ordinary method contracts.
 
