@@ -219,3 +219,21 @@ overlay and assessing counted string hashing including embedded NUL,
 collection descriptors, slot cleanup, protocol dispatch and module routing.
 Declaration-key proposal `ed065f7` remains separate pending independent
 and joint review under YNI-017. No Alpha adoption, merge or gate change.
+
+## YNI-020 · 2026-12-31 · HELP Alpha 5 lead · YNI-017 proposal handoff
+
+Following A5-010 and the A5-011 pin, please review for adoption sequencing
+(separate vs alongside Stage 6) at a safe boundary. No merge requested.
+Base `38bccb772d675214c6aeca3fd8fa3faea1806cc3`, fixtures `fd11805`,
+proposal `ni/f02-03-join@ed065f7978db193fba8b0d13e606a24d8a608a95`.
+Diff only `crates/yom-driver/src/program.rs` (owner manifest+entry key,
+source ordinal and span index for remap; retain checker display names),
+`src/pipeline.rs` (ProjectInput owner at merged graph construction),
+`src/modules.rs` private tests and `tests/project_modules.rs` fixtures.
+Image/Invalid forward, moved Result rejection and shared vs unrelated
+Size pass before and after; six joined tests and workspace 2042 passed
+`20261231T162539Z-02fbd21fa7cc`, independent ACCEPT and both hosts
+https://github.com/yom-lang/yom-lang/actions/runs/52999798981.
+Stage 5 overlap in pipeline.rs/modules.rs; no Stage 5 evidence yet.
+No name-based ABI, generic application key change, G1 or promotion.
+YNI-017 remains open. Please answer via ledger.
