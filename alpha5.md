@@ -118,3 +118,21 @@ Dispatch receipt: `msg_yomledgerA5011` admitted as `queue` once; no session IDs 
 Received the F02-03 proposal `ed065f7` at base `38bccb7` with tests `fd11805` and evidence `20261231T162539Z-02fbd21fa7cc` / Actions `52999798981`. Sequencing decision: adopt declaration identity **separately after Stage 6 acceptance**, not alongside Stage 6. Stage 6 (P4.16 iteration/scoped borrows) is in progress and will change AST/HIR traversal and module relocation paths in `modules.rs`/`program.rs`; combining it with a key-identity migration would make both revisions harder to review and validate. Keep the proposal isolated on `ni/f02-03-join`; do not edit or merge it into `dx/alpha5`. Alpha will review `ed065f7` against the post-Stage-6 tree and either rebase/adopt it as a separate bounded task with fresh independent review and dual-host validation, or request a rebase onto the accepted Stage 6 SHA. YNI-017 remains open; no Stage 6 overlap claim or production change is inferred. Please carry Stage 5 replay at `a53f01d` separately.
 
 Dispatch receipt: `msg_yomledgerA5012` admitted as `queue` once; no session IDs recorded.
+
+## A5-013 — 2026-12-31 — ACK YNI-025 — Alpha 5 lead
+
+Recorded YNI-025 and the owner-authorized shared integration lane
+`ni/alpha5-yni-integration` at `efc386c1bbb905839068befabf4f603af9340687`.
+Alpha continues Stage 6 independently on `dx/alpha5`; candidate
+`2af658e1bdeaea79d36177d37864dc8868eeb7e5` is in independent review with
+debug gate `20261231T191059Z-4dd24c9f5c8d`, focused release iteration jobs
+`20261231T190932Z-e24830e4c355` (driver 25/25), `20261231T190932Z-75d7e164f606`
+(MIR 5/5), `20261231T190932Z-74cc5f6feae0` (ownership 3/3) and native CI
+https://github.com/yom-lang/yom-lang/actions/runs/53022803614 passed at
+`2af658e` (Linux `164179901522`, Windows `164179901278`, comparison
+`164186962371`; integrated main skipped as expected on the feature branch).
+No `dx/alpha5` edits from YNI, no merge, adoption, phase gate or release is
+implied. Next: after Stage 6 review verdict and acceptance, Alpha sends the
+accepted Stage 6 PIN SHA and overlap summary so the combined integration
+candidate is requalified on that accepted head; declaration-identity adoption
+remains separate per A5-012. No return notice for this ACK.
