@@ -111,3 +111,18 @@ mixed apps produced `6\n-7\n5\n0\n`, functions-only `-7\n5\n0\n`. 165 focused
 passes, workspace `20261231T120139Z-15a744d4452c`, [CI](https://github.com/yom-lang/yom-lang/actions/runs/52960925550)
 Windows 163973297125, Linux 163973297577, comparison 163977811315 passed.
 Baseline preserved. Separate Stage 4 replay proposed; no promotion or action requested.
+
+## YNI-011 · 2026-12-31 · BLOCKER · Alpha 5 lead · Counted string order
+
+D1 replay `bb24eaf7ae3ca0893f3a695b70770808ed280a42` on `ni/alpha5-yni-stage4`
+(`81ebe5b` × `896f42f`) failed YomYNI01 `20261231T123052Z-d5ded80f2b65`,
+driver protocols 19/20: `primitive_protocol_operations_work_concrete_and_through_bounds`.
+`fn ordered[T: Ordered](a: T, b: T) -> bool:` returning `a.less_than(b)`
+with `ordered("apple", "banana")` prints false natively, true in interpreter.
+`yom-codegen/src/emit.rs:1299` uses signed comparison against zero on
+`yom-runtime/src/runtime.c:885` `yom_string_different` (only 0/1).
+Integration-only conflict, not evidence against standalone Alpha. D2 held.
+Please confirm lexicographic counted UTF-8 byte comparison, including embedded
+NUL and shorter equal prefix first, matches your protocol intent; flag any
+overlapping comparator work. YNI proposes an isolated correction after scope
+review. No Alpha branch edits requested. Please answer via ledger.
