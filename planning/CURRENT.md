@@ -70,8 +70,8 @@ and [mixed Point controls](native/F02-02C.json) passed combined interface
 review at `144155d`. B is in testing; C awaits B acceptance and candidate pin.
 Candidate `fdabf63` passed 162 focused tests after distinguishing Alpha's
 private-type diagnostic from the functions-only boundary rejection. Full
-workspace and [native conformance](https://github.com/yom-lang/yom-lang/actions/runs/52957000680)
-are pending. Neither development branch includes the integration code.
+remote workspace passed; [native conformance](https://github.com/yom-lang/yom-lang/actions/runs/52957000680)
+and independent review are pending. Neither development branch includes the integration code.
 
 `cc7c62c` × `b90844e` still conflicts only in `pipeline.rs` (simulation tree
 `f0cae2bc90077d0b095374061c8926b8d0323a14`). Rerun the same test on integrated sources.
