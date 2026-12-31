@@ -99,6 +99,12 @@ impl Verifier {
             if hash.is_some() || equals.is_some() {
                 self.error(span, "collection constructor must not carry callbacks");
             }
+            if copy_a || copy_b {
+                self.error(
+                    span,
+                    "collection constructor must not carry copy slot flags",
+                );
+            }
             let Some(dest) = dest else {
                 self.error(span, "collection constructor requires a destination");
                 return;
@@ -131,6 +137,14 @@ impl Verifier {
             self.error(span, "collection operation requires a local receiver");
             return;
         };
+        self.check_use_state(*receiver_local, initialized, span, "collection receiver");
+        self.check_value_complete(
+            function,
+            &Operand::Local(*receiver_local),
+            initialized,
+            span,
+            "collection receiver",
+        );
         let Some(receiver_ty) = self.local_type(function, *receiver_local, span) else {
             return;
         };
@@ -161,6 +175,41 @@ impl Verifier {
         let element = info.element();
         let key = info.key();
         let value = info.value();
+        let first_slot = match info.kind {
+            CollectionKind::List | CollectionKind::Set => element,
+            CollectionKind::Map => key,
+        };
+        let expect_copy_a = first_slot.is_some_and(|ty| {
+            let mut visiting = HashSet::new();
+            self.mir_copyable(ty, &mut visiting)
+        });
+        let expect_copy_b = info.kind == CollectionKind::Map
+            && value.is_some_and(|ty| {
+                let mut visiting = HashSet::new();
+                self.mir_copyable(ty, &mut visiting)
+            });
+        if copy_a != expect_copy_a {
+            if copy_a {
+                self.error(span, "collection copy slot must have a Copy type");
+            } else {
+                self.error(
+                    span,
+                    "collection copy_a slot must be true for a Copy element or key type",
+                );
+            }
+        }
+        if info.kind != CollectionKind::Map && copy_b {
+            self.error(span, "only Map operations accept a copy_b value slot flag");
+        } else if copy_b != expect_copy_b {
+            if copy_b {
+                self.error(span, "Map copy value slot must have a Copy type");
+            } else {
+                self.error(
+                    span,
+                    "collection copy_b slot must be true for a Copy Map value type",
+                );
+            }
+        }
         let expected_args: Vec<(Type, &'static str)> = match op {
             CollectionOp::Len | CollectionOp::IsEmpty | CollectionOp::Clear => Vec::new(),
             CollectionOp::ListPush => vec![(element.unwrap_or(Type::Error), "value")],
@@ -294,23 +343,6 @@ impl Verifier {
                 }
             }
             _ => {}
-        }
-        if copy_a
-            && let Some(first) = match info.kind {
-                CollectionKind::List | CollectionKind::Set => element,
-                CollectionKind::Map => key,
-            }
-        {
-            let mut visiting = HashSet::new();
-            if !self.mir_copyable(first, &mut visiting) {
-                self.error(span, "collection copy slot must have a Copy type");
-            }
-        }
-        if copy_b && let Some(value) = value {
-            let mut visiting = HashSet::new();
-            if !self.mir_copyable(value, &mut visiting) {
-                self.error(span, "Map copy value slot must have a Copy type");
-            }
         }
         let callback_key = match info.kind {
             CollectionKind::List => element,

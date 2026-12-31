@@ -1115,7 +1115,7 @@ fn collections_cross_project_modules_and_run_natively() {
     fs::write(
         root.join("lists/src/lib.yom"),
         concat!(
-            "pub fn add_copy[T: Copy](mut xs: List[T], value: T):\n",
+            "pub fn add_one(mut xs: List[int], value: int):\n",
             "    xs.push(value)\n",
             "pub fn first_int(xs: List[int]) -> int:\n",
             "    match xs.get_copy(0):\n",
@@ -1123,6 +1123,10 @@ fn collections_cross_project_modules_and_run_natively() {
             "            return value\n",
             "        case Option.None:\n",
             "            return -1\n",
+            "pub fn make_list() -> List[int]:\n",
+            "    var xs: List[int] = List[int]()\n",
+            "    xs.push(9)\n",
+            "    return xs\n",
         ),
     )
     .unwrap();
@@ -1138,8 +1142,10 @@ fn collections_cross_project_modules_and_run_natively() {
             "import lists\n",
             "fn main():\n",
             "    var xs: List[int] = List[int]()\n",
-            "    lists.add_copy(mut xs, 7)\n",
+            "    lists.add_one(mut xs, 7)\n",
             "    print(lists.first_int(xs))\n",
+            "    let other: List[int] = lists.make_list()\n",
+            "    print(lists.first_int(other))\n",
         ),
     )
     .unwrap();
@@ -1156,8 +1162,67 @@ fn collections_cross_project_modules_and_run_natively() {
     );
     let output = Command::new(&exe).output().unwrap();
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert_eq!(String::from_utf8(output.stdout).unwrap(), "7\n");
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "7\n9\n");
     let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn generic_templates_reject_resource_collection_storage() {
+    let resource = concat!(
+        "resource Ticket:\n",
+        "    id: int\n",
+        "\n",
+        "    fn close(mut self):\n",
+        "        print(self.id)\n",
+    );
+    for body in [
+        "fn bad[T]():\n    let xs = List[Ticket]()\n",
+        "fn bad[T]():\n    let m = Map[Ticket, int]()\n",
+        "fn bad[T]():\n    let xs: List[Option[Ticket]] = List[Option[Ticket]]()\n",
+        "fn bad[T](xs: List[Option[Ticket]]) -> int:\n    return xs.len()\n",
+    ] {
+        let result = checked(format!("{resource}{body}").as_str());
+        assert!(
+            codes(&result).contains(&"E2026".to_owned()),
+            "missing E2026 for {body:?}: {:?}",
+            result.diagnostics
+        );
+    }
+}
+
+#[test]
+fn generic_enum_elements_use_static_copy_addressing() {
+    let source = concat!(
+        "enum Holder[T]:\n",
+        "    Empty\n",
+        "    Value(T)\n",
+        "fn push_copy[T: Copy](mut xs: List[Holder[T]], value: Holder[T]):\n",
+        "    xs.push(value)\n",
+        "fn push_owned[T](mut xs: List[Holder[T]], take value: Holder[T]):\n",
+        "    xs.push(move value)\n",
+        "fn main():\n",
+        "    var ints: List[Holder[int]] = List[Holder[int]]()\n",
+        "    let number = Holder.Value(5)\n",
+        "    push_copy(mut ints, number)\n",
+        "    print(ints.len())\n",
+        "    var words: List[Holder[string]] = List[Holder[string]]()\n",
+        "    let word = Holder.Value(\"hi\")\n",
+        "    push_owned(mut words, move word)\n",
+        "    print(words.len())\n",
+    );
+    assert_eq!(run_parity("generic_enum_collection_copy", source), "1\n1\n");
+    let missing_move = checked(concat!(
+        "enum Holder[T]:\n",
+        "    Empty\n",
+        "    Value(T)\n",
+        "fn bad[T](mut xs: List[Holder[T]], value: Holder[T]):\n",
+        "    xs.push(value)\n",
+    ));
+    assert!(
+        codes(&missing_move).contains(&"E2010".to_owned()),
+        "{:?}",
+        missing_move.diagnostics
+    );
 }
 
 #[test]

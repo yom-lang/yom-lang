@@ -485,6 +485,14 @@ fn field_pattern(ty: &TypeExpr, params: &[Ident]) -> Option<Pattern> {
     })
 }
 
+fn resolved_field_pattern(slot: GenericSlot, args: &[Pattern]) -> Option<Pattern> {
+    match slot {
+        GenericSlot::Parameter(index) => args.get(index).cloned(),
+        GenericSlot::Fixed(primitive) => Some(Pattern::Known(Type::Primitive(primitive))),
+        GenericSlot::Layout(_) => None,
+    }
+}
+
 fn field_slot(ty: &TypeExpr, params: &[Ident]) -> Option<GenericSlot> {
     if ty.array.is_some() || ty.type_args.is_some() {
         return None;
@@ -1954,25 +1962,40 @@ impl<'m> TypeChecker<'_, 'm> {
                     && self.template_pattern_is_copy(f, err, span)
             }
             Pattern::Nominal(template, args) => {
-                let Some(decl) = self.struct_templates.get(template).copied() else {
+                if let Some(decl) = self.struct_templates.get(template).copied() {
+                    let fields = decl.fields.clone();
+                    let params = decl.type_params.clone();
+                    for field in &fields {
+                        let Some(slot) = field_slot(&field.ty, &params) else {
+                            return false;
+                        };
+                        let Some(field_pattern) = resolved_field_pattern(slot, args) else {
+                            return false;
+                        };
+                        if !self.template_pattern_is_copy(f, &field_pattern, span) {
+                            return false;
+                        }
+                    }
+                    return true;
+                }
+                let Some((variants, params)) = self
+                    .enum_templates
+                    .get(template)
+                    .map(|(decl, _)| (decl.variants.clone(), decl.type_params.clone()))
+                else {
                     return false;
                 };
-                let fields = decl.fields.clone();
-                let params = decl.type_params.clone();
-                for field in &fields {
-                    let Some(slot) = field_slot(&field.ty, &params) else {
-                        return false;
-                    };
-                    let field_pattern = match slot {
-                        GenericSlot::Parameter(index) => match args.get(index) {
-                            Some(pattern) => pattern.clone(),
-                            None => return false,
-                        },
-                        GenericSlot::Fixed(primitive) => Pattern::Known(Type::Primitive(primitive)),
-                        GenericSlot::Layout(_) => return false,
-                    };
-                    if !self.template_pattern_is_copy(f, &field_pattern, span) {
-                        return false;
+                for variant in &variants {
+                    for payload in &variant.payload {
+                        let Some(slot) = field_slot(payload, &params) else {
+                            return false;
+                        };
+                        let Some(field_pattern) = resolved_field_pattern(slot, args) else {
+                            return false;
+                        };
+                        if !self.template_pattern_is_copy(f, &field_pattern, span) {
+                            return false;
+                        }
                     }
                 }
                 true
@@ -2019,10 +2042,16 @@ impl<'m> TypeChecker<'_, 'm> {
                     .iter()
                     .map(|arg| self.pattern(arg, &f.type_params, false))
                     .collect::<Vec<_>>();
-                if !patterns
-                    .iter()
-                    .any(|pattern| matches!(pattern, Pattern::Known(ty) if ty.is_error()))
-                {
+                let mut invalid_type = false;
+                for (index, (arg, pattern)) in explicit.iter().zip(&patterns).enumerate() {
+                    if matches!(pattern, Pattern::Known(ty) if ty.is_error()) {
+                        invalid_type = true;
+                    } else {
+                        let _ = self
+                            .reject_template_collection_resource(pattern, arg.span, kind, index);
+                    }
+                }
+                if !invalid_type {
                     types = Some(patterns);
                 }
             }
@@ -2850,6 +2879,49 @@ impl<'m> TypeChecker<'_, 'm> {
         Some(actual)
     }
 
+    fn first_resource_in_pattern(&self, pattern: &Pattern) -> Option<Type> {
+        match pattern {
+            Pattern::Known(ty) => self.is_resource_ty(*ty).then_some(*ty),
+            Pattern::Parameter(_) => None,
+            Pattern::Nominal(_, args) | Pattern::Collection(_, args) => args
+                .iter()
+                .find_map(|arg| self.first_resource_in_pattern(arg)),
+            Pattern::Option(inner) | Pattern::Array(inner, _) => {
+                self.first_resource_in_pattern(inner)
+            }
+            Pattern::Result(ok, err) => self
+                .first_resource_in_pattern(ok)
+                .or_else(|| self.first_resource_in_pattern(err)),
+        }
+    }
+
+    fn collection_argument_context(kind: CollectionKind, index: usize) -> &'static str {
+        match (kind, index) {
+            (CollectionKind::Map, 0) => "a Map key",
+            (CollectionKind::Map, _) => "a Map value",
+            _ => "a collection element",
+        }
+    }
+
+    fn reject_template_collection_resource(
+        &mut self,
+        pattern: &Pattern,
+        span: SourceSpan,
+        kind: CollectionKind,
+        index: usize,
+    ) -> bool {
+        if let Some(resource) = self.first_resource_in_pattern(pattern) {
+            self.error_resource_storage(
+                resource,
+                span,
+                Self::collection_argument_context(kind, index),
+            );
+            true
+        } else {
+            false
+        }
+    }
+
     fn collection_kind_for_type_expr(&self, ty: &TypeExpr) -> Option<CollectionKind> {
         if ty.qualifier.is_some()
             || self.struct_symbols.contains_key(&ty.name.name)
@@ -2960,17 +3032,21 @@ impl<'m> TypeChecker<'_, 'm> {
             if let Some(kind) = self.collection_kind_for_type_expr(ty)
                 && args.len() == kind.arity()
             {
-                let args = args
-                    .iter()
-                    .map(|arg| self.trait_pattern(arg, params, param_args, self_pattern, false))
-                    .collect::<Vec<_>>();
-                if args
-                    .iter()
-                    .any(|pattern| matches!(pattern, Pattern::Known(ty) if ty.is_error()))
-                {
+                let mut patterns = Vec::with_capacity(args.len());
+                let mut failed = false;
+                for (index, arg) in args.iter().enumerate() {
+                    let pattern = self.trait_pattern(arg, params, param_args, self_pattern, false);
+                    if matches!(&pattern, Pattern::Known(ty) if ty.is_error())
+                        || self.reject_template_collection_resource(&pattern, arg.span, kind, index)
+                    {
+                        failed = true;
+                    }
+                    patterns.push(pattern);
+                }
+                if failed {
                     return Pattern::Known(Type::Error);
                 }
-                return Pattern::Collection(kind, args);
+                return Pattern::Collection(kind, patterns);
             }
             let shadowed = |name: &str, this: &Self| {
                 this.struct_symbols.contains_key(name) || this.enum_symbols.contains_key(name)
@@ -3943,18 +4019,10 @@ impl<'m> TypeChecker<'_, 'm> {
                     continue;
                 }
                 let pattern = self.pattern(arg, names, false);
-                if let Pattern::Known(value) = &pattern {
-                    if value.is_error() {
-                        failed = true;
-                    } else if self.is_resource_ty(*value) {
-                        let context = match (kind, index) {
-                            (CollectionKind::Map, 0) => "a Map key",
-                            (CollectionKind::Map, _) => "a Map value",
-                            _ => "a collection element",
-                        };
-                        self.error_resource_storage(*value, arg.span, context);
-                        failed = true;
-                    }
+                if matches!(&pattern, Pattern::Known(value) if value.is_error())
+                    || self.reject_template_collection_resource(&pattern, arg.span, kind, index)
+                {
+                    failed = true;
                 }
                 patterns.push(pattern);
             }

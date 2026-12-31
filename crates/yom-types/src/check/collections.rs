@@ -348,8 +348,11 @@ impl TypeChecker<'_, '_> {
             result,
             hash_method: None,
             equals_method: None,
-            copy_a: false,
-            copy_b: false,
+            copy_a: match info.kind {
+                CollectionKind::List | CollectionKind::Set => element_copy,
+                CollectionKind::Map => key_copy,
+            },
+            copy_b: info.kind == CollectionKind::Map && value_copy,
         };
         let (op, receiver_mode, params, result) = match (info.kind, method) {
             (CollectionKind::List, "len") => {
@@ -644,11 +647,7 @@ impl TypeChecker<'_, '_> {
             }
             _ => return None,
         };
-        let mut sig = signature(op, receiver_mode, params, result);
-        if info.kind == CollectionKind::List {
-            sig.copy_a = element_copy;
-        }
-        Some(sig)
+        Some(signature(op, receiver_mode, params, result))
     }
 
     /// Checks a method call on a collection receiver and records its resolved
@@ -744,9 +743,13 @@ impl TypeChecker<'_, '_> {
         let element_copy = element.is_some_and(|ty| self.info.is_copy_type(ty));
         let key_copy = key.is_some_and(|ty| self.info.is_copy_type(ty));
         let value_copy = value.is_some_and(|ty| self.info.is_copy_type(ty));
-        let (copy_a, copy_b) = match info.kind {
-            CollectionKind::List | CollectionKind::Set => (element_copy, false),
-            CollectionKind::Map => (key_copy, value_copy),
+        let (copy_a, copy_b) = if op == CollectionOp::New {
+            (false, false)
+        } else {
+            match info.kind {
+                CollectionKind::List | CollectionKind::Set => (element_copy, false),
+                CollectionKind::Map => (key_copy, value_copy),
+            }
         };
         let option_of = |this: &mut Self, ty: Type| {
             let ty = this.intern_option(ty, span);

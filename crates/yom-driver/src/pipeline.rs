@@ -615,6 +615,20 @@ fn analyze_loaded_with_path(
 /// again). Dependencies are prepared before their importers, once
 /// per graph, and every diagnostic keeps its own label's source
 /// identity.
+fn type_expr_mentions_collection(ty: &yom_parser::yom_ast::TypeExpr) -> bool {
+    if ty.qualifier.is_none() && yom_types::CollectionKind::from_name(&ty.name.name).is_some() {
+        return true;
+    }
+    if let Some(array) = &ty.array
+        && type_expr_mentions_collection(&array.element)
+    {
+        return true;
+    }
+    ty.type_args
+        .as_deref()
+        .is_some_and(|args| args.iter().any(type_expr_mentions_collection))
+}
+
 fn module_declares_user_items(module: &yom_parser::yom_ast::Module) -> bool {
     !module.structs.is_empty()
         || !module.enums.is_empty()
@@ -624,6 +638,17 @@ fn module_declares_user_items(module: &yom_parser::yom_ast::Module) -> bool {
             .functions
             .iter()
             .any(|function| !function.type_params.is_empty())
+        || module.functions.iter().any(|function| {
+            function.is_pub
+                && (function
+                    .params
+                    .iter()
+                    .any(|param| type_expr_mentions_collection(&param.ty))
+                    || function
+                        .return_type
+                        .as_ref()
+                        .is_some_and(type_expr_mentions_collection))
+        })
 }
 
 pub(crate) fn analyze_graph(
@@ -1998,6 +2023,78 @@ pub(crate) fn internal_diagnostic(message: impl Into<String>) -> Diagnostic {
         DiagnosticCode::CODEGEN_ERROR,
         format!("internal compiler error: {}", message.into()),
     )
+}
+
+#[cfg(test)]
+mod collection_project_tests {
+    use super::*;
+    use yom_mir::{ExecutionOutcome, Interpreter};
+
+    #[test]
+    fn non_generic_collection_exports_run_in_interpreter() {
+        let root = std::env::temp_dir().join(format!(
+            "yom-collection-project-interpreter-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("lists/src")).unwrap();
+        fs::create_dir_all(root.join("app/src")).unwrap();
+        fs::write(
+            root.join("lists/yom.toml"),
+            "schema_version = 1\n\n[package]\nname = \"lists\"\nversion = \"0.1.0\"\nentry = \"src/lib.yom\"\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("lists/src/lib.yom"),
+            concat!(
+                "pub fn add_one(mut xs: List[int], value: int):\n",
+                "    xs.push(value)\n",
+                "pub fn first_int(xs: List[int]) -> int:\n",
+                "    match xs.get_copy(0):\n",
+                "        case Option.Some(value):\n",
+                "            return value\n",
+                "        case Option.None:\n",
+                "            return -1\n",
+                "pub fn make_list() -> List[int]:\n",
+                "    var xs: List[int] = List[int]()\n",
+                "    xs.push(9)\n",
+                "    return xs\n",
+            ),
+        )
+        .unwrap();
+        fs::write(
+            root.join("app/yom.toml"),
+            "schema_version = 1\n\n[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.yom\"\n\n[dependencies]\nlists = { path = \"../lists\" }\n",
+        )
+        .unwrap();
+        let main = root.join("app/src/main.yom");
+        fs::write(
+            &main,
+            concat!(
+                "import lists\n",
+                "fn main():\n",
+                "    var xs: List[int] = List[int]()\n",
+                "    lists.add_one(mut xs, 7)\n",
+                "    print(lists.first_int(xs))\n",
+                "    let other: List[int] = lists.make_list()\n",
+                "    print(lists.first_int(other))\n",
+            ),
+        )
+        .unwrap();
+        let analysis = analyze_path(&main);
+        assert!(!analysis.internal, "{:?}", analysis.diagnostics);
+        assert!(
+            !analysis
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == Severity::Error)
+        );
+        let verified = analysis.verified.expect("verified MIR");
+        let result = Interpreter::new().run_main(&verified);
+        assert_eq!(result.outcome, ExecutionOutcome::Exited { code: 0 });
+        assert_eq!(result.stdout, "7\n9\n");
+        let _ = fs::remove_dir_all(root);
+    }
 }
 
 #[cfg(all(test, windows))]

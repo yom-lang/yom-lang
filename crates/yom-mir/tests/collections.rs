@@ -86,6 +86,16 @@ fn collection_call(
     copy_a: bool,
     args: Vec<Operand>,
 ) -> Instruction {
+    collection_call_flags(dest, op, copy_a, false, args)
+}
+
+fn collection_call_flags(
+    dest: Option<LocalId>,
+    op: CollectionOp,
+    copy_a: bool,
+    copy_b: bool,
+    args: Vec<Operand>,
+) -> Instruction {
     instruction(InstructionKind::Call {
         dest,
         target: CallTarget::Collection {
@@ -93,7 +103,7 @@ fn collection_call(
             hash: None,
             equals: None,
             copy_a,
-            copy_b: false,
+            copy_b,
         },
         args,
     })
@@ -267,6 +277,22 @@ fn collection_constructor_checks_are_enforced() {
     );
     expect_invalid(&with_callbacks, "must not carry callbacks");
 
+    let with_copy_flags = module(
+        structs.clone(),
+        function(
+            vec![],
+            vec![local(list_ty, true)],
+            vec![collection_call_flags(
+                Some(lid(0)),
+                CollectionOp::New,
+                true,
+                false,
+                Vec::new(),
+            )],
+        ),
+    );
+    expect_invalid(&with_copy_flags, "must not carry copy slot flags");
+
     let wrong_dest = module(
         structs,
         function(
@@ -307,7 +333,7 @@ fn collection_operation_receivers_and_modes_are_checked() {
                 collection_call(
                     Some(lid(1)),
                     CollectionOp::Len,
-                    false,
+                    true,
                     vec![Operand::Local(lid(0))],
                 ),
             ],
@@ -418,17 +444,20 @@ fn collection_operation_receivers_and_modes_are_checked() {
     );
     expect_invalid(&aliased_destination, "aliases its receiver");
 
+    let map_string = Type::Struct(SymbolId::from_index(0));
+    let map_structs = vec![map_struct(0, string_ty(), string_ty())];
     let duplicate_exclusive = module(
-        structs.clone(),
+        map_structs,
         function(
-            vec![],
-            vec![local(list_int, true), local(Type::int(), true)],
+            vec![lid(1)],
+            vec![local(map_string, true), param(string_ty(), ParamMode::Take)],
             vec![
                 collection_call(Some(lid(0)), CollectionOp::New, false, Vec::new()),
                 borrow_mut(0, lid(0)),
-                collection_call(
-                    Some(lid(1)),
-                    CollectionOp::ListInsert,
+                collection_call_flags(
+                    None,
+                    CollectionOp::MapInsert,
+                    false,
                     false,
                     vec![
                         Operand::Local(lid(0)),
@@ -443,10 +472,13 @@ fn collection_operation_receivers_and_modes_are_checked() {
     expect_invalid(&duplicate_exclusive, "repeats exclusive local argument");
 
     let borrowed_take = module(
-        structs.clone(),
+        string_list_structs(),
         function(
             vec![lid(1)],
-            vec![local(list_int, true), param(Type::int(), ParamMode::Read)],
+            vec![
+                local(Type::Struct(SymbolId::from_index(0)), true),
+                param(string_ty(), ParamMode::Read),
+            ],
             vec![
                 collection_call(Some(lid(0)), CollectionOp::New, false, Vec::new()),
                 borrow_mut(0, lid(0)),
@@ -461,6 +493,14 @@ fn collection_operation_receivers_and_modes_are_checked() {
         ),
     );
     expect_invalid(&borrowed_take, "moves read-only parameter local");
+}
+
+fn string_ty() -> Type {
+    Type::primitive(Primitive::String)
+}
+
+fn string_list_structs() -> Vec<MirStruct> {
+    vec![list_struct(0, string_ty())]
 }
 
 #[test]
@@ -544,9 +584,10 @@ fn collection_copy_slots_callbacks_and_results_are_checked() {
             vec![
                 collection_call(Some(lid(0)), CollectionOp::New, false, Vec::new()),
                 borrow(0, lid(0)),
-                collection_call(
+                collection_call_flags(
                     Some(lid(1)),
                     CollectionOp::MapContainsKey,
+                    true,
                     true,
                     vec![Operand::Local(lid(0)), Operand::Local(lid(1))],
                 ),
@@ -555,6 +596,138 @@ fn collection_copy_slots_callbacks_and_results_are_checked() {
         ),
     );
     expect_invalid(&missing_callbacks, "requires a resolved hash method");
+}
+
+#[test]
+fn collection_receiver_must_be_initialized_and_live() {
+    let list_int = Type::Struct(SymbolId::from_index(0));
+    let structs = vec![list_struct(0, Type::int())];
+
+    let uninitialized = module(
+        structs.clone(),
+        function(
+            vec![],
+            vec![local(list_int, true), local(Type::int(), true)],
+            vec![
+                borrow(0, lid(0)),
+                collection_call(
+                    Some(lid(1)),
+                    CollectionOp::Len,
+                    true,
+                    vec![Operand::Local(lid(0))],
+                ),
+                end_borrow(0, lid(0)),
+            ],
+        ),
+    );
+    expect_invalid(&uninitialized, "use of uninitialized local");
+
+    let moved = module(
+        structs,
+        function(
+            vec![],
+            vec![
+                local(list_int, true),
+                local(Type::int(), true),
+                local(list_int, true),
+            ],
+            vec![
+                collection_call(Some(lid(0)), CollectionOp::New, false, Vec::new()),
+                instruction(InstructionKind::Move {
+                    dest: lid(2),
+                    source: lid(0),
+                }),
+                borrow(0, lid(0)),
+                collection_call(
+                    Some(lid(1)),
+                    CollectionOp::Len,
+                    true,
+                    vec![Operand::Local(lid(0))],
+                ),
+                end_borrow(0, lid(0)),
+            ],
+        ),
+    );
+    expect_invalid(&moved, "use of moved-from local");
+}
+
+#[test]
+fn collection_copy_flags_must_match_slot_copyability() {
+    let list_int = Type::Struct(SymbolId::from_index(0));
+    let map_int = Type::Struct(SymbolId::from_index(2));
+    let ints = list_struct(0, Type::int());
+    let maps = map_struct(2, Type::int(), Type::int());
+
+    let false_on_copy = module(
+        vec![ints.clone()],
+        function(
+            vec![],
+            vec![local(list_int, true), local(Type::int(), true)],
+            vec![
+                collection_call(Some(lid(0)), CollectionOp::New, false, Vec::new()),
+                borrow(0, lid(0)),
+                collection_call(
+                    Some(lid(1)),
+                    CollectionOp::Len,
+                    false,
+                    vec![Operand::Local(lid(0))],
+                ),
+                end_borrow(0, lid(0)),
+            ],
+        ),
+    );
+    expect_invalid(
+        &false_on_copy,
+        "copy_a slot must be true for a Copy element or key type",
+    );
+
+    let copy_b_on_list = module(
+        vec![ints],
+        function(
+            vec![],
+            vec![local(list_int, true), local(Type::int(), true)],
+            vec![
+                collection_call(Some(lid(0)), CollectionOp::New, false, Vec::new()),
+                borrow(0, lid(0)),
+                collection_call_flags(
+                    Some(lid(1)),
+                    CollectionOp::Len,
+                    true,
+                    true,
+                    vec![Operand::Local(lid(0))],
+                ),
+                end_borrow(0, lid(0)),
+            ],
+        ),
+    );
+    expect_invalid(
+        &copy_b_on_list,
+        "only Map operations accept a copy_b value slot flag",
+    );
+
+    let copy_b_false_on_map = module(
+        vec![maps],
+        function(
+            vec![],
+            vec![local(map_int, true), local(Type::int(), true)],
+            vec![
+                collection_call(Some(lid(0)), CollectionOp::New, false, Vec::new()),
+                borrow(0, lid(0)),
+                collection_call_flags(
+                    Some(lid(1)),
+                    CollectionOp::Len,
+                    true,
+                    false,
+                    vec![Operand::Local(lid(0))],
+                ),
+                end_borrow(0, lid(0)),
+            ],
+        ),
+    );
+    expect_invalid(
+        &copy_b_false_on_map,
+        "copy_b slot must be true for a Copy Map value type",
+    );
 }
 
 #[test]
