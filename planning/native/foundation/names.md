@@ -94,10 +94,10 @@ the narrower historical table breaks the moment Alpha 5 merges, which
 is exactly the legacy-incompatibility failure F08 step 1 requires to
 be diagnosed explicitly instead of silently.
 
-Fixtures must run against the integrated candidate to evidence the
-Yom-keyword reason for `extends`/`trait`/`impl`; a `62c56ff`-only run
-can evidence only the historical column (where `trait`/`impl` reject
-for the Rust-provider reason and `extends` passes historically).
+Run the 31-word rejection fixtures on each updated standalone candidate
+and again on the integrated candidate. All must reject `extends`, `trait`
+and `impl` for the Yom-keyword reason. Only the unmodified `62c56ff`
+checkout supplies historical evidence for §2.1.
 
 ## 3. Contextual identifiers: callable, with stated positions
 

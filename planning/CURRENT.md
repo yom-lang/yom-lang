@@ -15,9 +15,10 @@ type merging; `git merge-tree` with `62c56ff` conflicts in `pipeline.rs`.
 The 31-case CLI/SDK runner [passed Linux and Windows](https://github.com/yom-lang/yom-lang/actions/runs/52913890423)
 at `97cf097` and passed independent review. [Editor baseline](native/F01-01E.json)
 is pending interface review. The five design handoffs are at `743fb7d` and `2469570`.
-Revised designs submitted for re-review: B (per-process peaks and byte accounting),
-D (keyword policy, signature fixture and path containment), E (system libraries
-and CRT expectations) and F (object inventory and platform diagnostic coverage).
+B (measurement protocol) and D (names and query matrix) passed independent
+design review at `76e40a7`. E (archive compatibility) and F (instrumentation)
+were resubmitted after corrections. [Paired statistics](native/F01-04A.json)
+is pending interface review.
 
 [YNI-01](native/YNI-01.json) mixed native
 signatures passed Linux and Windows qualification and independent review.
