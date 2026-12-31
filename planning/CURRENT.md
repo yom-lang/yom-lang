@@ -29,8 +29,8 @@ passed remote tests and independent review at `392047b` (arithmetic only).
 [zlib Windows CRT alignment](native/F12-01A.json) passed independent review and
 [both hosts](https://github.com/yom-lang/yom-lang/actions/runs/52917928839)
 at `4d6cc12`; all three preparations rejected the `/MD` control.
-C is back in review at `5a7a819` after correcting the inventory of existing
-direct and moved derived-view drop checks.
+C passed independent design review at `809071b`, completing all six opening
+slices. The Alpha delta awaits interface review before G1 integration.
 
 [YNI-01](native/YNI-01.json) mixed native
 signatures passed Linux and Windows qualification and independent review.

@@ -1,5 +1,6 @@
 {
-  "id":"F02-01","title":"Reconcile project identity with native verification","status":"review","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "id":"F02-01","title":"Reconcile project identity with native verification","status":"completed","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "acceptance":"5a7a819 returned for stale duplicate in section 6. Independent ACCEPT 809071b after table correction. Lead accepts pinned design only; Alpha delta and integrated executable acceptance remain outstanding.",
   "revision":"Desk trace both pins: preserve functions-only ADR-039, relocate pending guarded selectors, distinguish E2021 and E2001, specify root conflicts and map existing MIR checks separately from gaps.",
   "review":"2469570: correct separate-check Result pin differences, pending generic selector relocation, place/loan rules and diagnostics, and preserved hand-MIR coverage.",
   "rereview":"5511fdb changes requested: remaining coverage correction applied and returned for review. Both pins share escape_borrows.rs blob f92d3b4e4f931032f3b0eafcf14f068f54a9fd84; direct and moved derived-view drops already rejected, removed duplicate G4 work.",
