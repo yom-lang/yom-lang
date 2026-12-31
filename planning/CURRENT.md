@@ -68,7 +68,7 @@ Isolated `ni/alpha5-yni` starts from `cc7c62c` × `896f42f`, simulation
 tree `a725f40e0584b976c0da29f9b4810bc0f95e00f5`. [Dispatcher](native/F02-02B.json)
 and [mixed Point controls](native/F02-02C.json) passed combined interface
 review at `144155d`. Independent implementation review accepted B without
-blockers. C is ready on the accepted candidate `fdabf63`.
+blockers. C is in progress on the accepted candidate `fdabf63`.
 Candidate `fdabf63` passed 162 focused tests after distinguishing Alpha's
 private-type diagnostic from the functions-only boundary rejection. Full
 remote workspace and [Linux/Windows native conformance](https://github.com/yom-lang/yom-lang/actions/runs/52957000680)

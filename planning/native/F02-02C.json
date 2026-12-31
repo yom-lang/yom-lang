@@ -1,5 +1,6 @@
 {
-  "id":"F02-02C","phase":4,"required_phase_gate":"P3","status":"ready","title":"Mixed project dispatch with public Point and native bytecount","owner":"Lead","review_required":true,
+  "id":"F02-02C","phase":4,"required_phase_gate":"P3","status":"in_progress","title":"Mixed project dispatch with public Point and native bytecount","owner":"Lead","review_required":true,
+  "dispatch":"Ready 69b2fd9; one test-only builder on ni/alpha5-yni. Lead owns YomYNI01 validation.",
   "base":"896f42f","alpha":"cc7c62c","dependencies":["F02-02B"],
   "interface":"Combined design ACCEPT at 144155d. B independently accepted, P3 approved. No unresolved semantics.",
   "candidate_base":"fdabf6359c0cc0501424e437c294450f273b38bf",
