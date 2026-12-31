@@ -5,6 +5,7 @@
   "base":"896f42f","alpha":"cc7c62c","dependencies":["F02-02B"],
   "interface":"Combined design ACCEPT at 144155d. B independently accepted, P3 approved. No unresolved semantics.",
   "candidate_base":"fdabf6359c0cc0501424e437c294450f273b38bf",
+  "candidate":"afcf07e9f71b0f4444c283cc0cad5a57b11997ab on ni/alpha5-yni. YomYNI01 synced fdabf63 plus only then-uncommitted native_packages.rs as committed (151 insertions). B validation commands with --no-sync after rbuild: check 20261231T120018Z-9195884f6c86, --profile fmt 20261231T120040Z-7039ab9acec6, driver 154 passed 20261231T120048Z-0c7448be48f6, HIR 2 passed 20261231T120111Z-82501ce1d286, MIR 9 passed one manual benchmark ignored 20261231T120130Z-add64afd89ea.",
   "specifications":["planning/native/F02-02B.json","planning/native/foundation/F02.md","planning/native/foundation/identity-alpha-delta.md §6.1","docs/ADR-039.md","Alpha docs/CONTRACTS.md"],
   "allowed_files":["crates/yom-driver/tests/native_packages.rs"],
   "dependency_control":"Third fresh direct-area variant: move the bytecount import and dependency from app to arithmetic only (../bytecount), add pub fn count(input: string) -> Result[int, int] returning bytecount.count(input) there, and match arithmetic.count(\"café\") in main. Same strict output. This exercises remapped non-entry foreign placeholders; no generic body calls native.",
