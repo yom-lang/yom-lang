@@ -1,6 +1,7 @@
 {
-  "id":"F12-01A","title":"Align standalone zlib Windows CRT and verify object directives","status":"in_progress","phase":4,"required_phase_gate":"P3","dependencies":["F12-01","F01-01"],"base":"1e0c8df","alpha":"1918f5d","owner":"Lead","review_required":true,
-  "evidence":["Independent interface ACCEPT c7a8d91; ready then dispatched to Lead."],
+  "id":"F12-01A","title":"Align standalone zlib Windows CRT and verify object directives","status":"testing","phase":4,"required_phase_gate":"P3","dependencies":["F12-01","F01-01"],"base":"1e0c8df","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "evidence":["Independent interface ACCEPT c7a8d91; ready then dispatched to Lead.","4d6cc12: YomYNI01 CLI build passed 20261231T064246Z-1710971ce87b."],
+  "handoff":"Independent implementation ACCEPT 4d6cc12. Linux standalone zlib 20261231T064407Z-515bf2eeb2bf, PNG/coexistence 20261231T064407Z-5ff5c189cbfb and skill examples 20261231T064407Z-29b4eba341a5 passed.",
   "specifications":["planning/native/foundation/execution.md","planning/native/foundation/F12.md","planning/native/foundation/portability.md","docs/ADR-034.md","docs/ADR-035.md","docs/ADR-038.md"],
   "scope":["E on ni/yni: explicit preparation only. Change zlib Windows cl compilation and probe link to /MT. Correct qualification guidance and stale PNG recipe comment. Verify positive and negative default-library directives before lib.exe."],
   "out_of_scope":["Full 12a/b qualification, general archive parsing, Rust or runtime changes, provider logic, linking policy, schema or digest exceptions, changes to Linux compile flags, publication."],

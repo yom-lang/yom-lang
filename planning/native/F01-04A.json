@@ -1,6 +1,7 @@
 {
-  "id":"F01-04A","title":"Exact paired statistics and two-job threshold arithmetic","phase":4,"required_phase_gate":"P3","status":"testing","dependencies":["F01-03"],"base":"1d1a2e9","alpha":"1918f5d","owner":"Lead","review_required":true,
-  "evidence":["Independent interface ACCEPT 1637346; ready then dispatched to Lead."],
+  "id":"F01-04A","title":"Exact paired statistics and two-job threshold arithmetic","phase":4,"required_phase_gate":"P3","status":"completed","dependencies":["F01-03"],"base":"1d1a2e9","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "review":"Independent implementation ACCEPT 392047b with all vectors recomputed. Lead accepts arithmetic only.",
+  "evidence":["Independent interface ACCEPT 1637346; ready then dispatched to Lead.","392047b: YomYNI01 20261231T064158Z-5c1730093891 passed all four vector groups; no performance measurement."],
   "specifications":["planning/native/foundation/F01.md","planning/native/foundation/execution.md","planning/native/foundation/measurement.md"],
   "scope":["Lane B on ni/yni. Pure Python 3.11 standard library arithmetic over prevalidated samples for one case, axis, batch, host and metric. Lead authorizes these two benchmark files under the paired workflow envelope."],
   "out_of_scope":["Timing, process collection, raw record validation, job independence checks, clock resolution, growth gate, CI configuration, production edits, real performance verdicts."],

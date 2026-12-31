@@ -12,14 +12,20 @@ passed independent interface review at `c3d4fc7` and entered delivery review:
 [D names](native/F08-01.json), [E portability](native/F12-01.json) and
 [F instrumentation](native/F12-04.json). Alpha 5 `1918f5d` introduces project
 type merging; `git merge-tree` with `62c56ff` conflicts in `pipeline.rs`.
+Repeat simulation `2d0743d` (Alpha) × `4d6cc12` (native) still conflicts only
+in `pipeline.rs` (tree `ffbee51d71d3f8691da5a02459682b7a3a6aa766`).
+The [pending Alpha delta](native/F02-01A.json) covers newer private-type rejection, dependency
+test checking, predicate restrictions and proof limits with the pinned design.
 The 31-case CLI/SDK runner [passed Linux and Windows](https://github.com/yom-lang/yom-lang/actions/runs/52913890423)
 at `97cf097` and passed independent review. [Editor baseline](native/F01-01E.json)
-passed implementation review at `9f21098` and is in qualification.
+passed implementation review and [both hosts](https://github.com/yom-lang/yom-lang/actions/runs/52917584782)
+at `9f21098`; this freezes the historical rejection until F10.
 B (measurement protocol) and D (names and query matrix) passed independent
 design review at `76e40a7`; F (instrumentation design) passed at `48be955`.
 E (archive compatibility design) passed at `1e0c8df`. [Paired statistics](native/F01-04A.json)
-passed interface review and is in progress. [zlib Windows CRT alignment](native/F12-01A.json)
-passed interface review and is in progress. C is back in review at `5511fdb`
+passed remote tests and independent review at `392047b` (arithmetic only).
+[zlib Windows CRT alignment](native/F12-01A.json) is in qualification.
+C is back in review at `5511fdb`
 after corrections to Result support, generic contract relocation and MIR coverage.
 
 [YNI-01](native/YNI-01.json) mixed native
