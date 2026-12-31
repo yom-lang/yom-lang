@@ -16,8 +16,8 @@ use yom_hir::{CallTarget, ParamMode, UnaryOp};
 use yom_resolve::SymbolId;
 use yom_source::SourceSpan;
 use yom_types::{
-    ArithmeticError, ArithmeticOp, ArrayElement, ConstValue, EnvOp, Layout, Primitive, Type,
-    checked_binary, checked_neg,
+    ArithmeticError, ArithmeticOp, ArrayElement, CollectionInfo, CollectionOp, ConstValue, EnvOp,
+    Layout, Primitive, Type, checked_binary, checked_neg,
 };
 
 use crate::ir::{
@@ -556,6 +556,8 @@ enum Value {
         /// Element count.
         length: usize,
     },
+    /// Owned collection handle (ADR-040).
+    Collection(u64),
     /// Owned sealed `Arguments` handle (ADR-029): an ordered vector
     /// of owned, validated strings, separate from raw startup units.
     Arguments(u64),
@@ -591,6 +593,16 @@ enum HeapObject {
     },
     Array {
         values: Vec<Value>,
+    },
+    Collection {
+        info: CollectionInfo,
+        elements: Vec<Value>,
+        capacity: usize,
+        // Map/Set tables use parallel slot storage; List uses `elements`
+        // as an ordered vector. These stay empty for List.
+        states: Vec<u8>,
+        keys: Vec<Option<Value>>,
+        values: Vec<Option<Value>>,
     },
     /// Sealed `Arguments` owns validated text, unlike the raw startup snapshot.
     Arguments {
@@ -649,6 +661,7 @@ impl Value {
             | Self::Struct { .. }
             | Self::Enum { .. }
             | Self::Array { .. }
+            | Self::Collection(_)
             | Self::Arguments(_)
             | Self::ProcessOutput(_)
             | Self::Child(_)
@@ -1275,6 +1288,57 @@ impl<'a, 'i> Runner<'a, 'i> {
                 let value = value.clone();
                 Ok(self.allocate_json_value(value))
             }
+            Value::Collection(id) => {
+                let Some(HeapObject::Collection {
+                    info,
+                    elements,
+                    capacity,
+                    states,
+                    keys,
+                    values,
+                }) = self.heap.get(id)
+                else {
+                    return Err(RunError::Internal(format!(
+                        "invalid collection handle {id}"
+                    )));
+                };
+                let info = info.clone();
+                let capacity = *capacity;
+                let source_states = states.clone();
+                let source_elements = elements.clone();
+                let source_keys = keys.clone();
+                let source_values = values.clone();
+                let mut cloned_elements = Vec::with_capacity(source_elements.len());
+                for element in &source_elements {
+                    cloned_elements.push(self.clone_value(element)?);
+                }
+                let mut cloned_keys = Vec::with_capacity(source_keys.len());
+                for key in &source_keys {
+                    cloned_keys.push(match key {
+                        Some(value) => Some(self.clone_value(value)?),
+                        None => None,
+                    });
+                }
+                let mut cloned_values = Vec::with_capacity(source_values.len());
+                for value in &source_values {
+                    cloned_values.push(match value {
+                        Some(value) => Some(self.clone_value(value)?),
+                        None => None,
+                    });
+                }
+                if capacity > 0 {
+                    self.allocations += 1;
+                }
+                let new_id = self.allocate(HeapObject::Collection {
+                    info,
+                    elements: cloned_elements,
+                    capacity,
+                    states: source_states,
+                    keys: cloned_keys,
+                    values: cloned_values,
+                });
+                Ok(Value::Collection(new_id))
+            }
             Value::Child(_) => Err(RunError::Internal("`Child` is never cloneable".to_owned())),
         }
     }
@@ -1378,6 +1442,46 @@ impl<'a, 'i> Runner<'a, 'i> {
                 self.deallocations += 3;
                 Ok(())
             }
+            Value::Collection(id) => {
+                let Some(HeapObject::Collection {
+                    info,
+                    elements,
+                    capacity,
+                    states,
+                    keys,
+                    values,
+                }) = self.heap.remove(&id)
+                else {
+                    return Err(RunError::Internal(format!(
+                        "double drop or invalid collection handle {id}"
+                    )));
+                };
+                self.deallocations += 1;
+                if capacity > 0 {
+                    self.deallocations += 1;
+                }
+                match info.kind {
+                    yom_types::CollectionKind::List => {
+                        for element in elements.into_iter().rev() {
+                            self.drop_value(element)?;
+                        }
+                    }
+                    yom_types::CollectionKind::Map | yom_types::CollectionKind::Set => {
+                        for index in (0..states.len()).rev() {
+                            if states[index] != 1 {
+                                continue;
+                            }
+                            if let Some(Some(value)) = values.get(index).cloned() {
+                                self.drop_value(value)?;
+                            }
+                            if let Some(Some(key)) = keys.get(index).cloned() {
+                                self.drop_value(key)?;
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            }
             Value::Child(id) => {
                 if self.heap.remove(&id).is_none() {
                     return Err(RunError::Internal(format!(
@@ -1405,6 +1509,947 @@ impl<'a, 'i> Runner<'a, 'i> {
                 Ok(())
             }
         }
+    }
+
+    fn collection_info_for_type(&self, ty: Type) -> Result<CollectionInfo, RunError> {
+        let Type::Struct(symbol) = ty else {
+            return Err(RunError::Internal(format!(
+                "`{ty}` is not a collection type"
+            )));
+        };
+        self.module
+            .structs
+            .iter()
+            .find(|structure| structure.symbol == symbol)
+            .and_then(|structure| structure.collection.clone())
+            .ok_or_else(|| {
+                RunError::Internal(format!("missing collection metadata for symbol {symbol}"))
+            })
+    }
+
+    fn option_shell_for(&self, payload: Type) -> Result<(SymbolId, usize, usize), RunError> {
+        for enumeration in &self.module.enums {
+            let Some(some_index) = enumeration
+                .variants
+                .iter()
+                .position(|variant| variant.name == "Some")
+            else {
+                continue;
+            };
+            let Some(none_index) = enumeration
+                .variants
+                .iter()
+                .position(|variant| variant.name == "None")
+            else {
+                continue;
+            };
+            let some = &enumeration.variants[some_index];
+            if some.payload.len() == 1
+                && some.payload[0].ty == payload
+                && enumeration.variants[none_index].payload.is_empty()
+                && !enumeration.name.starts_with("user.")
+            {
+                return Ok((enumeration.symbol, none_index, some_index));
+            }
+        }
+        Err(RunError::Internal(format!(
+            "missing Option[{payload}] metadata"
+        )))
+    }
+
+    fn make_option_value(&mut self, payload: Type, some: Option<Value>) -> Result<Value, RunError> {
+        let (symbol, none_index, some_index) = self.option_shell_for(payload)?;
+        let (variant_index, fields) = match some {
+            Some(value) => (some_index, vec![value]),
+            None => (none_index, Vec::new()),
+        };
+        let id = self.allocate(HeapObject::Enum {
+            variant_index,
+            fields,
+        });
+        Ok(Value::Enum { id, ty: symbol })
+    }
+
+    fn call_collection_callback(
+        &mut self,
+        symbol: SymbolId,
+        args: Vec<Value>,
+    ) -> Result<Value, RunError> {
+        let module = self.module;
+        let Some(callee) = module
+            .functions
+            .iter()
+            .find(|function| function.symbol == Some(symbol))
+        else {
+            return Err(RunError::Internal(format!(
+                "collection callback function symbol {symbol} is missing"
+            )));
+        };
+        let (result, _) = self.exec_function(callee, args)?;
+        result.ok_or_else(|| {
+            RunError::Internal(format!(
+                "collection callback symbol {symbol} returned no value"
+            ))
+        })
+    }
+
+    fn collection_hash_value(
+        &mut self,
+        symbol: Option<SymbolId>,
+        key: &Value,
+        op_name: &str,
+    ) -> Result<i64, RunError> {
+        let Some(symbol) = symbol else {
+            return Err(RunError::Internal(format!(
+                "`{op_name}` has no resolved hash method"
+            )));
+        };
+        match self.call_collection_callback(symbol, vec![key.clone()])? {
+            Value::Int(value) => Ok(value),
+            _ => Err(RunError::Internal(format!(
+                "`{op_name}` hash method did not return int"
+            ))),
+        }
+    }
+
+    fn collection_equals_values(
+        &mut self,
+        symbol: Option<SymbolId>,
+        left: &Value,
+        right: &Value,
+        op_name: &str,
+    ) -> Result<bool, RunError> {
+        let Some(symbol) = symbol else {
+            return Err(RunError::Internal(format!(
+                "`{op_name}` has no resolved equals method"
+            )));
+        };
+        match self.call_collection_callback(symbol, vec![left.clone(), right.clone()])? {
+            Value::Bool(value) => Ok(value),
+            _ => Err(RunError::Internal(format!(
+                "`{op_name}` equals method did not return bool"
+            ))),
+        }
+    }
+
+    fn grow_collection_table(
+        &mut self,
+        id: u64,
+        key_ty: Type,
+        value_ty: Option<Type>,
+        hash: Option<SymbolId>,
+        op_name: &str,
+    ) -> Result<(), RunError> {
+        let (old_cap, old_states, old_keys, old_values) = match self.heap.get(&id) {
+            Some(HeapObject::Collection {
+                info,
+                capacity,
+                states,
+                keys,
+                values,
+                ..
+            }) if info.kind != yom_types::CollectionKind::List => {
+                (*capacity, states.clone(), keys.clone(), values.clone())
+            }
+            _ => {
+                return Err(RunError::Internal(format!(
+                    "invalid collection handle {id}"
+                )));
+            }
+        };
+        let new_cap = if old_cap == 0 { 8 } else { old_cap * 2 };
+        let mut new_states = vec![0u8; new_cap];
+        let mut new_keys = vec![None; new_cap];
+        let mut new_values = vec![None; new_cap];
+        let mask = new_cap - 1;
+        for index in 0..old_cap {
+            if old_states[index] != 1 {
+                continue;
+            }
+            let Some(key) = old_keys[index].clone() else {
+                return Err(RunError::Internal("missing collection key".to_owned()));
+            };
+            let hash_value = self.collection_hash_value(hash, &key, op_name)?;
+            let mut slot = (hash_value as u64 as usize) & mask;
+            while new_states[slot] != 0 {
+                slot = (slot + 1) & mask;
+            }
+            new_states[slot] = 1;
+            new_keys[slot] = Some(key);
+            if value_ty.is_some() {
+                new_values[slot] = old_values[index].clone();
+            }
+        }
+        self.allocations += 1;
+        if old_cap > 0 {
+            self.deallocations += 1;
+        }
+        match self.heap.get_mut(&id) {
+            Some(HeapObject::Collection {
+                capacity,
+                states,
+                keys,
+                values,
+                ..
+            }) => {
+                *capacity = new_cap;
+                *states = new_states;
+                *keys = new_keys;
+                *values = new_values;
+            }
+            _ => {
+                return Err(RunError::Internal(format!(
+                    "invalid collection handle {id}"
+                )));
+            }
+        }
+        let _ = key_ty;
+        Ok(())
+    }
+
+    fn collection_find_slot(
+        &mut self,
+        id: u64,
+        key: &Value,
+        hash: Option<SymbolId>,
+        equals: Option<SymbolId>,
+        op_name: &str,
+    ) -> Result<(bool, usize, usize), RunError> {
+        let (cap, states, keys) = match self.heap.get(&id) {
+            Some(HeapObject::Collection {
+                info,
+                capacity,
+                states,
+                keys,
+                ..
+            }) if info.kind != yom_types::CollectionKind::List => {
+                (*capacity, states.clone(), keys.clone())
+            }
+            _ => {
+                return Err(RunError::Internal(format!(
+                    "invalid collection handle {id}"
+                )));
+            }
+        };
+        if cap == 0 {
+            return Ok((false, usize::MAX, usize::MAX));
+        }
+        let hash_value = self.collection_hash_value(hash, key, op_name)?;
+        let mask = cap - 1;
+        let mut slot = (hash_value as u64 as usize) & mask;
+        let mut first_deleted = usize::MAX;
+        for _ in 0..cap {
+            match states[slot] {
+                0 => {
+                    return Ok((
+                        false,
+                        usize::MAX,
+                        if first_deleted != usize::MAX {
+                            first_deleted
+                        } else {
+                            slot
+                        },
+                    ));
+                }
+                2 => {
+                    if first_deleted == usize::MAX {
+                        first_deleted = slot;
+                    }
+                }
+                _ => {
+                    if let Some(stored) = keys.get(slot).and_then(Option::as_ref)
+                        && self.collection_equals_values(equals, stored, key, op_name)?
+                    {
+                        return Ok((true, slot, slot));
+                    }
+                }
+            }
+            slot = (slot + 1) & mask;
+        }
+        Ok((false, usize::MAX, first_deleted))
+    }
+
+    fn collection_table_used_and_cap(&self, id: u64) -> Result<(usize, usize), RunError> {
+        match self.heap.get(&id) {
+            Some(HeapObject::Collection {
+                info,
+                capacity,
+                states,
+                ..
+            }) if info.kind != yom_types::CollectionKind::List => Ok((
+                states.iter().filter(|state| **state != 0).count(),
+                *capacity,
+            )),
+            _ => Err(RunError::Internal(format!(
+                "invalid collection handle {id}"
+            ))),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn exec_collection_call(
+        &mut self,
+        function: &MirFunction,
+        locals: &mut [Option<Value>],
+        dest: Option<crate::ir::LocalId>,
+        op: CollectionOp,
+        hash: Option<SymbolId>,
+        equals: Option<SymbolId>,
+        copy_a: bool,
+        copy_b: bool,
+        args: &[crate::ir::Operand],
+        values: &[Value],
+        span: SourceSpan,
+    ) -> Result<(), RunError> {
+        let collection_ty = if op == CollectionOp::New {
+            let Some(dest) = dest else {
+                return Err(RunError::Internal(
+                    "collection constructor has no destination".to_owned(),
+                ));
+            };
+            function
+                .locals
+                .get(dest.index())
+                .map(|local| local.ty)
+                .ok_or_else(|| {
+                    RunError::Internal(format!(
+                        "collection constructor destination {dest} is undefined"
+                    ))
+                })?
+        } else {
+            let Some(crate::ir::Operand::Local(local)) = args.first() else {
+                return Err(RunError::Internal(
+                    "collection operation has no local receiver".to_owned(),
+                ));
+            };
+            function
+                .locals
+                .get(local.index())
+                .map(|local| local.ty)
+                .ok_or_else(|| {
+                    RunError::Internal(format!("collection receiver {local} is undefined"))
+                })?
+        };
+        let info = self.collection_info_for_type(collection_ty)?;
+        match op {
+            CollectionOp::New => {
+                let id = self.allocate(HeapObject::Collection {
+                    info,
+                    elements: Vec::new(),
+                    capacity: 0,
+                    states: Vec::new(),
+                    keys: Vec::new(),
+                    values: Vec::new(),
+                });
+                let dest = dest.expect("checked");
+                Self::write_local(locals, dest, Value::Collection(id))?;
+            }
+            CollectionOp::Len | CollectionOp::IsEmpty => {
+                let Some(Value::Collection(id)) = values.first().cloned() else {
+                    return Err(RunError::Internal(
+                        "collection length needs a collection".to_owned(),
+                    ));
+                };
+                let len = match self.heap.get(&id) {
+                    Some(HeapObject::Collection {
+                        info,
+                        elements,
+                        keys,
+                        ..
+                    }) => match info.kind {
+                        yom_types::CollectionKind::List => elements.len(),
+                        yom_types::CollectionKind::Map | yom_types::CollectionKind::Set => {
+                            keys.iter().filter(|slot| slot.is_some()).count()
+                        }
+                    },
+                    _ => {
+                        return Err(RunError::Internal(format!(
+                            "invalid collection handle {id}"
+                        )));
+                    }
+                };
+                if let Some(dest) = dest {
+                    if op == CollectionOp::Len {
+                        Self::write_local(locals, dest, Value::Int(len as i64))?;
+                    } else {
+                        Self::write_local(locals, dest, Value::Bool(len == 0))?;
+                    }
+                }
+            }
+            CollectionOp::ListPush => {
+                let Some(Value::Collection(id)) = values.first().cloned() else {
+                    return Err(RunError::Internal("List.push needs a List".to_owned()));
+                };
+                let raw_value = values
+                    .get(1)
+                    .cloned()
+                    .ok_or_else(|| RunError::Internal("List.push needs a value".to_owned()))?;
+                let value = if copy_a {
+                    self.clone_value(&raw_value)?
+                } else {
+                    raw_value
+                };
+                let (needs_growth, capacity) = match self.heap.get(&id) {
+                    Some(HeapObject::Collection {
+                        elements, capacity, ..
+                    }) => (elements.len() == *capacity, *capacity),
+                    _ => {
+                        return Err(RunError::Internal(format!("invalid List handle {id}")));
+                    }
+                };
+                if needs_growth {
+                    let next = if capacity == 0 {
+                        4
+                    } else {
+                        capacity
+                            .checked_mul(2)
+                            .ok_or_else(|| self.trap(TrapKind::AllocationFailed, span))?
+                    };
+                    self.allocations += 1;
+                    if capacity > 0 {
+                        self.deallocations += 1;
+                    }
+                    if let Some(HeapObject::Collection { capacity, .. }) = self.heap.get_mut(&id) {
+                        *capacity = next;
+                    }
+                }
+                let Some(HeapObject::Collection { elements, .. }) = self.heap.get_mut(&id) else {
+                    return Err(RunError::Internal(format!("invalid List handle {id}")));
+                };
+                elements.push(value);
+            }
+            CollectionOp::ListPop => {
+                let Some(Value::Collection(id)) = values.first().cloned() else {
+                    return Err(RunError::Internal("List.pop needs a List".to_owned()));
+                };
+                let element = match self.heap.get_mut(&id) {
+                    Some(HeapObject::Collection { info, elements, .. })
+                        if info.kind == yom_types::CollectionKind::List =>
+                    {
+                        elements.pop()
+                    }
+                    _ => {
+                        return Err(RunError::Internal(format!("invalid List handle {id}")));
+                    }
+                };
+                let Some(dest) = dest else {
+                    return Err(RunError::Internal(
+                        "List.pop requires a destination".to_owned(),
+                    ));
+                };
+                let payload = info.element().ok_or_else(|| {
+                    RunError::Internal("List metadata has no element type".to_owned())
+                })?;
+                let option = self.make_option_value(payload, element)?;
+                Self::write_local(locals, dest, option)?;
+            }
+            CollectionOp::ListRemoveAt => {
+                let Some(Value::Collection(id)) = values.first().cloned() else {
+                    return Err(RunError::Internal("List.remove_at needs a List".to_owned()));
+                };
+                let index = Self::index_value(values.get(1).cloned().ok_or_else(|| {
+                    RunError::Internal("List.remove_at needs an index".to_owned())
+                })?)?;
+                let element = match self.heap.get_mut(&id) {
+                    Some(HeapObject::Collection { info, elements, .. })
+                        if info.kind == yom_types::CollectionKind::List =>
+                    {
+                        if index < 0 || index as usize >= elements.len() {
+                            None
+                        } else {
+                            Some(elements.remove(index as usize))
+                        }
+                    }
+                    _ => {
+                        return Err(RunError::Internal(format!("invalid List handle {id}")));
+                    }
+                };
+                let Some(dest) = dest else {
+                    return Err(RunError::Internal(
+                        "List.remove_at requires a destination".to_owned(),
+                    ));
+                };
+                let payload = info.element().ok_or_else(|| {
+                    RunError::Internal("List metadata has no element type".to_owned())
+                })?;
+                let option = self.make_option_value(payload, element)?;
+                Self::write_local(locals, dest, option)?;
+            }
+            CollectionOp::ListInsert => {
+                let Some(Value::Collection(id)) = values.first().cloned() else {
+                    return Err(RunError::Internal("List.insert needs a List".to_owned()));
+                };
+                let index =
+                    Self::index_value(values.get(1).cloned().ok_or_else(|| {
+                        RunError::Internal("List.insert needs an index".to_owned())
+                    })?)?;
+                let raw_value = values
+                    .get(2)
+                    .cloned()
+                    .ok_or_else(|| RunError::Internal("List.insert needs a value".to_owned()))?;
+                let (length, capacity) = match self.heap.get(&id) {
+                    Some(HeapObject::Collection {
+                        elements, capacity, ..
+                    }) => (elements.len(), *capacity),
+                    _ => {
+                        return Err(RunError::Internal(format!("invalid List handle {id}")));
+                    }
+                };
+                if index < 0 || index as usize > length {
+                    if !copy_a {
+                        self.drop_value(raw_value)?;
+                    }
+                    if let Some(dest) = dest {
+                        Self::write_local(locals, dest, Value::Bool(false))?;
+                    }
+                    return Ok(());
+                }
+                let value = if copy_a {
+                    self.clone_value(&raw_value)?
+                } else {
+                    raw_value
+                };
+                if length == capacity {
+                    let next = if capacity == 0 {
+                        4
+                    } else {
+                        capacity
+                            .checked_mul(2)
+                            .ok_or_else(|| self.trap(TrapKind::AllocationFailed, span))?
+                    };
+                    self.allocations += 1;
+                    if capacity > 0 {
+                        self.deallocations += 1;
+                    }
+                    if let Some(HeapObject::Collection { capacity, .. }) = self.heap.get_mut(&id) {
+                        *capacity = next;
+                    }
+                }
+                let Some(HeapObject::Collection { elements, .. }) = self.heap.get_mut(&id) else {
+                    return Err(RunError::Internal(format!("invalid List handle {id}")));
+                };
+                elements.insert(index as usize, value);
+                if let Some(dest) = dest {
+                    Self::write_local(locals, dest, Value::Bool(true))?;
+                }
+            }
+            CollectionOp::ListGetCopy => {
+                let Some(Value::Collection(id)) = values.first().cloned() else {
+                    return Err(RunError::Internal("List.get_copy needs a List".to_owned()));
+                };
+                let index = Self::index_value(values.get(1).cloned().ok_or_else(|| {
+                    RunError::Internal("List.get_copy needs an index".to_owned())
+                })?)?;
+                let element = match self.heap.get(&id) {
+                    Some(HeapObject::Collection { info, elements, .. })
+                        if info.kind == yom_types::CollectionKind::List =>
+                    {
+                        if index < 0 || index as usize >= elements.len() {
+                            None
+                        } else {
+                            Some(elements[index as usize].clone())
+                        }
+                    }
+                    _ => {
+                        return Err(RunError::Internal(format!("invalid List handle {id}")));
+                    }
+                };
+                let Some(dest) = dest else {
+                    return Err(RunError::Internal(
+                        "List.get_copy requires a destination".to_owned(),
+                    ));
+                };
+                let payload = info.element().ok_or_else(|| {
+                    RunError::Internal("List metadata has no element type".to_owned())
+                })?;
+                let option = match element {
+                    Some(element) => {
+                        let copied = self.clone_value(&element)?;
+                        self.make_option_value(payload, Some(copied))?
+                    }
+                    None => self.make_option_value(payload, None)?,
+                };
+                Self::write_local(locals, dest, option)?;
+            }
+            CollectionOp::ListSetCopy => {
+                let Some(Value::Collection(id)) = values.first().cloned() else {
+                    return Err(RunError::Internal("List.set_copy needs a List".to_owned()));
+                };
+                let index = Self::index_value(values.get(1).cloned().ok_or_else(|| {
+                    RunError::Internal("List.set_copy needs an index".to_owned())
+                })?)?;
+                let input = values
+                    .get(2)
+                    .cloned()
+                    .ok_or_else(|| RunError::Internal("List.set_copy needs a value".to_owned()))?;
+                let existing = match self.heap.get(&id) {
+                    Some(HeapObject::Collection { info, elements, .. })
+                        if info.kind == yom_types::CollectionKind::List =>
+                    {
+                        if index < 0 || index as usize >= elements.len() {
+                            None
+                        } else {
+                            Some(elements[index as usize].clone())
+                        }
+                    }
+                    _ => {
+                        return Err(RunError::Internal(format!("invalid List handle {id}")));
+                    }
+                };
+                let replaced = if let Some(old) = existing {
+                    let copied = self.clone_value(&input)?;
+                    if let Some(HeapObject::Collection { elements, .. }) = self.heap.get_mut(&id) {
+                        elements[index as usize] = copied;
+                    }
+                    self.drop_value(old)?;
+                    true
+                } else {
+                    false
+                };
+                if let Some(dest) = dest {
+                    Self::write_local(locals, dest, Value::Bool(replaced))?;
+                }
+            }
+            CollectionOp::ListContains => {
+                let Some(Value::Collection(id)) = values.first().cloned() else {
+                    return Err(RunError::Internal("List.contains needs a List".to_owned()));
+                };
+                let lookup = values
+                    .get(1)
+                    .cloned()
+                    .ok_or_else(|| RunError::Internal("List.contains needs a value".to_owned()))?;
+                let Some(symbol) = equals else {
+                    return Err(RunError::Internal(
+                        "List.contains has no equals method".to_owned(),
+                    ));
+                };
+                let elements = match self.heap.get(&id) {
+                    Some(HeapObject::Collection { info, elements, .. })
+                        if info.kind == yom_types::CollectionKind::List =>
+                    {
+                        elements.clone()
+                    }
+                    _ => {
+                        return Err(RunError::Internal(format!("invalid List handle {id}")));
+                    }
+                };
+                let mut found = false;
+                for element in elements {
+                    let result =
+                        self.call_collection_callback(symbol, vec![element, lookup.clone()])?;
+                    if matches!(result, Value::Bool(true)) {
+                        found = true;
+                        break;
+                    }
+                }
+                if let Some(dest) = dest {
+                    Self::write_local(locals, dest, Value::Bool(found))?;
+                }
+            }
+            CollectionOp::Clear => {
+                let Some(Value::Collection(id)) = values.first().cloned() else {
+                    return Err(RunError::Internal(
+                        "collection clear needs a collection".to_owned(),
+                    ));
+                };
+                let drained = match self.heap.get_mut(&id) {
+                    Some(HeapObject::Collection {
+                        info,
+                        elements,
+                        capacity,
+                        states,
+                        keys,
+                        values,
+                        ..
+                    }) => match info.kind {
+                        yom_types::CollectionKind::List => std::mem::take(elements),
+                        yom_types::CollectionKind::Map | yom_types::CollectionKind::Set => {
+                            let mut drained = Vec::new();
+                            for index in (0..*capacity).rev() {
+                                if states[index] != 1 {
+                                    continue;
+                                }
+                                if info.kind == yom_types::CollectionKind::Map
+                                    && let Some(value) = values[index].take()
+                                {
+                                    drained.push(value);
+                                }
+                                if let Some(key) = keys[index].take() {
+                                    drained.push(key);
+                                }
+                            }
+                            for state in states.iter_mut() {
+                                *state = 0;
+                            }
+                            drained
+                        }
+                    },
+                    _ => {
+                        return Err(RunError::Internal(format!(
+                            "invalid collection handle {id}"
+                        )));
+                    }
+                };
+                for value in drained {
+                    self.drop_value(value)?;
+                }
+            }
+            CollectionOp::MapInsert => {
+                let key_ty = info
+                    .key()
+                    .ok_or_else(|| RunError::Internal("Map metadata has no key type".to_owned()))?;
+                let value_ty = info.value().ok_or_else(|| {
+                    RunError::Internal("Map metadata has no value type".to_owned())
+                })?;
+                let Some(Value::Collection(id)) = values.first().cloned() else {
+                    return Err(RunError::Internal("Map.insert needs a Map".to_owned()));
+                };
+                let key_in = values
+                    .get(1)
+                    .cloned()
+                    .ok_or_else(|| RunError::Internal("Map.insert needs a key".to_owned()))?;
+                let value_in = values
+                    .get(2)
+                    .cloned()
+                    .ok_or_else(|| RunError::Internal("Map.insert needs a value".to_owned()))?;
+                let (used, cap) = self.collection_table_used_and_cap(id)?;
+                if cap == 0 || used >= cap - cap / 4 {
+                    self.grow_collection_table(id, key_ty, Some(value_ty), hash, "Map.insert")?;
+                }
+                let (exists, found, insert) =
+                    self.collection_find_slot(id, &key_in, hash, equals, "Map.insert")?;
+                let old = if exists && found != usize::MAX {
+                    let old_value = match self.heap.get_mut(&id) {
+                        Some(HeapObject::Collection { values, .. }) => values[found].take(),
+                        _ => None,
+                    };
+                    let stored_value = if copy_b {
+                        self.clone_value(&value_in)?
+                    } else {
+                        value_in
+                    };
+                    if let Some(HeapObject::Collection { values, .. }) = self.heap.get_mut(&id) {
+                        values[found] = Some(stored_value);
+                    }
+                    if !copy_a {
+                        self.drop_value(key_in)?;
+                    }
+                    old_value
+                } else {
+                    if insert == usize::MAX {
+                        return Err(RunError::Internal(
+                            "Map.insert found no insertion slot".to_owned(),
+                        ));
+                    }
+                    let stored_key = if copy_a {
+                        self.clone_value(&key_in)?
+                    } else {
+                        key_in
+                    };
+                    let stored_value = if copy_b {
+                        self.clone_value(&value_in)?
+                    } else {
+                        value_in
+                    };
+                    if let Some(HeapObject::Collection {
+                        states,
+                        keys,
+                        values,
+                        ..
+                    }) = self.heap.get_mut(&id)
+                    {
+                        states[insert] = 1;
+                        keys[insert] = Some(stored_key);
+                        values[insert] = Some(stored_value);
+                    }
+                    None
+                };
+                if let Some(dest) = dest {
+                    let option = self.make_option_value(value_ty, old)?;
+                    Self::write_local(locals, dest, option)?;
+                }
+            }
+            CollectionOp::MapRemove => {
+                let value_ty = info.value().ok_or_else(|| {
+                    RunError::Internal("Map metadata has no value type".to_owned())
+                })?;
+                let Some(Value::Collection(id)) = values.first().cloned() else {
+                    return Err(RunError::Internal("Map.remove needs a Map".to_owned()));
+                };
+                let key_in = values
+                    .get(1)
+                    .cloned()
+                    .ok_or_else(|| RunError::Internal("Map.remove needs a key".to_owned()))?;
+                let (exists, found, _) =
+                    self.collection_find_slot(id, &key_in, hash, equals, "Map.remove")?;
+                let mut removed = None;
+                if exists && found != usize::MAX {
+                    let old_pair = match self.heap.get_mut(&id) {
+                        Some(HeapObject::Collection {
+                            states,
+                            keys,
+                            values,
+                            ..
+                        }) => {
+                            states[found] = 2;
+                            let old_key = keys[found].take();
+                            let old_value = values[found].take();
+                            (old_key, old_value)
+                        }
+                        _ => (None, None),
+                    };
+                    if let Some(old_key) = old_pair.0 {
+                        self.drop_value(old_key)?;
+                    }
+                    removed = old_pair.1;
+                }
+                if !copy_a {
+                    self.drop_value(key_in)?;
+                }
+                if let Some(dest) = dest {
+                    let option = self.make_option_value(value_ty, removed)?;
+                    Self::write_local(locals, dest, option)?;
+                }
+            }
+            CollectionOp::MapContainsKey => {
+                let Some(Value::Collection(id)) = values.first().cloned() else {
+                    return Err(RunError::Internal(
+                        "Map.contains_key needs a Map".to_owned(),
+                    ));
+                };
+                let key_in = values
+                    .get(1)
+                    .cloned()
+                    .ok_or_else(|| RunError::Internal("Map.contains_key needs a key".to_owned()))?;
+                let (exists, _, _) =
+                    self.collection_find_slot(id, &key_in, hash, equals, "Map.contains_key")?;
+                if let Some(dest) = dest {
+                    Self::write_local(locals, dest, Value::Bool(exists))?;
+                }
+            }
+            CollectionOp::MapGetCopy => {
+                let value_ty = info.value().ok_or_else(|| {
+                    RunError::Internal("Map metadata has no value type".to_owned())
+                })?;
+                let Some(Value::Collection(id)) = values.first().cloned() else {
+                    return Err(RunError::Internal("Map.get_copy needs a Map".to_owned()));
+                };
+                let key_in = values
+                    .get(1)
+                    .cloned()
+                    .ok_or_else(|| RunError::Internal("Map.get_copy needs a key".to_owned()))?;
+                let (exists, found, _) =
+                    self.collection_find_slot(id, &key_in, hash, equals, "Map.get_copy")?;
+                let value = if exists && found != usize::MAX {
+                    let stored = match self.heap.get(&id) {
+                        Some(HeapObject::Collection { values, .. }) => values[found].clone(),
+                        _ => None,
+                    };
+                    match stored {
+                        Some(value) => Some(self.clone_value(&value)?),
+                        None => None,
+                    }
+                } else {
+                    None
+                };
+                if let Some(dest) = dest {
+                    let option = self.make_option_value(value_ty, value)?;
+                    Self::write_local(locals, dest, option)?;
+                }
+            }
+            CollectionOp::SetInsert => {
+                let element_ty = info.element().ok_or_else(|| {
+                    RunError::Internal("Set metadata has no element type".to_owned())
+                })?;
+                let Some(Value::Collection(id)) = values.first().cloned() else {
+                    return Err(RunError::Internal("Set.insert needs a Set".to_owned()));
+                };
+                let value_in = values
+                    .get(1)
+                    .cloned()
+                    .ok_or_else(|| RunError::Internal("Set.insert needs a value".to_owned()))?;
+                let (used, cap) = self.collection_table_used_and_cap(id)?;
+                if cap == 0 || used >= cap - cap / 4 {
+                    self.grow_collection_table(id, element_ty, None, hash, "Set.insert")?;
+                }
+                let (exists, _, insert) =
+                    self.collection_find_slot(id, &value_in, hash, equals, "Set.insert")?;
+                if exists {
+                    if !copy_a {
+                        self.drop_value(value_in)?;
+                    }
+                    if let Some(dest) = dest {
+                        Self::write_local(locals, dest, Value::Bool(false))?;
+                    }
+                } else {
+                    if insert == usize::MAX {
+                        return Err(RunError::Internal(
+                            "Set.insert found no insertion slot".to_owned(),
+                        ));
+                    }
+                    let stored = if copy_a {
+                        self.clone_value(&value_in)?
+                    } else {
+                        value_in
+                    };
+                    if let Some(HeapObject::Collection { states, keys, .. }) =
+                        self.heap.get_mut(&id)
+                    {
+                        states[insert] = 1;
+                        keys[insert] = Some(stored);
+                    }
+                    if let Some(dest) = dest {
+                        Self::write_local(locals, dest, Value::Bool(true))?;
+                    }
+                }
+            }
+            CollectionOp::SetRemove => {
+                let element_ty = info.element().ok_or_else(|| {
+                    RunError::Internal("Set metadata has no element type".to_owned())
+                })?;
+                let Some(Value::Collection(id)) = values.first().cloned() else {
+                    return Err(RunError::Internal("Set.remove needs a Set".to_owned()));
+                };
+                let value_in = values
+                    .get(1)
+                    .cloned()
+                    .ok_or_else(|| RunError::Internal("Set.remove needs a value".to_owned()))?;
+                let (exists, found, _) =
+                    self.collection_find_slot(id, &value_in, hash, equals, "Set.remove")?;
+                let mut removed = None;
+                if exists && found != usize::MAX {
+                    removed = match self.heap.get_mut(&id) {
+                        Some(HeapObject::Collection { states, keys, .. }) => {
+                            states[found] = 2;
+                            keys[found].take()
+                        }
+                        _ => None,
+                    };
+                }
+                if !copy_a {
+                    self.drop_value(value_in)?;
+                }
+                if let Some(dest) = dest {
+                    let option = self.make_option_value(element_ty, removed)?;
+                    Self::write_local(locals, dest, option)?;
+                }
+            }
+            CollectionOp::SetContains => {
+                let Some(Value::Collection(id)) = values.first().cloned() else {
+                    return Err(RunError::Internal("Set.contains needs a Set".to_owned()));
+                };
+                let value_in = values
+                    .get(1)
+                    .cloned()
+                    .ok_or_else(|| RunError::Internal("Set.contains needs a value".to_owned()))?;
+                let (exists, _, _) =
+                    self.collection_find_slot(id, &value_in, hash, equals, "Set.contains")?;
+                if let Some(dest) = dest {
+                    Self::write_local(locals, dest, Value::Bool(exists))?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn tick(&mut self) -> Result<(), RunError> {
@@ -2344,6 +3389,32 @@ impl<'a, 'i> Runner<'a, 'i> {
                             Self::write_local(locals, *dest, Value::Int(len))?;
                         }
                     }
+                    CallTarget::HashValue => {
+                        let Some(value) = values.first() else {
+                            return Err(RunError::Internal("hash needs a value".to_owned()));
+                        };
+                        let hash = match value {
+                            Value::Bool(value) => i64::from(*value),
+                            Value::Int(value) => *value,
+                            Value::Uint(value) => *value as i64,
+                            Value::String(id) => {
+                                let mut hash: u64 = 14695981039346656037;
+                                for byte in self.text_of(*id)?.bytes() {
+                                    hash ^= u64::from(byte);
+                                    hash = hash.wrapping_mul(1099511628211);
+                                }
+                                hash as i64
+                            }
+                            _ => {
+                                return Err(RunError::Internal(
+                                    "hash needs a hashable primitive value".to_owned(),
+                                ));
+                            }
+                        };
+                        if let Some(dest) = dest {
+                            Self::write_local(locals, *dest, Value::Int(hash))?;
+                        }
+                    }
                     CallTarget::ArrayLen => {
                         let Some(Value::Array { id, .. }) = values.first() else {
                             return Err(RunError::Internal("len needs an array".to_owned()));
@@ -2420,6 +3491,18 @@ impl<'a, 'i> Runner<'a, 'i> {
                     }
                     CallTarget::Env(op) => {
                         self.exec_env_op(function, locals, *op, *dest, args, &values)?;
+                    }
+                    CallTarget::Collection {
+                        op,
+                        hash,
+                        equals,
+                        copy_a,
+                        copy_b,
+                    } => {
+                        self.exec_collection_call(
+                            function, locals, *dest, *op, *hash, *equals, *copy_a, *copy_b, args,
+                            &values, span,
+                        )?;
                     }
                 }
             }

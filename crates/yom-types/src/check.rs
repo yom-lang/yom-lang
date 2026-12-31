@@ -1,5 +1,6 @@
 //! Type inference and checking for the Phase 1 foundation.
 
+mod collections;
 mod contracts;
 mod generics;
 mod protocols;
@@ -20,6 +21,7 @@ use yom_diagnostics::{Diagnostic, DiagnosticCode, RelatedDiagnostic, Severity};
 use yom_resolve::{Resolution, SymbolId, SymbolKind, TrustedPrivateOp};
 use yom_source::{SourceId, SourceSpan};
 
+use crate::collection::{CollectionCallInfo, CollectionInfo, CollectionKind, CollectionOp};
 use crate::ops::{negative_literal_fits, unsigned_literal_fits};
 use crate::primitive::{ArrayElement, Layout, OwnershipCategory, Primitive, Type};
 use crate::{MAX_AGGREGATE_BYTES, MAX_ARRAY_LENGTH};
@@ -986,6 +988,7 @@ pub fn is_reserved_type_name(name: &str) -> bool {
         || os_enum_from_name(name).is_some()
         || is_reserved_sealed_type(name)
         || is_protocol_trait_name(name)
+        || CollectionKind::from_name(name).is_some()
         || Primitive::from_name(name).is_some()
 }
 
@@ -1022,6 +1025,9 @@ pub struct StructInfo {
     pub close_symbol: Option<SymbolId>,
     /// Whether all fields are Copy. Always `false` for resources.
     pub copyable: bool,
+    /// Collection metadata for compiler-known `List[T]`/`Map[K, V]`/`Set[T]`
+    /// specializations; `None` for ordinary structs.
+    pub collection: Option<CollectionInfo>,
     /// Target layout.
     pub layout: Layout,
 }
@@ -1082,6 +1088,7 @@ pub struct TypeInfo {
     function_infos: Vec<(SymbolId, FunctionInfo)>,
     structs: Vec<StructInfo>,
     enums: Vec<EnumInfo>,
+    collection_calls: Vec<(SourceSpan, CollectionCallInfo)>,
     effective_contracts: HashMap<SymbolId, EffectiveContracts>,
     method_targets: Vec<(SourceSpan, SymbolId)>,
     protocol_functions: Vec<ProtocolPrimitiveFunction>,
@@ -1133,6 +1140,30 @@ impl TypeInfo {
 
     /// User `Display.to_text` method target recorded for a `print` or
     /// `to_string` call expression.
+    /// Checked collection operation call recorded at a call expression span.
+    pub fn collection_call(&self, span: SourceSpan) -> Option<&CollectionCallInfo> {
+        self.collection_calls
+            .iter()
+            .rev()
+            .find(|(recorded, _)| *recorded == span)
+            .map(|(_, info)| info)
+    }
+
+    /// Collection metadata of a synthetic collection struct symbol.
+    pub fn collection_info(&self, symbol: SymbolId) -> Option<&CollectionInfo> {
+        self.struct_by_symbol(symbol)
+            .and_then(|info| info.collection.as_ref())
+    }
+
+    /// Collection metadata for a collection type, if `ty` is one.
+    pub fn collection_of(&self, ty: Type) -> Option<&CollectionInfo> {
+        match ty {
+            Type::Struct(symbol) => self.collection_info(symbol),
+            _ => None,
+        }
+    }
+
+    /// Returns the resolved user `Display.to_text` target at a call span.
     pub fn display_target(&self, span: SourceSpan) -> Option<SymbolId> {
         self.display_targets
             .iter()
@@ -1624,6 +1655,10 @@ struct TypeChecker<'a, 'm> {
     /// The one compiler-provided `JsonError` enum symbol (ADR-030),
     /// interned on demand like `InputError` above.
     json_error_symbol: Option<SymbolId>,
+    /// Interned concrete collection specializations by kind and arguments.
+    collection_intern: HashMap<(CollectionKind, Vec<Type>), SymbolId>,
+    /// Collection specializations whose key bound awaits post-impl validation.
+    pending_collection_bounds: Vec<(CollectionInfo, SourceSpan)>,
     /// First synthetic symbol index (the resolution table size).
     synthetic_base: usize,
     /// Next synthetic symbol index to allocate.
@@ -1727,6 +1762,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             input_error_symbol: None,
             os_enum_symbols: HashMap::new(),
             json_error_symbol: None,
+            collection_intern: HashMap::new(),
+            pending_collection_bounds: Vec::new(),
             synthetic_base: resolution.symbols().len(),
             next_synthetic: resolution.symbols().len(),
         }
@@ -1771,7 +1808,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                         return false;
                     }
                     let found = checker.info.struct_by_symbol(symbol).is_some_and(|info| {
-                        info.fields
+                        info.collection.as_ref().is_some_and(|collection| {
+                            collection
+                                .arguments
+                                .iter()
+                                .any(|argument| contains(checker, *argument, visiting))
+                        }) || info
+                            .fields
                             .iter()
                             .any(|field| contains(checker, field.ty, visiting))
                     });
@@ -1924,6 +1967,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             || os_enum_from_name(&name.name).is_some()
             || is_reserved_sealed_type(&name.name)
             || is_protocol_trait_name(&name.name)
+            || CollectionKind::from_name(&name.name).is_some()
         {
             self.error(
                 DiagnosticCode::BUILTIN_TYPE_REDEFINED,
@@ -2204,6 +2248,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             nominal_names.entry(*symbol).or_insert_with(|| name.clone());
         }
         let mut layout_cache: HashMap<SymbolId, (Layout, bool)> = HashMap::new();
+        let collection_symbols: HashSet<SymbolId> = self
+            .info
+            .structs
+            .iter()
+            .filter(|info| info.collection.is_some())
+            .map(|info| info.symbol)
+            .collect();
         let mut declarations = Vec::new();
         for (symbol, template, fields) in self.pending_structs.take().unwrap_or_default() {
             field_types_by_symbol.insert(symbol, fields);
@@ -2224,6 +2275,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 &enum_payloads_by_symbol,
                 &nominal_names,
                 &self.resource_symbols,
+                &collection_symbols,
                 &mut Vec::new(),
                 &mut layout_cache,
             ) {
@@ -2267,6 +2319,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                         &enum_payloads_by_symbol,
                         &nominal_names,
                         &self.resource_symbols,
+                        &collection_symbols,
                         &mut Vec::new(),
                         &mut layout_cache,
                     )
@@ -2307,6 +2360,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 is_resource: structure.is_resource,
                 close_symbol: None,
                 copyable,
+                collection: None,
                 layout: Layout { size, align },
             });
         }
@@ -2337,6 +2391,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 &enum_payloads_by_symbol,
                 &nominal_names,
                 &self.resource_symbols,
+                &collection_symbols,
                 &mut Vec::new(),
                 &mut layout_cache,
             ) {
@@ -2501,6 +2556,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         self.validate_impl_patterns();
         self.validate_trait_declarations(module);
         self.validate_type_parameter_bounds(module);
+        self.validate_pending_collection_bounds();
 
         // Checked predicate helper eligibility (P3.19, ADR-024
         // section C) is computed from the resolved declarations here,
@@ -2594,6 +2650,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             self.check_borrow_overlaps_block(&test.body);
         }
         self.validate_nominal_instance_bounds();
+        self.validate_pending_collection_bounds();
         self.finalize_synthetic_enums();
         self.info.synthetic_symbols = self.next_synthetic - self.synthetic_base;
         // Never lower an unchecked template, including an unused one.
@@ -3022,6 +3079,90 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 bindings,
             );
         }
+        // Compiler-known collections (ADR-040): always available without an
+        // import, reserved against user declarations, and never shadowed.
+        if ty.qualifier.is_none()
+            && let Some(kind) = CollectionKind::from_name(&ty.name.name)
+        {
+            let Some(args) = &ty.type_args else {
+                self.error(
+                    DiagnosticCode::INVALID_GENERIC,
+                    format!(
+                        "`{}` requires {} type argument(s); write `{}[{}]`",
+                        kind.name(),
+                        kind.arity(),
+                        kind.name(),
+                        match kind {
+                            CollectionKind::List | CollectionKind::Set => "T",
+                            CollectionKind::Map => "K, V",
+                        }
+                    ),
+                    ty.span,
+                );
+                return Type::Error;
+            };
+            if args.len() != kind.arity() {
+                for arg in args {
+                    let _ = self.resolve_type_with(arg, false, bindings);
+                }
+                self.error(
+                    DiagnosticCode::INVALID_GENERIC,
+                    format!(
+                        "`{}` expects {} type argument(s), found {}",
+                        kind.name(),
+                        kind.arity(),
+                        args.len()
+                    ),
+                    ty.span,
+                );
+                return Type::Error;
+            }
+            let mut resolved = Vec::with_capacity(args.len());
+            let mut failed = false;
+            for (index, arg) in args.iter().enumerate() {
+                if arg.array.is_none() && arg.type_args.is_none() && arg.name.name == "void" {
+                    self.error(
+                        DiagnosticCode::UNKNOWN_TYPE,
+                        format!("`{}` type arguments cannot be `void`", kind.name()),
+                        arg.span,
+                    );
+                    failed = true;
+                    continue;
+                }
+                let ty = self.resolve_type_with(arg, false, bindings);
+                if ty.is_error() {
+                    failed = true;
+                }
+                resolved.push((ty, arg.span, index));
+            }
+            if failed {
+                return if bindings.validate_only {
+                    Self::validation_collection_type()
+                } else {
+                    Type::Error
+                };
+            }
+            let mut storage_failed = false;
+            for (value, span, index) in &resolved {
+                if self.is_resource_ty(*value) {
+                    let context = match (kind, *index) {
+                        (CollectionKind::Map, 0) => "a Map key",
+                        (CollectionKind::Map, _) => "a Map value",
+                        _ => "a collection element",
+                    };
+                    self.error_resource_storage(*value, *span, context);
+                    storage_failed = true;
+                }
+            }
+            if storage_failed {
+                return Type::Error;
+            }
+            if bindings.validate_only {
+                return Self::validation_collection_type();
+            }
+            let types = resolved.into_iter().map(|(ty, _, _)| ty).collect();
+            return self.intern_collection(kind, types, ty.span);
+        }
         // User declarations, including generic structs handled above,
         // shadow the compiler-known `Option[T]` fallback (ADR-016).
         if ty.name.name == "Option"
@@ -3344,6 +3485,10 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
 
     fn validation_enum_type() -> Type {
         Type::Enum(SymbolId::from_index(u32::MAX as usize))
+    }
+
+    fn validation_collection_type() -> Type {
+        Type::Struct(SymbolId::from_index(u32::MAX as usize))
     }
 
     fn validation_array_type(
@@ -8964,6 +9109,18 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     ident.span,
                 );
             }
+            if CollectionKind::from_name(&ident.name).is_some() {
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    format!(
+                        "`{}` alone is not a value; construct it with `{}` and type arguments, for example `{}[...]()`",
+                        ident.name,
+                        ident.name,
+                        ident.name
+                    ),
+                    ident.span,
+                );
+            }
             // Resolution should have reported other missing names; keep
             // the checker usable on partial resolution tables.
             return Type::Error;
@@ -9551,6 +9708,11 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     return return_type;
                 }
                 let object_ty = self.infer_expr(object, None);
+                if matches!(object_ty, Type::Struct(_))
+                    && self.info.collection_of(object_ty).is_some()
+                {
+                    return self.infer_collection_method_call(object, object_ty, field, args, span);
+                }
                 let protocol_candidate = if matches!(object_ty, Type::Primitive(_)) {
                     self.protocol_primitive_method(object_ty, &field.name, span)
                 } else {
@@ -9759,6 +9921,12 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         expected: Option<Type>,
     ) -> Type {
         self.info.record_expr(callee.span, Type::Error);
+        if self.resolution.symbol_at(ident.span).is_none()
+            && let Some(kind) = CollectionKind::from_name(&ident.name)
+        {
+            return self
+                .infer_collection_constructor(kind, callee, type_args, args, span, expected);
+        }
         if let Some(symbol) = self.resolution.symbol_at(ident.span)
             && let Some(signature) = self.generics.get(&symbol).cloned()
         {
@@ -10580,12 +10748,14 @@ fn compiler_enum_layout(name: &str) -> Option<Result<Layout, String>> {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn type_layout_and_copy(
     ty: Type,
     field_types: &HashMap<SymbolId, Vec<Type>>,
     enum_payloads: &HashMap<SymbolId, Vec<Vec<Type>>>,
     nominal_names: &HashMap<SymbolId, String>,
     resources: &HashSet<SymbolId>,
+    collections: &HashSet<SymbolId>,
     visiting: &mut Vec<SymbolId>,
     cache: &mut HashMap<SymbolId, (Layout, bool)>,
 ) -> Result<(Layout, bool), LayoutCheckError> {
@@ -10600,6 +10770,9 @@ fn type_layout_and_copy(
         | Type::Child => Ok((Layout { size: 8, align: 8 }, false)),
         Type::Primitive(primitive) => Ok((primitive.layout(), true)),
         Type::Struct(symbol) => {
+            if collections.contains(&symbol) {
+                return Ok((HANDLE_LAYOUT, false));
+            }
             if let Some(found) = cache.get(&symbol) {
                 return Ok(*found);
             }
@@ -10623,6 +10796,7 @@ fn type_layout_and_copy(
                     enum_payloads,
                     nominal_names,
                     resources,
+                    collections,
                     visiting,
                     cache,
                 )?;
@@ -10672,6 +10846,7 @@ fn type_layout_and_copy(
                         enum_payloads,
                         nominal_names,
                         resources,
+                        collections,
                         visiting,
                         cache,
                     )?;
@@ -10694,6 +10869,7 @@ fn type_layout_and_copy(
                 enum_payloads,
                 nominal_names,
                 resources,
+                collections,
                 visiting,
                 cache,
             )?;

@@ -8,7 +8,9 @@
 use yom_resolve::SymbolId;
 use yom_source::SourceSpan;
 use yom_types::Type;
-pub use yom_types::{ConstValue, EnumInfo, StructInfo};
+pub use yom_types::{
+    CollectionInfo, CollectionKind, CollectionOp, ConstValue, EnumInfo, StructInfo,
+};
 
 pub use yom_ast::{AssignOp, BinaryOp, ContractKind, ParamMode, ReceiverMode, UnaryOp};
 
@@ -155,6 +157,8 @@ pub struct HirStruct {
     pub destruction_hook: Option<SymbolId>,
     /// Whether all fields are Copy.
     pub copyable: bool,
+    /// Collection metadata for compiler-known collection handle types.
+    pub collection: Option<CollectionInfo>,
     /// Target layout.
     pub layout: yom_types::Layout,
     /// Source span.
@@ -545,6 +549,8 @@ pub enum CallTarget {
     ArrayLen,
     /// `to_string(int)` owned decimal string (fallback builtin).
     IntToString,
+    /// Compiler-synthesized `Hashable.hash` for primitive values.
+    HashValue,
     /// `alloc_count()` instrumentation builtin.
     AllocCount,
     /// `free_count()` instrumentation builtin.
@@ -607,6 +613,22 @@ pub enum CallTarget {
     /// their written `mut`/`move` wrappers, exactly as for an
     /// ordinary call with the descriptor signature.
     Env(yom_types::EnvOp),
+    /// Compiler-provided collection operation (ADR-040): receiver first for
+    /// every op except `New`, which has no arguments and writes its result
+    /// local. `hash`/`equals` are the resolved key/element protocol method
+    /// symbols for operations that call them.
+    Collection {
+        /// Collection operation.
+        op: CollectionOp,
+        /// Resolved `Hashable.hash` for Map/Set operations.
+        hash: Option<SymbolId>,
+        /// Resolved `Equatable.equals` for equality-using operations.
+        equals: Option<SymbolId>,
+        /// Copy slot flags selecting read+clone versus move call modes.
+        copy_a: bool,
+        /// Copy slot flags selecting read+clone versus move call modes.
+        copy_b: bool,
+    },
 }
 
 /// Typed expression forms.

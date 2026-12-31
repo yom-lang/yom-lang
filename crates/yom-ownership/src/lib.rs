@@ -257,7 +257,8 @@ fn is_copy_type(
                     return false;
                 }
                 let result = structs.get(&symbol).is_some_and(|structure| {
-                    structure.destruction_hook.is_none()
+                    structure.collection.is_none()
+                        && structure.destruction_hook.is_none()
                         && structure
                             .fields
                             .iter()
@@ -324,7 +325,12 @@ fn type_contains_child(
                     return false;
                 }
                 let result = structs.get(&symbol).is_some_and(|structure| {
-                    structure
+                    structure.collection.as_ref().is_some_and(|collection| {
+                        collection
+                            .arguments
+                            .iter()
+                            .any(|argument| contains(*argument, structs, enums, visiting))
+                    }) || structure
                         .fields
                         .iter()
                         .any(|field| contains(field.ty, structs, enums, visiting))
@@ -1336,7 +1342,9 @@ fn apply_instruction(
                     diagnostics.as_deref_mut(),
                     span,
                     match target {
-                        CallTarget::Function(_) | CallTarget::Env(_) => "call argument",
+                        CallTarget::Function(_)
+                        | CallTarget::Env(_)
+                        | CallTarget::Collection { .. } => "call argument",
                         CallTarget::Print => "print argument",
                         _ => "builtin argument",
                     },
@@ -1366,6 +1374,9 @@ fn apply_instruction(
             let call_modes: Option<Vec<ParamMode>> = match target {
                 CallTarget::Function(symbol) => param_modes.get(symbol).cloned(),
                 CallTarget::Env(op) => Some(op.modes().to_vec()),
+                CallTarget::Collection {
+                    op, copy_a, copy_b, ..
+                } => Some(op.modes_with(*copy_a, *copy_b).to_vec()),
                 _ => None,
             };
             if let Some(modes) = &call_modes {
@@ -1827,6 +1838,7 @@ mod tests {
                 copyable: false,
                 layout: Layout { size: 8, align: 8 },
                 destruction_hook: None,
+                collection: None,
             }],
             functions: vec![MirFunction {
                 symbol: Some(symbol),
@@ -2997,6 +3009,7 @@ mod tests {
                 copyable: true,
                 layout: Layout { size: 8, align: 8 },
                 destruction_hook: None,
+                collection: None,
             }],
             functions: vec![MirFunction {
                 symbol: Some(symbol),

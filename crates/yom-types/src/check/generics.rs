@@ -119,6 +119,18 @@ struct TemplateMethodCall {
     method: String,
 }
 
+#[derive(Clone)]
+struct TemplateCollectionCall {
+    span: SourceSpan,
+    op: CollectionOp,
+    collection: Pattern,
+}
+
+enum TemplateCollectionParam {
+    Read(Pattern, &'static str),
+    Storage(Pattern, &'static str),
+}
+
 /// A symbolic formal with a fresh local identity reserved for the instance.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GenericParameter {
@@ -163,6 +175,8 @@ pub struct GenericInstance {
     pub targets: HashMap<SourceSpan, SymbolId>,
     /// Concrete enum identity for each forwarded constructor.
     pub constructors: HashMap<SourceSpan, SymbolId>,
+    /// Concrete collection call metadata after substitution.
+    pub collection_calls: HashMap<SourceSpan, CollectionCallInfo>,
     /// Declaration, fresh binding and optional substitution-dependent type.
     pub locals: Vec<(SymbolId, SymbolId, Option<GenericSlot>)>,
     /// Original declaration span.
@@ -191,6 +205,12 @@ impl GenericInstance {
             _ => slot.resolve(&self.arguments),
         }
     }
+
+    /// Concrete collection operation recorded for a call site in this
+    /// specialization.
+    pub fn collection_call(&self, span: SourceSpan) -> Option<&CollectionCallInfo> {
+        self.collection_calls.get(&span)
+    }
 }
 
 #[derive(Clone)]
@@ -202,6 +222,7 @@ pub(super) struct TemplateBody {
     slots: HashMap<SymbolId, GenericSlot>,
     calls: Vec<TemplateCall>,
     method_calls: Vec<TemplateMethodCall>,
+    collection_calls: Vec<TemplateCollectionCall>,
     result: GenericSlot,
     inputs: Vec<GenericSlot>,
 }
@@ -220,6 +241,7 @@ pub(super) enum Pattern {
     Known(Type),
     Parameter(usize),
     Nominal(SymbolId, Vec<Pattern>),
+    Collection(CollectionKind, Vec<Pattern>),
     Option(Box<Pattern>),
     Result(Box<Pattern>, Box<Pattern>),
     Array(Box<Pattern>, usize),
@@ -246,7 +268,9 @@ impl Pattern {
         match self {
             Self::Parameter(_) => false,
             Self::Known(ty) => !ty.is_error(),
-            Self::Nominal(_, args) => args.iter().all(Self::is_concrete),
+            Self::Nominal(_, args) | Self::Collection(_, args) => {
+                args.iter().all(Self::is_concrete)
+            }
             Self::Option(inner) | Self::Array(inner, _) => inner.is_concrete(),
             Self::Result(ok, err) => ok.is_concrete() && err.is_concrete(),
         }
@@ -258,6 +282,12 @@ impl Pattern {
             Self::Known(ty) => Self::Known(*ty),
             Self::Nominal(id, args) => Self::Nominal(
                 *id,
+                args.iter()
+                    .map(|arg| arg.substitute(actual))
+                    .collect::<Option<Vec<_>>>()?,
+            ),
+            Self::Collection(kind, args) => Self::Collection(
+                *kind,
                 args.iter()
                     .map(|arg| arg.substitute(actual))
                     .collect::<Option<Vec<_>>>()?,
@@ -326,6 +356,15 @@ impl Pattern {
                     .collect::<Option<Vec<_>>>()?;
                 Some(ForwardType::Direct(Self::Nominal(*id, args).slot(layouts)?))
             }
+            Self::Collection(kind, args) => {
+                let args = args
+                    .iter()
+                    .map(|arg| Self::from_forward(arg.forwarded(slots, layouts)?, layouts))
+                    .collect::<Option<Vec<_>>>()?;
+                Some(ForwardType::Direct(
+                    Self::Collection(*kind, args).slot(layouts)?,
+                ))
+            }
             Self::Option(inner) => {
                 let inner = Self::from_forward(inner.forwarded(slots, layouts)?, layouts)?;
                 Some(ForwardType::Direct(
@@ -370,6 +409,14 @@ impl Pattern {
                         .zip(values)
                         .all(|(arg, value)| arg.bind_forwarded(value, slots, layouts))
             }
+            (Self::Collection(kind, args), Self::Collection(other, values)) => {
+                kind == other
+                    && args.len() == values.len()
+                    && args
+                        .iter()
+                        .zip(values)
+                        .all(|(arg, value)| arg.bind_forwarded(value, slots, layouts))
+            }
             (Self::Option(a), Self::Option(b)) => a.bind_forwarded(b, slots, layouts),
             (Self::Result(a1, a2), Self::Result(b1, b2)) => {
                 a1.bind_forwarded(b1, slots, layouts) && a2.bind_forwarded(b2, slots, layouts)
@@ -386,7 +433,11 @@ impl Pattern {
                 Some(GenericSlot::Fixed(*p))
             }
             Self::Known(_) => None,
-            Self::Nominal(..) | Self::Option(_) | Self::Result(..) | Self::Array(..) => {
+            Self::Nominal(..)
+            | Self::Collection(..)
+            | Self::Option(_)
+            | Self::Result(..)
+            | Self::Array(..) => {
                 let index = layouts.iter().position(|p| p == self).unwrap_or_else(|| {
                     layouts.push(self.clone());
                     layouts.len() - 1
@@ -400,7 +451,7 @@ impl Pattern {
         match self {
             Self::Known(_) => {}
             Self::Parameter(i) => visit(*i),
-            Self::Nominal(_, args) => {
+            Self::Nominal(_, args) | Self::Collection(_, args) => {
                 for arg in args {
                     arg.visit_parameters(visit);
                 }
@@ -834,6 +885,7 @@ impl<'m> TypeChecker<'_, 'm> {
             has_invariants: !decl.invariants.is_empty(),
             is_resource: false,
             close_symbol: None,
+            collection: None,
             layout,
         });
         Type::Struct(symbol)
@@ -1602,6 +1654,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 .collect(),
             calls: Vec::new(),
             method_calls: Vec::new(),
+            collection_calls: Vec::new(),
             result,
             inputs: indices,
         };
@@ -1874,6 +1927,529 @@ impl<'m> TypeChecker<'_, 'm> {
         candidates
     }
 
+    fn template_pattern_is_copy(
+        &mut self,
+        f: &Function,
+        pattern: &Pattern,
+        span: SourceSpan,
+    ) -> bool {
+        match pattern {
+            Pattern::Known(ty) => self.info.is_copy_type(*ty),
+            Pattern::Parameter(_) => {
+                let context = BoundContext {
+                    type_params: &f.type_params,
+                    type_param_bounds: &f.type_param_bounds,
+                };
+                matches!(
+                    self.pattern_protocol_bound_proof(context, pattern, Protocol::Copy, span),
+                    Proof::Proven
+                )
+            }
+            Pattern::Option(inner) | Pattern::Array(inner, _) => {
+                self.template_pattern_is_copy(f, inner, span)
+            }
+            Pattern::Result(ok, err) => {
+                (matches!(**ok, Pattern::Known(ty) if ty.is_void())
+                    || self.template_pattern_is_copy(f, ok, span))
+                    && self.template_pattern_is_copy(f, err, span)
+            }
+            Pattern::Nominal(template, args) => {
+                let Some(decl) = self.struct_templates.get(template).copied() else {
+                    return false;
+                };
+                let fields = decl.fields.clone();
+                let params = decl.type_params.clone();
+                for field in &fields {
+                    let Some(slot) = field_slot(&field.ty, &params) else {
+                        return false;
+                    };
+                    let field_pattern = match slot {
+                        GenericSlot::Parameter(index) => match args.get(index) {
+                            Some(pattern) => pattern.clone(),
+                            None => return false,
+                        },
+                        GenericSlot::Fixed(primitive) => Pattern::Known(Type::Primitive(primitive)),
+                        GenericSlot::Layout(_) => return false,
+                    };
+                    if !self.template_pattern_is_copy(f, &field_pattern, span) {
+                        return false;
+                    }
+                }
+                true
+            }
+            Pattern::Collection(..) => false,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_template_collection_constructor(
+        &mut self,
+        f: &Function,
+        body: &mut TemplateBody,
+        value: &Expr,
+        kind: CollectionKind,
+        type_args: Option<&[TypeExpr]>,
+        args: &[Expr],
+        expected: Option<GenericSlot>,
+    ) -> Option<GenericSlot> {
+        let expected_pattern = match expected {
+            Some(GenericSlot::Layout(index)) => body.layouts.get(index).cloned(),
+            Some(GenericSlot::Fixed(primitive)) => Some(Pattern::Known(Type::Primitive(primitive))),
+            Some(GenericSlot::Parameter(index)) => Some(Pattern::Parameter(index)),
+            None => None,
+        };
+        let mut types = None;
+        if let Some(explicit) = type_args {
+            if explicit.len() != kind.arity() {
+                for arg in explicit {
+                    let _ = self.pattern(arg, &f.type_params, false);
+                }
+                self.error(
+                    DiagnosticCode::INVALID_GENERIC,
+                    format!(
+                        "`{}` expects {} type argument(s), found {}",
+                        kind.name(),
+                        kind.arity(),
+                        explicit.len()
+                    ),
+                    value.span,
+                );
+            } else {
+                let patterns = explicit
+                    .iter()
+                    .map(|arg| self.pattern(arg, &f.type_params, false))
+                    .collect::<Vec<_>>();
+                if !patterns
+                    .iter()
+                    .any(|pattern| matches!(pattern, Pattern::Known(ty) if ty.is_error()))
+                {
+                    types = Some(patterns);
+                }
+            }
+        }
+        if types.is_none()
+            && let Some(Pattern::Collection(expected_kind, expected_types)) = &expected_pattern
+            && *expected_kind == kind
+        {
+            types = Some(expected_types.clone());
+        }
+        if !args.is_empty() {
+            for arg in args {
+                let _ = self.template_operand(f, body, arg, None);
+            }
+            self.error(
+                DiagnosticCode::INVALID_CALL,
+                format!(
+                    "`{}` constructor takes no arguments, found {}",
+                    kind.name(),
+                    args.len()
+                ),
+                value.span,
+            );
+            return None;
+        }
+        let Some(types) = types else {
+            if expected_pattern
+                .as_ref()
+                .and_then(|pattern| match pattern {
+                    Pattern::Collection(kind, _) => Some(*kind),
+                    _ => None,
+                })
+                .is_none()
+            {
+                self.error(
+                    DiagnosticCode::INVALID_GENERIC,
+                    format!(
+                        "`{}()` needs type arguments or an expected collection type; write `{}[{kinds}]()` or annotate the binding",
+                        kind.name(),
+                        kind.name(),
+                        kinds = match kind {
+                            CollectionKind::List | CollectionKind::Set => "T",
+                            CollectionKind::Map => "K, V",
+                        }
+                    ),
+                    value.span,
+                );
+            }
+            return None;
+        };
+        let collection = Pattern::Collection(kind, types);
+        if kind.requires_hashable_key()
+            && let Pattern::Collection(_, arguments) = &collection
+            && let Some(key) = arguments.first()
+        {
+            let context = BoundContext {
+                type_params: &f.type_params,
+                type_param_bounds: &f.type_param_bounds,
+            };
+            let role = match kind {
+                CollectionKind::Map => "a Map key",
+                CollectionKind::Set => "a Set element",
+                CollectionKind::List => "a collection element",
+            };
+            self.check_pattern_protocol_bound(context, key, Protocol::Hashable, role, value.span);
+        }
+        if let Some(wanted) = expected_pattern
+            && wanted != collection
+        {
+            let expected = self.describe_pattern(&wanted, &f.type_params);
+            let actual = self.describe_pattern(&collection, &f.type_params);
+            self.error(
+                DiagnosticCode::TYPE_MISMATCH,
+                format!("expected `{expected}`, found `{actual}`"),
+                value.span,
+            );
+            return None;
+        }
+        let slot = collection.slot(&mut body.layouts)?;
+        body.collection_calls.push(TemplateCollectionCall {
+            span: value.span,
+            op: CollectionOp::New,
+            collection,
+        });
+        Some(slot)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_template_collection_method_call(
+        &mut self,
+        f: &Function,
+        body: &mut TemplateBody,
+        value: &Expr,
+        object: &Expr,
+        field: &Ident,
+        args: &[Expr],
+        info_pattern: Pattern,
+    ) -> Option<GenericSlot> {
+        let Pattern::Collection(kind, types) = &info_pattern else {
+            return None;
+        };
+        let kind = *kind;
+        let element = types.first().cloned();
+        let value_pattern = types.get(1).cloned();
+        let (op, mutates, params, result) = match (kind, field.name.as_str()) {
+            (CollectionKind::List, "len") => (
+                CollectionOp::Len,
+                false,
+                Vec::new(),
+                Pattern::Known(Type::int()),
+            ),
+            (CollectionKind::List, "is_empty") => (
+                CollectionOp::IsEmpty,
+                false,
+                Vec::new(),
+                Pattern::Known(Type::bool()),
+            ),
+            (CollectionKind::List, "clear") => (
+                CollectionOp::Clear,
+                true,
+                Vec::new(),
+                Pattern::Known(Type::void()),
+            ),
+            (CollectionKind::List, "push") => {
+                let item = element.clone()?;
+                (
+                    CollectionOp::ListPush,
+                    true,
+                    vec![TemplateCollectionParam::Storage(item, "value")],
+                    Pattern::Known(Type::void()),
+                )
+            }
+            (CollectionKind::List, "pop") => {
+                let item = element.clone()?;
+                (
+                    CollectionOp::ListPop,
+                    true,
+                    Vec::new(),
+                    Pattern::Option(Box::new(item)),
+                )
+            }
+            (CollectionKind::List, "remove_at") => {
+                let item = element.clone()?;
+                (
+                    CollectionOp::ListRemoveAt,
+                    true,
+                    vec![TemplateCollectionParam::Read(
+                        Pattern::Known(Type::int()),
+                        "index",
+                    )],
+                    Pattern::Option(Box::new(item)),
+                )
+            }
+            (CollectionKind::List, "insert") => {
+                let item = element.clone()?;
+                (
+                    CollectionOp::ListInsert,
+                    true,
+                    vec![
+                        TemplateCollectionParam::Read(Pattern::Known(Type::int()), "index"),
+                        TemplateCollectionParam::Storage(item, "value"),
+                    ],
+                    Pattern::Known(Type::bool()),
+                )
+            }
+            (CollectionKind::List, "get_copy") => {
+                let item = element.clone()?;
+                (
+                    CollectionOp::ListGetCopy,
+                    false,
+                    vec![TemplateCollectionParam::Read(
+                        Pattern::Known(Type::int()),
+                        "index",
+                    )],
+                    Pattern::Option(Box::new(item)),
+                )
+            }
+            (CollectionKind::List, "set_copy") => {
+                let item = element.clone()?;
+                (
+                    CollectionOp::ListSetCopy,
+                    true,
+                    vec![
+                        TemplateCollectionParam::Read(Pattern::Known(Type::int()), "index"),
+                        TemplateCollectionParam::Read(item, "value"),
+                    ],
+                    Pattern::Known(Type::bool()),
+                )
+            }
+            (CollectionKind::List, "contains") => {
+                let item = element.clone()?;
+                (
+                    CollectionOp::ListContains,
+                    false,
+                    vec![TemplateCollectionParam::Read(item, "value")],
+                    Pattern::Known(Type::bool()),
+                )
+            }
+            (CollectionKind::Map, "len") => (
+                CollectionOp::Len,
+                false,
+                Vec::new(),
+                Pattern::Known(Type::int()),
+            ),
+            (CollectionKind::Map, "is_empty") => (
+                CollectionOp::IsEmpty,
+                false,
+                Vec::new(),
+                Pattern::Known(Type::bool()),
+            ),
+            (CollectionKind::Map, "clear") => (
+                CollectionOp::Clear,
+                true,
+                Vec::new(),
+                Pattern::Known(Type::void()),
+            ),
+            (CollectionKind::Map, "insert") => {
+                let key = element.clone()?;
+                let stored = value_pattern.clone()?;
+                (
+                    CollectionOp::MapInsert,
+                    true,
+                    vec![
+                        TemplateCollectionParam::Storage(key, "key"),
+                        TemplateCollectionParam::Storage(stored.clone(), "value"),
+                    ],
+                    Pattern::Option(Box::new(stored)),
+                )
+            }
+            (CollectionKind::Map, "remove") => {
+                let key = element.clone()?;
+                let stored = value_pattern.clone()?;
+                (
+                    CollectionOp::MapRemove,
+                    true,
+                    vec![TemplateCollectionParam::Storage(key, "key")],
+                    Pattern::Option(Box::new(stored)),
+                )
+            }
+            (CollectionKind::Map, "contains_key") => {
+                let key = element.clone()?;
+                (
+                    CollectionOp::MapContainsKey,
+                    false,
+                    vec![TemplateCollectionParam::Read(key, "key")],
+                    Pattern::Known(Type::bool()),
+                )
+            }
+            (CollectionKind::Map, "get_copy") => {
+                let key = element.clone()?;
+                let stored = value_pattern.clone()?;
+                (
+                    CollectionOp::MapGetCopy,
+                    false,
+                    vec![TemplateCollectionParam::Read(key, "key")],
+                    Pattern::Option(Box::new(stored)),
+                )
+            }
+            (CollectionKind::Set, "len") => (
+                CollectionOp::Len,
+                false,
+                Vec::new(),
+                Pattern::Known(Type::int()),
+            ),
+            (CollectionKind::Set, "is_empty") => (
+                CollectionOp::IsEmpty,
+                false,
+                Vec::new(),
+                Pattern::Known(Type::bool()),
+            ),
+            (CollectionKind::Set, "clear") => (
+                CollectionOp::Clear,
+                true,
+                Vec::new(),
+                Pattern::Known(Type::void()),
+            ),
+            (CollectionKind::Set, "insert") => {
+                let item = element.clone()?;
+                (
+                    CollectionOp::SetInsert,
+                    true,
+                    vec![TemplateCollectionParam::Storage(item, "value")],
+                    Pattern::Known(Type::bool()),
+                )
+            }
+            (CollectionKind::Set, "remove") => {
+                let item = element.clone()?;
+                (
+                    CollectionOp::SetRemove,
+                    true,
+                    vec![TemplateCollectionParam::Storage(item.clone(), "value")],
+                    Pattern::Option(Box::new(item)),
+                )
+            }
+            (CollectionKind::Set, "contains") => {
+                let item = element.clone()?;
+                (
+                    CollectionOp::SetContains,
+                    false,
+                    vec![TemplateCollectionParam::Read(item, "value")],
+                    Pattern::Known(Type::bool()),
+                )
+            }
+            _ => {
+                let display = self.describe_pattern(&info_pattern, &f.type_params);
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    format!("`{display}` has no method `{}`", field.name),
+                    field.span,
+                );
+                for arg in args {
+                    let _ = self.template_operand(f, body, arg, None);
+                }
+                return None;
+            }
+        };
+        let context = BoundContext {
+            type_params: &f.type_params,
+            type_param_bounds: &f.type_param_bounds,
+        };
+        let bound_role = format!("`{}.{}`", kind.name(), field.name);
+        match op {
+            CollectionOp::ListGetCopy | CollectionOp::ListSetCopy => {
+                self.check_pattern_protocol_bound(
+                    context,
+                    &element.clone()?,
+                    Protocol::Copy,
+                    &bound_role,
+                    value.span,
+                );
+            }
+            CollectionOp::ListContains => {
+                self.check_pattern_protocol_bound(
+                    context,
+                    &element.clone()?,
+                    Protocol::Equatable,
+                    &bound_role,
+                    value.span,
+                );
+            }
+            CollectionOp::MapInsert
+            | CollectionOp::MapRemove
+            | CollectionOp::MapContainsKey
+            | CollectionOp::MapGetCopy => {
+                self.check_pattern_protocol_bound(
+                    context,
+                    &element.clone()?,
+                    Protocol::Hashable,
+                    "a Map key",
+                    value.span,
+                );
+                if op == CollectionOp::MapGetCopy {
+                    self.check_pattern_protocol_bound(
+                        context,
+                        &value_pattern.clone()?,
+                        Protocol::Copy,
+                        &bound_role,
+                        value.span,
+                    );
+                }
+            }
+            CollectionOp::SetInsert | CollectionOp::SetRemove | CollectionOp::SetContains => {
+                self.check_pattern_protocol_bound(
+                    context,
+                    &element.clone()?,
+                    Protocol::Hashable,
+                    "a Set element",
+                    value.span,
+                );
+            }
+            _ => {}
+        }
+        if mutates && !self.is_mutable_lvalue(object) {
+            self.error(
+                DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                format!(
+                    "cannot call mutating method `{}` on an immutable receiver",
+                    field.name
+                ),
+                value.span,
+            );
+        }
+        if args.len() != params.len() {
+            self.error(
+                DiagnosticCode::INVALID_CALL,
+                format!(
+                    "method `{}` expects {} argument(s), found {}",
+                    field.name,
+                    params.len(),
+                    args.len()
+                ),
+                value.span,
+            );
+            return None;
+        }
+        for (arg, param) in args.iter().zip(params) {
+            let (pattern, name, mode) = match param {
+                TemplateCollectionParam::Read(pattern, name) => (pattern, name, ParamMode::Read),
+                TemplateCollectionParam::Storage(pattern, name) => {
+                    let mode = if self.template_pattern_is_copy(f, &pattern, value.span) {
+                        ParamMode::Read
+                    } else {
+                        ParamMode::Take
+                    };
+                    (pattern, name, mode)
+                }
+            };
+            self.check_argument_mode(arg, mode, name, &field.name);
+            let expected = pattern.slot(&mut body.layouts)?;
+            self.template_operand(f, body, unwrap_argument(arg), Some(expected))?;
+        }
+        let result_slot = if matches!(
+            &result,
+            Pattern::Known(ty) if ty.is_void()
+        ) {
+            GenericSlot::Fixed(Primitive::Void)
+        } else {
+            result.slot(&mut body.layouts)?
+        };
+        body.collection_calls.push(TemplateCollectionCall {
+            span: value.span,
+            op,
+            collection: info_pattern,
+        });
+        Some(result_slot)
+    }
+
     fn check_template_method_call(
         &mut self,
         f: &Function,
@@ -1888,6 +2464,13 @@ impl<'m> TypeChecker<'_, 'm> {
             required_protocol,
         } = site;
         let receiver_slot = self.template_operand(f, body, object, None)?;
+        if let GenericSlot::Layout(index) = receiver_slot
+            && let Some(pattern @ Pattern::Collection(_, _)) = body.layouts.get(index).cloned()
+        {
+            return self.check_template_collection_method_call(
+                f, body, value, object, field, args, pattern,
+            );
+        }
         let GenericSlot::Parameter(param_index) = receiver_slot else {
             let found = match receiver_slot {
                 GenericSlot::Parameter(i) => f.type_params[i].name.clone(),
@@ -2215,6 +2798,24 @@ impl<'m> TypeChecker<'_, 'm> {
                     required_protocol: Some(Protocol::Display),
                 },
             )?
+        } else if let ExprKind::Call {
+            callee,
+            args,
+            type_args,
+        } = &value.kind
+            && let ExprKind::Name(name) = &callee.kind
+            && self.resolution.symbol_at(name.span).is_none()
+            && let Some(kind) = CollectionKind::from_name(&name.name)
+        {
+            self.check_template_collection_constructor(
+                f,
+                body,
+                value,
+                kind,
+                type_args.as_deref(),
+                args,
+                expected,
+            )?
         } else if matches!(value.kind, ExprKind::Call { .. }) {
             self.check_forwarding(f, body, value, expected)?
         } else {
@@ -2247,6 +2848,16 @@ impl<'m> TypeChecker<'_, 'm> {
             );
         }
         Some(actual)
+    }
+
+    fn collection_kind_for_type_expr(&self, ty: &TypeExpr) -> Option<CollectionKind> {
+        if ty.qualifier.is_some()
+            || self.struct_symbols.contains_key(&ty.name.name)
+            || self.enum_symbols.contains_key(&ty.name.name)
+        {
+            return None;
+        }
+        CollectionKind::from_name(&ty.name.name)
     }
 
     fn template_bound_key(&mut self, bound: &TypeExpr, params: &[Ident]) -> Option<BoundKey> {
@@ -2345,6 +2956,21 @@ impl<'m> TypeChecker<'_, 'm> {
                     .map(|arg| self.trait_pattern(arg, params, param_args, self_pattern, false))
                     .collect();
                 return Pattern::Nominal(symbol, args);
+            }
+            if let Some(kind) = self.collection_kind_for_type_expr(ty)
+                && args.len() == kind.arity()
+            {
+                let args = args
+                    .iter()
+                    .map(|arg| self.trait_pattern(arg, params, param_args, self_pattern, false))
+                    .collect::<Vec<_>>();
+                if args
+                    .iter()
+                    .any(|pattern| matches!(pattern, Pattern::Known(ty) if ty.is_error()))
+                {
+                    return Pattern::Known(Type::Error);
+                }
+                return Pattern::Collection(kind, args);
             }
             let shadowed = |name: &str, this: &Self| {
                 this.struct_symbols.contains_key(name) || this.enum_symbols.contains_key(name)
@@ -2593,6 +3219,49 @@ impl<'m> TypeChecker<'_, 'm> {
         }
     }
 
+    fn pattern_protocol_bound_proof(
+        &mut self,
+        context: BoundContext<'_>,
+        pattern: &Pattern,
+        protocol: Protocol,
+        span: SourceSpan,
+    ) -> Proof {
+        let Some(trait_symbol) = self.ensure_protocol_trait(protocol.name(), span) else {
+            return Proof::Missing;
+        };
+        let required = BoundKey {
+            kind: BoundKind::Trait(trait_symbol),
+            args: Vec::new(),
+        };
+        self.bound_is_proven(context, pattern, &required, &mut HashMap::new(), span)
+    }
+
+    fn check_pattern_protocol_bound(
+        &mut self,
+        context: BoundContext<'_>,
+        pattern: &Pattern,
+        protocol: Protocol,
+        role: &str,
+        span: SourceSpan,
+    ) -> bool {
+        match self.pattern_protocol_bound_proof(context, pattern, protocol, span) {
+            Proof::Proven => true,
+            Proof::Limit => false,
+            Proof::Missing => {
+                let display = self.describe_pattern(pattern, context.type_params);
+                self.error(
+                    DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED,
+                    format!(
+                        "`{display}` does not satisfy protocol bound `{}` required for {role}",
+                        protocol.name()
+                    ),
+                    span,
+                );
+                false
+            }
+        }
+    }
+
     pub(super) fn validate_trait_method_type_bounds(
         &mut self,
         ty: &TypeExpr,
@@ -2663,6 +3332,24 @@ impl<'m> TypeChecker<'_, 'm> {
                 })
                 .collect::<Vec<_>>();
             self.check_bound_patterns(context, &name, &params, &bounds, &patterns, span);
+        }
+        if let Some(kind) = self.collection_kind_for_type_expr(ty)
+            && kind.requires_hashable_key()
+            && type_args.len() == kind.arity()
+        {
+            let key = self.trait_pattern(
+                &type_args[0],
+                context.type_params,
+                &identity,
+                self_pattern,
+                false,
+            );
+            let role = match kind {
+                CollectionKind::Map => "a Map key",
+                CollectionKind::Set => "a Set element",
+                CollectionKind::List => "a collection element",
+            };
+            self.check_pattern_protocol_bound(context, &key, Protocol::Hashable, role, ty.span);
         }
         if let Some(&trait_symbol) = self.trait_symbols.get(&ty.name.name)
             && let Some(declaration) = self.trait_declarations.get(&trait_symbol).cloned()
@@ -2742,6 +3429,13 @@ impl<'m> TypeChecker<'_, 'm> {
                     .map(|arg| self.describe_pattern(arg, type_params))
                     .collect::<Vec<_>>();
                 format!("{}[{}]", self.nominal_names[id], names.join(", "))
+            }
+            Pattern::Collection(kind, args) => {
+                let names = args
+                    .iter()
+                    .map(|arg| self.describe_pattern(arg, type_params))
+                    .collect::<Vec<_>>();
+                format!("{}[{}]", kind.name(), names.join(", "))
             }
             Pattern::Option(inner) => {
                 format!("Option[{}]", self.describe_pattern(inner, type_params))
@@ -3000,6 +3694,40 @@ impl<'m> TypeChecker<'_, 'm> {
                     }
                 }
             }
+            for call in &body.collection_calls {
+                let Some(collection_ty) = self.substitute(&call.collection, &bindings, call.span)
+                else {
+                    return;
+                };
+                if collection_ty.is_error() {
+                    return;
+                }
+                let Some(info) = self.info.collection_of(collection_ty).cloned() else {
+                    self.error(
+                        DiagnosticCode::INTERNAL_ERROR,
+                        "generic collection substitution did not yield collection metadata",
+                        call.span,
+                    );
+                    return;
+                };
+                let Some(call_info) =
+                    self.concrete_collection_call_info(collection_ty, &info, call.op, call.span)
+                else {
+                    let display = self.display_type(collection_ty);
+                    let operation = call.op.method_name().unwrap_or("constructor");
+                    self.error(
+                        DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED,
+                        format!(
+                            "cannot resolve protocol operations required by `{operation}` on `{display}`"
+                        ),
+                        call.span,
+                    );
+                    return;
+                };
+                self.info.instances[index]
+                    .collection_calls
+                    .insert(call.span, call_info);
+            }
             for call in body.calls.iter().rev() {
                 let mut args = Vec::with_capacity(call.substitution.len());
                 for input in &call.substitution {
@@ -3113,6 +3841,7 @@ impl<'m> TypeChecker<'_, 'm> {
             result_symbol,
             targets: HashMap::new(),
             constructors: HashMap::new(),
+            collection_calls: HashMap::new(),
             span: f.span,
             call_span: span,
         });
@@ -3166,6 +3895,74 @@ impl<'m> TypeChecker<'_, 'm> {
                 return Pattern::Known(Type::Error);
             }
             return Pattern::Nominal(id, args);
+        }
+        if let Some(kind) = self.collection_kind_for_type_expr(ty) {
+            let Some(args) = ty.type_args.as_deref() else {
+                self.error(
+                    DiagnosticCode::INVALID_GENERIC,
+                    format!(
+                        "`{}` requires {} type argument(s); write `{}[{}]`",
+                        kind.name(),
+                        kind.arity(),
+                        kind.name(),
+                        match kind {
+                            CollectionKind::List | CollectionKind::Set => "T",
+                            CollectionKind::Map => "K, V",
+                        }
+                    ),
+                    ty.span,
+                );
+                return Pattern::Known(Type::Error);
+            };
+            if args.len() != kind.arity() {
+                for arg in args {
+                    let _ = self.pattern(arg, names, false);
+                }
+                self.error(
+                    DiagnosticCode::INVALID_GENERIC,
+                    format!(
+                        "`{}` expects {} type argument(s), found {}",
+                        kind.name(),
+                        kind.arity(),
+                        args.len()
+                    ),
+                    ty.span,
+                );
+                return Pattern::Known(Type::Error);
+            }
+            let mut patterns = Vec::with_capacity(args.len());
+            let mut failed = false;
+            for (index, arg) in args.iter().enumerate() {
+                if arg.array.is_none() && arg.type_args.is_none() && arg.name.name == "void" {
+                    self.error(
+                        DiagnosticCode::UNKNOWN_TYPE,
+                        format!("`{}` type arguments cannot be `void`", kind.name()),
+                        arg.span,
+                    );
+                    failed = true;
+                    continue;
+                }
+                let pattern = self.pattern(arg, names, false);
+                if let Pattern::Known(value) = &pattern {
+                    if value.is_error() {
+                        failed = true;
+                    } else if self.is_resource_ty(*value) {
+                        let context = match (kind, index) {
+                            (CollectionKind::Map, 0) => "a Map key",
+                            (CollectionKind::Map, _) => "a Map value",
+                            _ => "a collection element",
+                        };
+                        self.error_resource_storage(*value, arg.span, context);
+                        failed = true;
+                    }
+                }
+                patterns.push(pattern);
+            }
+            return if failed {
+                Pattern::Known(Type::Error)
+            } else {
+                Pattern::Collection(kind, patterns)
+            };
         }
         if !self.struct_symbols.contains_key(name) && !self.enum_symbols.contains_key(name) {
             match (name.as_str(), ty.type_args.as_deref()) {
@@ -3251,6 +4048,18 @@ impl<'m> TypeChecker<'_, 'm> {
                         .all(|(arg, ty)| self.constrain(arg, ty, span, bindings));
                 }
             }
+            Pattern::Collection(kind, args) => {
+                if let Some(info) = self.collection_info_of(actual)
+                    && info.kind == *kind
+                    && info.arguments.len() == args.len()
+                {
+                    let types = info.arguments;
+                    return args
+                        .iter()
+                        .zip(types)
+                        .all(|(arg, ty)| self.constrain(arg, ty, span, bindings));
+                }
+            }
             Pattern::Option(inner) => {
                 if let Some(payload) = self.option_spec_payload(actual) {
                     return self.constrain(inner, payload, span, bindings);
@@ -3297,6 +4106,13 @@ impl<'m> TypeChecker<'_, 'm> {
                     .map(|arg| Some((self.substitute(arg, bindings, span)?, span)))
                     .collect::<Option<_>>()?;
                 self.intern_nominal(*template, types, span)
+            }
+            Pattern::Collection(kind, args) => {
+                let types = args
+                    .iter()
+                    .map(|arg| self.substitute(arg, bindings, span))
+                    .collect::<Option<Vec<_>>>()?;
+                self.intern_collection(*kind, types, span)
             }
             Pattern::Option(inner) => {
                 let payload = self.substitute(inner, bindings, span)?;

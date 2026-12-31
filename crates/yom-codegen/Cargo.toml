@@ -11,6 +11,7 @@ cranelift-module.workspace = true
 cranelift-object.workspace = true
 yom-diagnostics.workspace = true
 yom-mir.workspace = true
+yom-resolve.workspace = true
 yom-source.workspace = true
 yom-types.workspace = true
 
@@ -18,7 +19,6 @@ yom-types.workspace = true
 yom-hir.workspace = true
 yom-lexer.workspace = true
 yom-parser.workspace = true
-yom-resolve.workspace = true
 
 [lints]
 workspace = true

@@ -134,7 +134,27 @@ fn primitive_protocol_operations_work_concrete_and_through_bounds() {
     );
     assert_eq!(
         run_parity("primitive_protocols", source),
-        "true\nfalse\ntrue\ntrue\n0\ntrue\ntrue\nfalse\n4\ntrue\nhi\n1.5\n42\nok\n"
+        "true\nfalse\ntrue\ntrue\n7\ntrue\ntrue\nfalse\n4\ntrue\nhi\n1.5\n42\nok\n"
+    );
+}
+
+#[test]
+fn primitive_hashes_are_deterministic_and_content_based() {
+    let source = concat!(
+        "fn hash_of[T: Hashable](x: T) -> int:\n",
+        "    return x.hash()\n",
+        "fn main():\n",
+        "    print(hash_of(7))\n",
+        "    print(hash_of(true))\n",
+        "    print(hash_of(false))\n",
+        "    let a = \"abc\"\n",
+        "    let b = \"abc\"\n",
+        "    print(hash_of(a) == hash_of(b))\n",
+        "    print(hash_of(a))\n",
+    );
+    assert_eq!(
+        run_parity("primitive_hashes", source),
+        "7\n1\n0\ntrue\n-1792535898324117685\n"
     );
 }
 

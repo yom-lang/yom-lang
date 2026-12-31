@@ -8,7 +8,8 @@ use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_resolve::{Resolution, SymbolId, SymbolKind};
 use yom_source::SourceSpan;
 use yom_types::{
-    ConstValue, EnvOp, Primitive, ProtocolPrimitiveFunction, ProtocolPrimitiveOp, Type, TypeInfo,
+    CollectionOp, ConstValue, EnvOp, Primitive, ProtocolPrimitiveFunction, ProtocolPrimitiveOp,
+    Type, TypeInfo,
 };
 
 use crate::{
@@ -78,6 +79,25 @@ pub fn lower_module(
     // the ADR-012 enum shape downstream expects.
     let declared: std::collections::HashSet<SymbolId> =
         enums.iter().map(|enumeration| enumeration.symbol).collect();
+    for info in type_info.structs() {
+        if let Some(collection) = &info.collection {
+            structs.push(HirStruct {
+                is_specialization: true,
+                symbol: info.symbol,
+                name: info.name.clone(),
+                is_pub: false,
+                fields: Vec::new(),
+                invariants: Vec::new(),
+                methods: Vec::new(),
+                is_resource: false,
+                destruction_hook: None,
+                copyable: false,
+                collection: Some(collection.clone()),
+                layout: info.layout,
+                span: module.span,
+            });
+        }
+    }
     for info in type_info.enums() {
         if declared.contains(&info.symbol) {
             continue;
@@ -276,7 +296,10 @@ fn lower_protocol_functions(type_info: &TypeInfo) -> Vec<HirFunction> {
                 }
             }
             ProtocolPrimitiveOp::Hash => HirExpr {
-                kind: HirExprKind::Literal(ConstValue::Int(0)),
+                kind: HirExprKind::Call {
+                    target: CallTarget::HashValue,
+                    args: vec![receiver_local()],
+                },
                 ty: Type::int(),
                 span: *span,
             },
@@ -488,6 +511,24 @@ impl Lowerer<'_> {
                 .map(|arg| self.template_value(arg, request))
                 .collect::<Result<_, _>>()?;
             return Ok(crate::TemplateValue::Variant(expr.span, variant, args));
+        }
+        if let ExprKind::Call { callee, args, .. } = &expr.kind
+            && let Some(call) = request.collection_call(expr.span)
+        {
+            let mut lowered = Vec::with_capacity(args.len() + 1);
+            if call.op != CollectionOp::New {
+                if let ExprKind::Member { object, .. } = &callee.kind {
+                    lowered.push(self.template_value(object, request)?);
+                } else {
+                    return Err(
+                        self.internal(expr.span, "collection method call without a receiver")
+                    );
+                }
+            }
+            for arg in args {
+                lowered.push(self.template_value(arg, request)?);
+            }
+            return Ok(crate::TemplateValue::Call(expr.span, lowered));
         }
         if let ExprKind::Call { callee, args, .. } = &expr.kind
             && request.targets.contains_key(&expr.span)
@@ -813,6 +854,7 @@ impl Lowerer<'_> {
             is_resource: info.is_resource,
             destruction_hook: info.close_symbol,
             copyable: info.copyable,
+            collection: info.collection,
             layout: info.layout,
             span: structure.span,
         })
@@ -1568,7 +1610,30 @@ impl Lowerer<'_> {
                 right: Box::new(self.lower_expr(right)?),
             },
             ExprKind::Call { callee, args, .. } => {
-                if let ExprKind::Member { object, field } = &callee.kind
+                if let Some(call) = self.type_info.collection_call(expr.span).cloned() {
+                    let mut lowered_args = Vec::new();
+                    if call.op != CollectionOp::New {
+                        if let ExprKind::Member { object, .. } = &callee.kind {
+                            lowered_args.push(self.lower_expr(object)?);
+                        } else {
+                            return Err(self
+                                .internal(expr.span, "collection method call without a receiver"));
+                        }
+                    }
+                    for arg in args {
+                        lowered_args.push(self.lower_expr(arg)?);
+                    }
+                    HirExprKind::Call {
+                        target: CallTarget::Collection {
+                            op: call.op,
+                            hash: call.hash_method,
+                            equals: call.equals_method,
+                            copy_a: call.copy_a,
+                            copy_b: call.copy_b,
+                        },
+                        args: lowered_args,
+                    }
+                } else if let ExprKind::Member { object, field } = &callee.kind
                     && let Some(construction) = self.enum_construction(object, field, ty)
                 {
                     let (enum_symbol, variant_index) = construction?;

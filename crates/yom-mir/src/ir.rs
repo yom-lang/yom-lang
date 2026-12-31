@@ -6,7 +6,7 @@ use std::fmt;
 pub use yom_hir::{CallTarget, ParamMode, UnaryOp};
 use yom_resolve::SymbolId;
 use yom_source::SourceSpan;
-use yom_types::{ArrayElement, ConstValue, Layout, Type};
+use yom_types::{ArrayElement, CollectionInfo, ConstValue, Layout, Type};
 
 /// A dense index into a [`MirFunction`]'s locals.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -210,6 +210,8 @@ pub struct MirStruct {
     pub destruction_hook: Option<SymbolId>,
     /// Whether all fields are Copy.
     pub copyable: bool,
+    /// Collection metadata for compiler-known collection handle types.
+    pub collection: Option<CollectionInfo>,
     /// Physical payload layout used for allocation and clone/drop descriptors.
     pub layout: Layout,
 }

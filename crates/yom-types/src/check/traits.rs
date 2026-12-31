@@ -24,6 +24,7 @@ fn is_reserved_trait_name(name: &str) -> bool {
         || os_enum_from_name(name).is_some()
         || is_reserved_sealed_type(name)
         || is_protocol_trait_name(name)
+        || crate::collection::CollectionKind::from_name(name).is_some()
         || Primitive::from_name(name).is_some()
 }
 

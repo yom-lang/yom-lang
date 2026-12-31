@@ -2729,6 +2729,15 @@ fn remap_hir_module(module: &mut HirModule, map: &dyn Fn(SymbolId) -> SymbolId) 
         for symbol in instance.constructors.values_mut() {
             *symbol = map(*symbol);
         }
+        for call in instance.collection_calls.values_mut() {
+            remap_type(&mut call.result, map);
+            if let Some(symbol) = &mut call.hash_method {
+                *symbol = map(*symbol);
+            }
+            if let Some(symbol) = &mut call.equals_method {
+                *symbol = map(*symbol);
+            }
+        }
         for argument in instance.arguments.iter_mut().chain(&mut instance.layouts) {
             remap_type(argument, map);
         }
@@ -2746,6 +2755,11 @@ fn remap_hir_module(module: &mut HirModule, map: &dyn Fn(SymbolId) -> SymbolId) 
         // ADR-021: the resource hook identity relocates with its owner.
         if let Some(hook) = &mut structure.destruction_hook {
             *hook = map(*hook);
+        }
+        if let Some(collection) = &mut structure.collection {
+            for argument in &mut collection.arguments {
+                remap_type(argument, map);
+            }
         }
         for field in &mut structure.fields {
             remap_type(&mut field.ty, map);
@@ -2938,8 +2952,17 @@ fn remap_expr(expr: &mut HirExpr, map: &dyn Fn(SymbolId) -> SymbolId) {
             remap_expr(right, map);
         }
         HirExprKind::Call { target, args } => {
-            if let CallTarget::Function(symbol) = target {
-                *symbol = map(*symbol);
+            match target {
+                CallTarget::Function(symbol) => *symbol = map(*symbol),
+                CallTarget::Collection { hash, equals, .. } => {
+                    if let Some(symbol) = hash {
+                        *symbol = map(*symbol);
+                    }
+                    if let Some(symbol) = equals {
+                        *symbol = map(*symbol);
+                    }
+                }
+                _ => {}
             }
             for arg in args {
                 remap_expr(arg, map);
@@ -3589,6 +3612,7 @@ mod tests {
                 copyable: false,
                 layout: Layout { size: 8, align: 8 },
                 span: span(),
+                collection: None,
             }],
             enums: Vec::new(),
             functions: vec![HirFunction {

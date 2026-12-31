@@ -36,6 +36,18 @@ pub fn lower_module(module: &HirModule) -> Result<MirModule, Box<Diagnostic>> {
     }
     let mut structs = Vec::with_capacity(module.structs.len());
     for structure in &module.structs {
+        if structure.collection.is_some() {
+            structs.push(MirStruct {
+                symbol: structure.symbol,
+                name: structure.name.clone(),
+                fields: Vec::new(),
+                destruction_hook: None,
+                copyable: false,
+                collection: structure.collection.clone(),
+                layout: structure.layout,
+            });
+            continue;
+        }
         let field_types: Vec<Type> = structure.fields.iter().map(|field| field.ty).collect();
         let (layout, offsets) = struct_slot_layout(&field_types).map_err(|error| {
             internal_layout_diagnostic(
@@ -68,6 +80,7 @@ pub fn lower_module(module: &HirModule) -> Result<MirModule, Box<Diagnostic>> {
             fields,
             destruction_hook: structure.destruction_hook,
             copyable: structure.copyable,
+            collection: None,
             layout,
         });
     }
@@ -3405,6 +3418,18 @@ impl<'a> FunctionLowerer<'a> {
             // calls, before the builtin path below rejects wrappers.
             return self.lower_call_with_modes(target, op.modes(), args, result_ty, span);
         }
+        if let CallTarget::Collection {
+            op, copy_a, copy_b, ..
+        } = target
+        {
+            return self.lower_call_with_modes(
+                target,
+                op.modes_with(copy_a, copy_b),
+                args,
+                result_ty,
+                span,
+            );
+        }
         for arg in args {
             if matches!(arg.kind, HirExprKind::MutArg(_) | HirExprKind::MoveArg(_)) {
                 return Err(
@@ -3417,6 +3442,9 @@ impl<'a> FunctionLowerer<'a> {
             operands.push(self.lower_operand_snapshot(arg)?);
         }
         match target {
+            CallTarget::Collection { .. } => {
+                unreachable!("collection calls use lower_call_with_modes")
+            }
             CallTarget::Print => {
                 self.emit(
                     InstructionKind::Call {
