@@ -13,7 +13,7 @@
     "Alpha Stage 6 independent review and acceptance (pending; immutable accepted PIN required)"
   ],
   "inputs": [
-    "INT-01 candidate efc386c1bbb905839068befabf4f603af9340687 on ni/alpha5-yni-integration.",
+    "INT-01 efc386c1bbb905839068befabf4f603af9340687 advanced on ni/alpha5-yni-integration to accepted 7994247a1d617af524d7d2a8b3cfd261debaed06. Preserve F03-04A check_option_shell and Stage 6 iteration protections in verify/collections.rs. Reconfirm tip before simulation.",
     "Alpha Stage 6 accepted revision (not yet provided; 2af658e1bdeaea79d36177d37864dc8868eeb7e5 is review candidate only, not a PIN).",
     "A5-011, A5-012 and A5-013 coordination decisions; Alpha owns Stage 6 and dx/alpha5."
   ],
@@ -30,5 +30,5 @@
     "No Stage 6 implementation, review verdict, phase-gate approval or release by YNI.",
     "No new F04 conversion semantics, F06 binary work, F08 new ABI transport or F09 structured returns before integration stabilizes."
   ],
-  "rollback": "Preserve INT-01 efc386c and accepted Stage 6 parent; discard the unaccepted merge candidate if needed."
+  "rollback": "Preserve the accepted integration tip (currently 7994247) and accepted Stage 6 parent; discard the unaccepted merge candidate if needed."
 }

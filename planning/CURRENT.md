@@ -2,20 +2,20 @@
 
 **Native priority on `ni/yni`:** New integrations paused for foundation work.
 Owner authorized six parallel workstreams with balanced agent allocation.
-Thirty-one bounded foundation assignments completed, not thirty-one capabilities.
+Thirty-two bounded foundation assignments completed, not thirty-two capabilities.
 [Parallel preparation](native/foundation/value-wave.md) accepted from
 INT-01 after combined design ACCEPT `dcd9c8c`: F04-01 proposal corrections,
 F06-01 binary reference corpus, F08-02B schema 3 tests and F09-01 logical
 outcome proposal. `73e32ae` including F12-03 passed individual and combined
 independent review. YomYNI01 and [CI](https://github.com/yom-lang/yom-lang/actions/runs/53048250474)
 passed (2,104 workspace tests); no production adoption.
-[F03-04A](native/F03-04A.json) in review on `ni/identity-hardening`:
+[F03-04A](native/F03-04A.json) accepted individually and combined:
 both malformed collection Option shapes reproduced and corrected;
 combined `7994247` passed all ten remote jobs (2,106 workspace tests).
 [Dual-host CI and comparison](https://github.com/yom-lang/yom-lang/actions/runs/53051246871)
-passed. Trusted identity remains open.
-Owner authorized a shared integration lane now: `ni/alpha5-yni-integration`
-at `efc386c` combines accepted stack `a7d4a91` with Stage 5 replay
+passed. Shared candidate `ni/alpha5-yni-integration` advanced by fast-forward
+to `7994247`. Next: trusted Option identity, not display-name matching.
+The original integration baseline `efc386c` combined `a7d4a91` with Stage 5 replay
 `89509ce` (merge base `38bccb7`). See [INT-01](native/INT-01.json), now
 completed after independent ACCEPT: 2,103 workspace tests and
 [Linux, Windows and comparison](https://github.com/yom-lang/yom-lang/actions/runs/53025043513)

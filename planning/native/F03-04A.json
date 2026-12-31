@@ -1,6 +1,7 @@
 {
   "id":"F03-04A","title":"Enforce the exact ordered Option shell at collection destinations",
-  "phase":4,"required_phase_gate":"P3","status":"review","owner":"Lead","review_required":true,
+  "phase":4,"required_phase_gate":"P3","status":"completed","owner":"Lead","review_required":true,
+  "acceptance":"Independent ACCEPT for fb9749b plus f955287 and combined 7994247a1d617af524d7d2a8b3cfd261debaed06, no blockers. Both parent deltas preserved; seven collection operations share exact ordered Option shape verification. Fast-forwarded ni/alpha5-yni-integration to the validated SHA. Trusted symbol binding, Stage 6 and Alpha adoption remain separate.",
   "ci":"7994247a1d617af524d7d2a8b3cfd261debaed06 https://github.com/yom-lang/yom-lang/actions/runs/53051246871 passed Windows 164273930558, Linux 164273930897, comparison 164279533565. Integrated main 164273932282 skipped as expected.",
   "candidate":"fb9749b3fb11324eabfbf5adba9d88cabe8c7750; exact ordered slice match without cloning enum metadata.",
   "integrated_candidate":"7994247a1d617af524d7d2a8b3cfd261debaed06, parents f955287 and accepted 73e32ae. Clean YomYNI01 dedicated config and https://github.com/yom-lang/yom-lang/actions/runs/53051246871 launched; rerun F06 reference, native_plan, CLI and SDK alongside required commands.",
