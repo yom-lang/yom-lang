@@ -18,7 +18,8 @@ at `0395d4e` and isolated workspace validation at `d847f4b`. The
 [skill evaluation](../native-lab/png/SKILL-REPORT.md) records the packed
 dimensions workaround and remaining authoring gaps. Integrated into `ni/yni`
 at `51a95e3`. [YNI-07A](native/YNI-07A.json) concrete source-package results
-passed interface review and are in progress; YNI-07B covers nominal structs next.
+passed independent review and both hosts at `427dac4`; YNI-07B covers
+nominal structs next.
 
 **Parallel Phase 4:** [Native integration](native-integration.md) approved
 2026-12-30. [NI-01](native/NI-01.json) independently accepted on `ni/phase4`
