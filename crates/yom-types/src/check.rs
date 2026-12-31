@@ -1070,6 +1070,17 @@ pub struct EnumInfo {
     pub layout: Layout,
 }
 
+/// Reverse interner facts. Payloads are checker-local and interned before
+/// their enclosing specialization; only the projected tree crosses modules.
+#[derive(Clone, Copy, Debug)]
+enum BuiltinEnum {
+    Option(Type),
+    Result(Type, Type),
+    InputError,
+    Os(OsEnum),
+    JsonError,
+}
+
 /// Side tables produced by type checking for later HIR lowering.
 #[derive(Clone, Debug, Default)]
 pub struct TypeInfo {
@@ -1082,6 +1093,8 @@ pub struct TypeInfo {
     function_infos: Vec<(SymbolId, FunctionInfo)>,
     structs: Vec<StructInfo>,
     enums: Vec<EnumInfo>,
+    /// Symbol -> constructor and index into `enums`, retained at both exits.
+    builtin_enums: HashMap<SymbolId, (BuiltinEnum, usize)>,
     effective_contracts: HashMap<SymbolId, EffectiveContracts>,
     method_targets: Vec<(SourceSpan, SymbolId)>,
     protocol_functions: Vec<ProtocolPrimitiveFunction>,
@@ -1220,7 +1233,7 @@ impl TypeInfo {
     /// the only form in which an exported signature may cross from a
     /// bundled module into its importer.
     pub fn canonical_type_of(&self, ty: Type) -> Option<CanonicalType> {
-        canonical_type_of(ty, &self.enums)
+        canonical_type_of(ty, self)
     }
 
     /// Returns the resolved method target for a method call expression span.
@@ -1605,15 +1618,10 @@ struct TypeChecker<'a, 'm> {
     synthetic_enum_payloads: HashMap<SymbolId, Vec<Vec<Type>>>,
     /// Canonical payload type -> interned specialization symbol.
     option_intern: HashMap<Type, SymbolId>,
-    /// Interned specialization symbol -> canonical payload type.
-    option_payload_by_symbol: HashMap<SymbolId, Type>,
     /// Canonical ordered payload pair -> interned `Result[T, E]`
     /// specialization symbol. Order matters: `Result[int, string]`
     /// and `Result[string, int]` are distinct specializations.
     result_intern: HashMap<(Type, Type), SymbolId>,
-    /// Interned specialization symbol -> canonical ordered payload
-    /// pair. The success type may be `void` (a unit `Ok` variant).
-    result_pair_by_symbol: HashMap<SymbolId, (Type, Type)>,
     /// The one compiler-provided `InputError` enum symbol (ADR-020),
     /// interned on demand like the specializations above.
     input_error_symbol: Option<SymbolId>,
@@ -1721,9 +1729,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             nominal_names: HashMap::new(),
             synthetic_enum_payloads: HashMap::new(),
             option_intern: HashMap::new(),
-            option_payload_by_symbol: HashMap::new(),
             result_intern: HashMap::new(),
-            result_pair_by_symbol: HashMap::new(),
             input_error_symbol: None,
             os_enum_symbols: HashMap::new(),
             json_error_symbol: None,
@@ -2434,6 +2440,11 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             if let Some(&(_, copyable)) = layout_cache.get(&info.symbol) {
                 info.copyable = copyable;
             }
+        }
+        // Declared enums precede any pre-materialized builtins. All later
+        // interning only appends, so this is the sole index adjustment.
+        for (_, index) in self.info.builtin_enums.values_mut() {
+            *index += enum_infos.len();
         }
         enum_infos.append(&mut self.info.enums);
         self.info.enums = enum_infos;
@@ -7598,7 +7609,10 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     /// `Option[T]` specialization, else `None` (ordinary user enums and
     /// unknown symbols have no option payload).
     fn option_payload(&self, symbol: SymbolId) -> Option<Type> {
-        self.option_payload_by_symbol.get(&symbol).copied()
+        match self.info.builtin_enums.get(&symbol)? {
+            (BuiltinEnum::Option(payload), _) => Some(*payload),
+            _ => None,
+        }
     }
 
     /// Returns the payload type when `ty` is an `Option[T]` type.
@@ -7613,7 +7627,10 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     /// interned `Result[T, E]` specialization, else `None`. The
     /// success type is `void` exactly for the unit-`Ok` form.
     fn result_pair(&self, symbol: SymbolId) -> Option<(Type, Type)> {
-        self.result_pair_by_symbol.get(&symbol).copied()
+        match self.info.builtin_enums.get(&symbol)? {
+            (BuiltinEnum::Result(ok, err), _) => Some((*ok, *err)),
+            _ => None,
+        }
     }
 
     /// Returns the ordered payload pair when `ty` is a `Result[T, E]`
@@ -7804,6 +7821,23 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         Type::Enum(symbol)
     }
 
+    /// User generic instances also use `intern_synthetic_enum`, but never
+    /// acquire a builtin identity. Bind only after successful layout.
+    fn intern_builtin_enum(
+        &mut self,
+        kind: BuiltinEnum,
+        name: String,
+        variants: Vec<(String, u32, Vec<Type>)>,
+        span: SourceSpan,
+    ) -> Type {
+        let index = self.info.enums.len();
+        let ty = self.intern_synthetic_enum(name, variants, span);
+        if let Type::Enum(symbol) = ty {
+            self.info.builtin_enums.insert(symbol, (kind, index));
+        }
+        ty
+    }
+
     /// Interns the concrete `Option[payload]` specialization (ADR-016):
     /// each distinct canonical payload gets exactly one synthetic enum
     /// symbol past the resolution table, with `None` (tag 0) and
@@ -7833,7 +7867,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             return Type::Enum(symbol);
         }
         let name = format!("Option[{}]", self.display_with_nominal(payload));
-        let ty = self.intern_synthetic_enum(
+        let ty = self.intern_builtin_enum(
+            BuiltinEnum::Option(payload),
             name,
             vec![
                 ("None".to_owned(), 0, Vec::new()),
@@ -7843,7 +7878,6 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         );
         if let Type::Enum(symbol) = ty {
             self.option_intern.insert(payload, symbol);
-            self.option_payload_by_symbol.insert(symbol, payload);
         }
         ty
     }
@@ -7887,7 +7921,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         } else {
             vec![ok_ty]
         };
-        let ty = self.intern_synthetic_enum(
+        let ty = self.intern_builtin_enum(
+            BuiltinEnum::Result(ok_ty, err_ty),
             name,
             vec![
                 ("Ok".to_owned(), 0, ok_payload),
@@ -7897,7 +7932,6 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         );
         if let Type::Enum(symbol) = ty {
             self.result_intern.insert((ok_ty, err_ty), symbol);
-            self.result_pair_by_symbol.insert(symbol, (ok_ty, err_ty));
         }
         ty
     }
@@ -7917,7 +7951,12 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             .enumerate()
             .map(|(tag, name)| ((*name).to_owned(), tag as u32, Vec::new()))
             .collect();
-        let ty = self.intern_synthetic_enum("InputError".to_owned(), variants, span);
+        let ty = self.intern_builtin_enum(
+            BuiltinEnum::InputError,
+            "InputError".to_owned(),
+            variants,
+            span,
+        );
         if let Type::Enum(symbol) = ty {
             self.input_error_symbol = Some(symbol);
         }
@@ -7940,7 +7979,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             .enumerate()
             .map(|(tag, name)| ((*name).to_owned(), tag as u32, os_variant_payload(os, tag)))
             .collect();
-        let ty = self.intern_synthetic_enum(os.name().to_owned(), variants, span);
+        let name = os.name().to_owned();
+        let ty = self.intern_builtin_enum(BuiltinEnum::Os(os), name, variants, span);
         if let Type::Enum(symbol) = ty {
             self.os_enum_symbols.insert(os, symbol);
         }
@@ -7972,7 +8012,12 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 )
             })
             .collect();
-        let ty = self.intern_synthetic_enum("JsonError".to_owned(), variants, span);
+        let ty = self.intern_builtin_enum(
+            BuiltinEnum::JsonError,
+            "JsonError".to_owned(),
+            variants,
+            span,
+        );
         if let Type::Enum(symbol) = ty {
             self.json_error_symbol = Some(symbol);
         }
@@ -10319,11 +10364,64 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     }
 }
 
-/// Computes the canonical form of `ty` against one module's checked
-/// enum metadata (see [`TypeInfo::canonical_type_of`]). Compiler-known
-/// enums are recognized by variant shape (names, tags and payload
-/// arity), not by symbol number; anything else has no canonical form.
-fn canonical_type_of(ty: Type, enums: &[EnumInfo]) -> Option<CanonicalType> {
+/// Validate metadata against the interner, never infer identity from it.
+fn canonical_enum(symbol: SymbolId, types: &TypeInfo) -> Option<CanonicalType> {
+    let &(kind, index) = types.builtin_enums.get(&symbol)?;
+    let info = types.enums.get(index)?;
+    if info.symbol != symbol || info.template.is_some() {
+        return None;
+    }
+    let variants = &info.variants;
+    let matches = |tag: usize, name: &str, payload: &[Type]| {
+        variants.get(tag).is_some_and(|actual| {
+            let fields = actual.payload.iter().map(|field| field.ty);
+            actual.name == name
+                && actual.discriminant as usize == tag
+                && fields.eq(payload.iter().copied())
+        })
+    };
+    let valid = |names: &[&str], payload: &dyn Fn(usize) -> Vec<Type>| {
+        variants.len() == names.len()
+            && names
+                .iter()
+                .enumerate()
+                .all(|(i, name)| matches(i, name, &payload(i)))
+    };
+    match kind {
+        BuiltinEnum::Option(payload) => {
+            let shape = matches(0, "None", &[]) && matches(1, "Some", &[payload]);
+            if variants.len() != 2 || !shape {
+                return None;
+            }
+            let inner = types.canonical_type_of(payload)?;
+            Some(CanonicalType::Option(Box::new(inner)))
+        }
+        BuiltinEnum::Result(ok, err) => {
+            let success = (!ok.is_void()).then_some(ok);
+            let shape = matches(0, "Ok", success.as_slice()) && matches(1, "Err", &[err]);
+            if variants.len() != 2 || !shape {
+                return None;
+            }
+            Some(CanonicalType::Result(
+                Box::new(types.canonical_type_of(ok)?),
+                Box::new(types.canonical_type_of(err)?),
+            ))
+        }
+        BuiltinEnum::InputError => {
+            valid(&INPUT_ERROR_VARIANTS, &|_| Vec::new()).then_some(CanonicalType::InputError)
+        }
+        BuiltinEnum::JsonError => {
+            let shape = valid(&JSON_ERROR_VARIANTS, &json_error_variant_payload);
+            shape.then_some(CanonicalType::JsonError)
+        }
+        BuiltinEnum::Os(os) => {
+            let shape = valid(os.variants(), &|i| os_variant_payload(os, i));
+            shape.then_some(CanonicalType::Os(os))
+        }
+    }
+}
+
+fn canonical_type_of(ty: Type, types: &TypeInfo) -> Option<CanonicalType> {
     match ty {
         Type::Primitive(primitive) => Some(CanonicalType::Primitive(primitive)),
         Type::Arguments => Some(CanonicalType::Arguments),
@@ -10337,86 +10435,7 @@ fn canonical_type_of(ty: Type, enums: &[EnumInfo]) -> Option<CanonicalType> {
             )),
             ArrayElement::Struct(_) => None,
         },
-        Type::Enum(symbol) => {
-            let info = enums.iter().find(|info| info.symbol == symbol)?;
-            if info.template.is_some() {
-                return None;
-            }
-            let variant = |name: &str| info.variants.iter().find(|v| v.name == name);
-            if info.name == "InputError"
-                && info.variants.len() == INPUT_ERROR_VARIANTS.len()
-                && info.variants.iter().enumerate().all(|(tag, actual)| {
-                    actual.name == INPUT_ERROR_VARIANTS[tag]
-                        && actual.discriminant as usize == tag
-                        && actual.payload.is_empty()
-                })
-            {
-                return Some(CanonicalType::InputError);
-            }
-            if info.name == "JsonError"
-                && info.variants.len() == JSON_ERROR_VARIANTS.len()
-                && info.variants.iter().enumerate().all(|(tag, actual)| {
-                    actual.name == JSON_ERROR_VARIANTS[tag]
-                        && actual.discriminant as usize == tag
-                        && actual
-                            .payload
-                            .iter()
-                            .map(|field| field.ty)
-                            .collect::<Vec<_>>()
-                            == json_error_variant_payload(tag)
-                })
-            {
-                return Some(CanonicalType::JsonError);
-            }
-            for os in OsEnum::ALL {
-                if info.name == os.name()
-                    && info.variants.len() == os.variants().len()
-                    && info.variants.iter().enumerate().all(|(tag, actual)| {
-                        actual.name == os.variants()[tag]
-                            && actual.discriminant as usize == tag
-                            && actual
-                                .payload
-                                .iter()
-                                .map(|field| field.ty)
-                                .collect::<Vec<_>>()
-                                == os_variant_payload(os, tag)
-                    })
-                {
-                    return Some(CanonicalType::Os(os));
-                }
-            }
-            if info.name.starts_with("Option[")
-                && info.variants.len() == 2
-                && let (Some(none_variant), Some(some_variant)) = (variant("None"), variant("Some"))
-                && none_variant.payload.is_empty()
-                && some_variant.payload.len() == 1
-                && none_variant.discriminant == 0
-                && some_variant.discriminant == 1
-            {
-                return Some(CanonicalType::Option(Box::new(canonical_type_of(
-                    some_variant.payload[0].ty,
-                    enums,
-                )?)));
-            }
-            if info.name.starts_with("Result[")
-                && info.variants.len() == 2
-                && let (Some(ok_variant), Some(err_variant)) = (variant("Ok"), variant("Err"))
-                && ok_variant.payload.len() <= 1
-                && err_variant.payload.len() == 1
-                && ok_variant.discriminant == 0
-                && err_variant.discriminant == 1
-            {
-                let success = match ok_variant.payload.first() {
-                    Some(field) => canonical_type_of(field.ty, enums)?,
-                    None => CanonicalType::Primitive(Primitive::Void),
-                };
-                return Some(CanonicalType::Result(
-                    Box::new(success),
-                    Box::new(canonical_type_of(err_variant.payload[0].ty, enums)?),
-                ));
-            }
-            None
-        }
+        Type::Enum(symbol) => canonical_enum(symbol, types),
         Type::Struct(_) | Type::Error => None,
     }
 }
@@ -10764,5 +10783,70 @@ fn statement_always_returns(statement: &Stmt) -> bool {
             !arms.is_empty() && arms.iter().all(|arm| block_always_returns(&arm.body))
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod canonical_identity {
+    use super::*;
+
+    fn checked() -> TypeInfo {
+        let source = concat!(
+            "enum Maybe:\n    None\n    Some(int)\n",
+            "enum Outcome:\n    Ok(int)\n    Err(string)\n",
+            "fn inspect(a: Option[int], b: Result[int, string], c: InputError, ",
+            "d: JsonError, e: Termination) -> int:\n    return 0\n",
+        );
+        let file = yom_source::SourceFile::new(SourceId::from_index(0), "test.yom", source);
+        let lexed = yom_lexer::lex(&file);
+        assert!(lexed.diagnostics.is_empty());
+        let parsed = yom_parser::parse(&lexed.tokens);
+        assert!(parsed.diagnostics.is_empty());
+        let resolved = yom_resolve::resolve_module(&parsed.module);
+        assert!(resolved.diagnostics.is_empty());
+        let result = check_module(&parsed.module, &resolved.resolution);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        result.info
+    }
+
+    #[test]
+    fn display_renames_preserve_bindings_and_cannot_forge_them() {
+        let mut info = checked();
+        for name in [
+            "Option[int]",
+            "Result[int, string]",
+            "InputError",
+            "JsonError",
+            "Termination",
+        ] {
+            let symbol = info.enum_by_name(name).unwrap().symbol;
+            let ty = Type::Enum(symbol);
+            let key = info.canonical_type_of(ty).unwrap();
+            let (_, index) = info.builtin_enums[&symbol];
+            info.enums[index].name = "renamed".into();
+            assert_eq!(info.canonical_type_of(ty), Some(key));
+            info.enums[index].template = Some(symbol);
+            assert_eq!(info.canonical_type_of(ty), None);
+        }
+        let forgeries = [("Maybe", "Option[int]"), ("Outcome", "Result[int, string]")];
+        for (user, forged) in forgeries {
+            let item = info.enums.iter_mut().find(|e| e.name == user).unwrap();
+            item.name = forged.into();
+            let ty = Type::Enum(item.symbol);
+            assert_eq!(info.canonical_type_of(ty), None);
+        }
+    }
+
+    #[test]
+    fn genuine_binding_does_not_override_bad_metadata() {
+        let mut info = checked();
+        let option = info.enum_by_name("Option[int]").unwrap().symbol;
+        let result = info.enum_by_name("Result[int, string]").unwrap().symbol;
+        let (_, index) = info.builtin_enums[&option];
+        info.enums[index].variants[1].discriminant = 0;
+        assert_eq!(info.canonical_type_of(Type::Enum(option)), None);
+        let (_, index) = info.builtin_enums[&result];
+        info.enums[index].variants[1].payload[0].ty = Type::int();
+        assert_eq!(info.canonical_type_of(Type::Enum(result)), None);
     }
 }

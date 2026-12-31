@@ -1077,6 +1077,62 @@ fn canonical_forms_nest_in_result_and_option_and_reject_user_enums() {
 }
 
 #[test]
+fn canonical_identity_recursive_local_and_external() {
+    use CanonicalType::{Option as Optional, Primitive as Scalar, Result as Pair};
+
+    let option = |item| Optional(Box::new(item));
+    let result = |ok, err| Pair(Box::new(ok), Box::new(err));
+    let int = Scalar(Primitive::Int);
+    let string = Scalar(Primitive::String);
+    let buffer = Scalar(Primitive::Buffer);
+    let nested_buffer = result(option(buffer), int.clone());
+    let unit = result(Scalar(Primitive::Void), int.clone());
+    let forward = result(string.clone(), int.clone());
+    let reverse = result(int, string);
+    let cases = [
+        ("Result[Option[buffer], int]", nested_buffer),
+        ("Result[void, int]", unit),
+        ("Option[Result[string, int]]", option(forward.clone())),
+        ("Result[int, string]", reverse),
+        ("Result[string, int]", forward),
+    ];
+    let common = concat!(
+        "enum Color:\n    Red\n",
+        "fn local(value: Option[Color]) -> int:\n    return 0\n",
+    );
+    let probes = concat!(
+        "fn probe(a: Result[Option[buffer], int], b: Result[void, int], ",
+        "c: Option[Result[string, int]], d: Result[int, string], ",
+        "e: Result[string, int]) -> int:\n    return 0\n",
+    );
+    let local = expect_clean(&format!("{common}{probes}"));
+
+    // The second module has no local annotations for the positive cases.
+    // Its declared enum also shifts every pre-materialized metadata index.
+    let (module, resolved) = parse_and_resolve(common);
+    let span = spans_of(common, "local")[0];
+    let materialize: Vec<_> = cases.iter().map(|(_, key)| (key.clone(), span)).collect();
+    let checked = check_module_with_external_canonical(
+        &module,
+        &resolved.resolution,
+        &HashMap::new(),
+        &materialize,
+    );
+    assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+    for info in [local.info, checked.info] {
+        let mut keys = HashSet::new();
+        for (name, expected) in &cases {
+            let symbol = info.enum_by_name(name).unwrap().symbol;
+            let key = info.canonical_type_of(Type::Enum(symbol)).unwrap();
+            assert_eq!(&key, expected, "{name}");
+            assert!(keys.insert(key), "duplicate identity for {name}");
+        }
+        let user = info.enum_by_name("Option[Color]").unwrap();
+        assert_eq!(info.canonical_type_of(Type::Enum(user.symbol)), None);
+    }
+}
+
+#[test]
 fn canonical_materialization_round_trips_into_annotations() {
     // Materialize every OS enum (one nested in a Result) before
     // checking a module that never mentions EnvError/ProcessError.
