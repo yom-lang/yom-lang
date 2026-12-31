@@ -1,5 +1,6 @@
 {
-  "id":"F01-03","title":"Paired verifier and output memory measurement protocol","status":"in_progress","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "id":"F01-03","title":"Paired verifier and output memory measurement protocol","status":"review","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "handoff":"743fb7d: desk replay 01c/d and 11a-c; ratios 1/1.09/0.05 and 2/2/0. No performance measurements claimed.",
   "evidence":["Independent interface ACCEPT c3d4fc7; ready then dispatched to lane B."],
   "specifications":["planning/native/foundation/execution.md","planning/native/foundation/F01.md","planning/native/foundation/F11.md"],
   "scope":["B: design raw records, units, pairing, noise and missing data rules on ni/yni."],

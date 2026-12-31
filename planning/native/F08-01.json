@@ -1,5 +1,6 @@
 {
-  "id":"F08-01","title":"Public names and editor query expectations","status":"in_progress","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "id":"F08-01","title":"Public names and editor query expectations","status":"review","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "handoff":"743fb7d: desk comparison of lexer tables, SDK, native descriptor, pipeline and query loaders for 08a and 10a-c.",
   "evidence":["Independent interface ACCEPT c3d4fc7; ready then dispatched to lane D."],
   "specifications":["planning/native/foundation/execution.md","planning/native/foundation/F08.md","planning/native/foundation/F10.md"],
   "scope":["D: design keyword and editor parity matrix on ni/yni."],

@@ -1,5 +1,6 @@
 {
-  "id":"F12-04","title":"Instrumented PNG stack and fault injection protocol","status":"in_progress","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "id":"F12-04","title":"Instrumented PNG stack and fault injection protocol","status":"review","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "handoff":"743fb7d: desk trace 12c per-object compilation and stage-specific provider cleanup; instrumentation remains proposed.",
   "evidence":["Independent interface ACCEPT c3d4fc7; ready then dispatched to lane F."],
   "specifications":["planning/native/foundation/execution.md","planning/native/foundation/F12.md","planning/native/foundation/F09.md"],
   "scope":["F: ni/yni design for isolated full-stack instrumentation and failure accounting."],
