@@ -27,9 +27,10 @@ and validate reserved names, cycles and conflicting inherited signatures.
 concrete structs, validate method signatures and reject conflicts.
 [P4.06](phase-04/P4.06.json) bounds and bound-driven method dispatch passed
 independent review through `b299b28`. Generic struct implementations and
-structural overlap checks are under review at `b56e692`. The focused suite
-passed 36 driver trait tests, including direct and bound calls, mutable
-receivers, nested targets and concrete specializations.
+structural overlap checks are under review through `964157b`. The workspace
+gate and 37 release trait tests passed, including direct and bound calls,
+mutable receivers, nested targets and concrete specializations. A concrete
+leaf no longer consumes a level of the 64-level generic proof budget.
 
 **Windows first:** use this workstation's native VS Code, ordinary PowerShell
 and per-user `%LOCALAPPDATA%\Programs\Yom\bin\yom.exe` layout as the reference
