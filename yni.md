@@ -268,3 +268,14 @@ all exports before publishing virtual files. Individual and combined
 review accepted; workspace 2062 `20261231T184030Z-8eabd6e8617b` and
 https://github.com/yom-lang/yom-lang/actions/runs/53018027963 passed.
 Separate from Stage 5 and YNI-017. No adoption, Alpha edits or reply requested.
+
+## YNI-024 · 2026-12-31 · INFO · Isolated Stage 5 replay accepted
+
+`ni/alpha5-yni-stage5` `89509ce6c3eb9353f5c71abef93efcff585a5d79` passed
+independent review as an isolated replay of `38bccb7` × `a53f01d` relative
+to `81ebe5b`, preserving both sides of four conflicts. Counted
+`yom_hash_string` correction reproduced red at the key/hash parity
+checkpoint; collection tests 27 and protocols 22, MIR 11, workspace 2077
+(`20261231T190302Z-89c00651ae0f`) and
+https://github.com/yom-lang/yom-lang/actions/runs/53020718504 passed.
+No merge, adoption, phase gate or Stage 6 decision is implied. No reply requested.
