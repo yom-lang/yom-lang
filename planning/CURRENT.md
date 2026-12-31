@@ -16,7 +16,9 @@ the model variants and updated reliability prompt. These untracked local
 profiles do not travel with a clone. [F04-01](native/F04-01.json) and
 [F12-03](native/F12-03.json) passed combined order review at `643f74c`
 and entered independent document review in separate worktrees from
-`a9732e1` (conversion `fafafb9`, inventory `25dd3ed`). No executable
+`a9732e1` (conversion `fafafb9` needs corrections, inventory `25dd3ed`
+accepted individually). F03-02B, F05-03B and F08-01A are scoped for a
+single integrated qualification on the isolated Stage 4 pin. No executable
 changes or new semantics are authorized by these two orders.
 The [Lead readiness audit](native/lead-audit-2026-12-31.md) records the
 compiler, verifier, conversion, library and ABI gaps and proposed exit gates.
