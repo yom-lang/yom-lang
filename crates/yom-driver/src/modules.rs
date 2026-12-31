@@ -4376,7 +4376,10 @@ mod tests {
             .expect("defining file in source map");
         let defining_id = defining_file.id();
         assert!(
-            defining_file.name().replace('\\', "/").ends_with("arithmetic/src/lib.yom"),
+            defining_file
+                .name()
+                .replace('\\', "/")
+                .ends_with("arithmetic/src/lib.yom"),
             "{label}: defining file {}",
             defining_file.name()
         );
@@ -4405,7 +4408,10 @@ mod tests {
             assert_eq!(trap_blocks.len(), 1, "{label}: one postcondition trap");
             let trap_span = area.blocks[trap_blocks[0]].terminator.span;
             assert_eq!(trap_span.file(), defining_id, "{label}: MIR trap file");
-            let trap_file = analysis.sources.file(trap_span.file()).expect("MIR trap file exists");
+            let trap_file = analysis
+                .sources
+                .file(trap_span.file())
+                .expect("MIR trap file exists");
             let trap_position = trap_file.line_column(trap_span.start());
             assert_eq!(
                 (trap_position.line, trap_position.column),
@@ -4461,7 +4467,11 @@ mod tests {
             built.diagnostics
         );
         assert!(!built.internal, "{label}: build internal");
-        assert_eq!(built.artifact, Some(executable.clone()), "{label}: artifact");
+        assert_eq!(
+            built.artifact,
+            Some(executable.clone()),
+            "{label}: artifact"
+        );
         let mut command = Command::new(&executable);
         if negative {
             command.env_remove("YOM_CONTRACT_DETAILS");
