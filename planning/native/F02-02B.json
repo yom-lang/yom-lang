@@ -1,5 +1,6 @@
 {
-  "id":"F02-02B","phase":4,"required_phase_gate":"P3","status":"ready","title":"Reconcile Alpha project routing and native verification on the disposable candidate","owner":"Lead","review_required":true,
+  "id":"F02-02B","phase":4,"required_phase_gate":"P3","status":"in_progress","title":"Reconcile Alpha project routing and native verification on the disposable candidate","owner":"Lead","review_required":true,
+  "dispatch":"Ready bf8c131 then dispatched one builder on ni/alpha5-yni. Lead retains exclusive YomYNI01 validation.",
   "interface":"Combined design ACCEPT at 144155d. P3 approved and all dependencies completed. Push isolated candidate before manual dual-host dispatch.",
   "base":"896f42f","alpha":"cc7c62c","dependencies":["F02-02A","F03-02A","F05-03A"],
   "specifications":["planning/native/foundation/F02.md","planning/native/foundation/execution.md","planning/native/foundation/identity-alpha-delta.md §6","docs/ADR-032.md","docs/ADR-034.md","docs/ADR-036.md","docs/ADR-038.md","docs/ADR-039.md","Alpha docs/CONTRACTS.md"],
