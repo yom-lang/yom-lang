@@ -4216,6 +4216,7 @@ mod tests {
                 result_symbol: None,
                 targets: HashMap::new(),
                 constructors: HashMap::new(),
+                collection_calls: HashMap::new(),
                 locals: Vec::new(),
                 span: span(),
                 call_span: span(),
