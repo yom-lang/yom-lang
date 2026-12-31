@@ -1,5 +1,6 @@
 {
-  "id":"F02-01A","title":"Reconcile Alpha 5 checking and proof-limit changes before G1","phase":4,"required_phase_gate":"P3","status":"review","dependencies":["F02-01"],"base":"4d6cc12","alpha":"859ec98","owner":"Lead","review_required":true,
+  "id":"F02-01A","title":"Reconcile Alpha 5 checking and proof-limit changes before G1","phase":4,"required_phase_gate":"P3","status":"completed","dependencies":["F02-01"],"base":"4d6cc12","alpha":"859ec98","owner":"Lead","review_required":true,
+  "acceptance":"Independent delivery ACCEPT ad53031. Lead accepts the pinned desk overlay; integrated execution and G1 approval remain outstanding.",
   "handoff":"Desk validation: 11 then 3 changed files traced. Both pinned simulations conflict only in pipeline.rs; see overlay §0. Lead aligned mixed fixture with arithmetic and its branch-2 removal. No integrated run.",
   "revision":"f22c51c changes requested; corrected exact fixture routing and assertions, preserved depth cases, diagnostic messages and G1 selection/coherence evidence. Returned for review.",
   "evidence":["Independent interface ACCEPT d8fcaea; ready then dispatched to lane C."],

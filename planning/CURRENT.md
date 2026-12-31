@@ -31,11 +31,12 @@ passed remote tests and independent review at `392047b` (arithmetic only).
 at `4d6cc12`; all three preparations rejected the `/MD` control.
 C passed independent design review at `809071b`, completing all six opening
 slices. The [Alpha delta overlay](native/foundation/identity-alpha-delta.md)
-is back in review at `ad53031`. Alpha `0baad4a` changes planning only since `859ec98`;
+passed independent review at `ad53031`. Alpha `0baad4a` changes planning only since `859ec98`;
 its simulation with `4d6cc12` still conflicts only in `pipeline.rs`.
 The [per-child measurement collector](native/F01-04B.json) passed interface
 review at `0967bac`, all 10 remote Linux controls and [both CI hosts](https://github.com/yom-lang/yom-lang/actions/runs/52922152163)
 at `484623a`. Independent implementation review passed; paired collection remains outstanding.
+Next compiler correction: [pending generic contract selector relocation](native/F05-03A.json).
 
 [YNI-01](native/YNI-01.json) mixed native
 signatures passed Linux and Windows qualification and independent review.
