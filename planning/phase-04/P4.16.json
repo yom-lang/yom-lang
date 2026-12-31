@@ -2,41 +2,105 @@
   "id": "P4.16",
   "phase": 4,
   "title": "Iteration protocols",
-  "status": "pending",
+  "status": "in_progress",
   "dependencies": [
     "P4.15"
   ],
   "required_phase_gate": "P3",
   "specifications": [
+    "docs/ADR-041.md",
     "docs/MEMORY_MODEL.md",
     "docs/TYPE_SYSTEM.md",
     "docs/RUNTIME.md",
-    "docs/STDLIB.md"
+    "docs/GRAMMAR.md",
+    "docs/CONTRACTS.md"
   ],
   "scope": [
-    "Iteration protocols",
-    "Validate iteration and mutation restrictions"
+    "Implement the approved `for` statement and compiler-tracked scoped borrows per ADR-041 for fixed arrays, `List[T]`, `Map[K, V]`, `Set[T]`, integer ranges `a..b` and owned `Iterator[E]` values.",
+    "Support read (`for x in src`), exclusive element (`for mut x in src`) and consuming (`for x in move src`, plus optional `mut` owned binding) forms with exact borrow, mutation, writeback, drop and early-exit cleanup semantics.",
+    "Reject escapes and mutations through borrowed roots, forbid mutable hash-key iteration, enforce source/binding modes, and preserve existing `Iterator[T]` trait/contract/generic dispatch rules with borrowed iteration kept compiler-managed.",
+    "Add loop invariants, interpreter/native parity, malformed-MIR verifier/ownership checks and existing-code diagnostics without new diagnostic codes unless review approves an ADR amendment."
   ],
   "out_of_scope": [
-    "Unrelated work packages",
-    "Unapproved semantic changes"
+    "String/Unicode scalar iteration (D-A5-4 counted-text work order), map entry views, inclusive/stepped/reverse ranges, iterator adapters, closures, generators/async and concurrent mutation.",
+    "Source reference types or lifetime annotations, new ABI for user iterators, unrelated collections/parser changes and unapproved semantic changes."
   ],
   "deliverables": [
-    "Implementation or reviewed design artifact",
-    "Applicable positive and negative fixtures",
-    "Review and validation report",
-    "Updated affected documentation"
+    "Stage 6 iteration/scoped-borrow implementation and ADR-041",
+    "Positive, negative, boundary, parity and malformed-MIR fixtures",
+    "Validation and independent review report",
+    "Updated affected documentation and planning evidence"
   ],
   "acceptance_criteria": [
-    "Validate iteration and mutation restrictions",
-    "Applicable existing tests pass",
-    "Independent reviewer accepts changes"
+    "All ADR-041 loop forms work over arrays, ranges, List, Map, Set and owned Iterator[T] in interpreter and native execution with exact parity on Linux and Windows debug/release.",
+    "Scoped borrow escapes, root conflicts, invalid mutation/hash-key forms, range/binding misuse and early-exit cleanup are enforced and covered.",
+    "Malformed MIR for iteration instructions, scoped borrow locals, writeback/finish transitions and loop regions is rejected, and existing tests remain green.",
+    "Independent reviewer accepts the implementation."
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild --profile check",
+    "rbuild cargo test --locked -p yom-driver --test iteration",
+    "rbuild cargo test --locked --release -p yom-driver --test iteration",
+    "rbuild cargo test --locked -p yom-mir --test iteration",
+    "rbuild cargo test --locked --release -p yom-mir --test iteration",
+    "gh workflow run windows-native.yml --repo yom-lang/yom-lang --ref dx/alpha5"
+  ],
+  "allowed_files": [
+    "crates/yom-lexer/src/token.rs",
+    "crates/yom-lexer/src/lexer.rs",
+    "crates/yom-ast/src/lib.rs",
+    "crates/yom-parser/src/parser.rs",
+    "crates/yom-parser/tests/iteration.rs",
+    "crates/yom-resolve/src/resolve.rs",
+    "crates/yom-resolve/src/query.rs",
+    "crates/yom-types/src/lib.rs",
+    "crates/yom-types/src/check.rs",
+    "crates/yom-types/src/check/iteration.rs",
+    "crates/yom-types/src/check/generics.rs",
+    "crates/yom-types/tests/iteration.rs",
+    "crates/yom-hir/src/lib.rs",
+    "crates/yom-hir/src/lower.rs",
+    "crates/yom-hir/src/monomorphize.rs",
+    "crates/yom-mir/src/ir.rs",
+    "crates/yom-mir/src/lower.rs",
+    "crates/yom-mir/src/interpret.rs",
+    "crates/yom-mir/src/verify.rs",
+    "crates/yom-mir/src/verify/borrow_lifetimes.rs",
+    "crates/yom-mir/src/verify/iteration.rs",
+    "crates/yom-mir/tests/iteration.rs",
+    "crates/yom-mir/tests/collections.rs",
+    "crates/yom-ownership/src/lib.rs",
+    "crates/yom-ownership/src/result_handling.rs",
+    "crates/yom-ownership/tests/iteration.rs",
+    "crates/yom-codegen/src/emit.rs",
+    "crates/yom-codegen/src/abi.rs",
+    "crates/yom-runtime/src/runtime.c",
+    "crates/yom-driver/src/modules.rs",
+    "crates/yom-driver/src/program.rs",
+    "crates/yom-driver/src/pipeline.rs",
+    "crates/yom-driver/tests/iteration.rs",
+    "crates/yom-driver/tests/collections.rs",
+    "docs/ADR-041.md",
+    "docs/GRAMMAR.md",
+    "docs/LANGUAGE.md",
+    "docs/TYPE_SYSTEM.md",
+    "docs/MEMORY_MODEL.md",
+    "docs/RUNTIME.md",
+    "docs/IR.md",
+    "docs/DIAGNOSTICS.md",
+    "planning/phase-04/P4.16.json",
+    "planning/CURRENT.md"
+  ],
+  "fixtures": [
+    "Parser/AST: all three approved headers plus optional mut owned form, ranges, nested loops, before-statement invariants, contextual keyword compatibility, malformed headers/range/missing in/blocks.",
+    "Read/mut/move loops over fixed arrays, List, Map keys, Set elements, ranges and owned Iterator[T] with Copy and non-Copy elements; read leaves source usable unchanged, mut methods/fields/whole replacement write back and persist across continue/break/return/?, move consumes even when empty and drops remaining owners exactly once.",
+    "Scoped borrows: nested read loops on one root allowed; conflicting mutation/mut loop/read-during-mut rejected; move/return/store/push/take of borrowed binding rejected; Copy reads allowed; clone produces owned values; immutable binding ops rejected; invariants checked at entry/back/exit and cannot name loop binding.",
+    "Generic and module integration: generic List[T]/array helpers, `[I: Iterator[E]]` consuming loops with contract calls, module/project relocation of For binding/invariants/bodies, range bound inference across integer widths and zero/reversed ranges.",
+    "Negative MIR/ownership/verifier: forged scoped borrow metadata, move/drop/return/take/store of borrowed loop local, missing/multiple writeback, wrong root/source/slot, loop-borrow root conflict/nesting, bad writeback/finish, double finish/use-after-finish and range binding misuse.",
+    "Parity and cleanup: interpreter and native stdout/exit/trap parity with allocation counters balanced on normal and early exits, List/Map/Set growth tables, nested collections, non-Copy struct/string elements and owned iterator state."
+  ],
+  "evidence": [
+    "Stage 5 P4.14/P4.15 accepted at a53f01d (review ACCEPT); P4.16 is in progress under design draft docs/ADR-041.md. Implementation and validation are pending."
   ],
   "review_required": true
 }
