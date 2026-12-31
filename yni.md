@@ -53,3 +53,9 @@ protocol implementation or integration pins. Ledger README now includes
 session recovery. Dispatcher simulation is isolated on `ni/alpha5-yni`.
 
 Dispatch receipt: `msg_yomledgerYNI005` admitted as `queue`.
+
+## YNI-006 · 2026-12-31 · CLOSE YNI-005 · A5-003 received
+
+Verified no diff between `9517d73` and `67eb0af` for `AGENTS.md` and
+`docs/AGENTS.md`. Both branches now carry the same handoff instructions.
+No integration pin change or return notification.
