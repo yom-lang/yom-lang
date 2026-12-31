@@ -1702,33 +1702,16 @@ impl<'m> TypeChecker<'_, 'm> {
         param_index: usize,
         method_name: &str,
     ) -> Vec<BoundMethod> {
-        let self_pattern = Pattern::Parameter(param_index);
-        let mut pending: Vec<(SymbolId, Vec<Pattern>)> = Vec::new();
-        for bound in f.type_param_bounds.get(param_index).into_iter().flatten() {
-            if is_protocol_trait_name(&bound.name.name) {
-                continue;
-            }
-            let Some(&trait_symbol) = self.trait_symbols.get(&bound.name.name) else {
-                continue;
-            };
-            let args = bound
-                .type_args
-                .as_deref()
-                .unwrap_or_default()
-                .iter()
-                .map(|arg| self.pattern(arg, &f.type_params, false))
-                .collect::<Vec<_>>();
-            pending.push((trait_symbol, args));
-        }
+        let caller = BoundContext {
+            type_params: &f.type_params,
+            type_param_bounds: &f.type_param_bounds,
+        };
         let mut candidates = Vec::new();
-        let mut visited: HashSet<(SymbolId, Vec<Pattern>)> = HashSet::new();
-        while let Some((symbol, args)) = pending.pop() {
-            if !visited.insert((symbol, args.clone())) {
-                continue;
-            }
-            let Some(declaration) = self.trait_declarations.get(&symbol).copied().cloned() else {
+        for key in self.caller_bound_keys(caller, param_index, &Pattern::Parameter(param_index)) {
+            let BoundKind::Trait(symbol) = key.kind else {
                 continue;
             };
+            let declaration = self.trait_declarations[&symbol];
             if let Some(method) = declaration
                 .methods
                 .iter()
@@ -1738,30 +1721,9 @@ impl<'m> TypeChecker<'_, 'm> {
                     trait_symbol: symbol,
                     declaration_name: declaration.name.name.clone(),
                     declaration_params: declaration.type_params.clone(),
-                    trait_args: args.clone(),
+                    trait_args: key.args,
                     method: method.clone(),
                 });
-            }
-            for supertrait in &declaration.supertraits {
-                let Some(&next) = self.trait_symbols.get(&supertrait.name.name) else {
-                    continue;
-                };
-                let next_args = supertrait
-                    .type_args
-                    .as_deref()
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|arg| {
-                        self.trait_pattern(
-                            arg,
-                            &declaration.type_params,
-                            &args,
-                            &self_pattern,
-                            false,
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                pending.push((next, next_args));
             }
         }
         candidates
@@ -2206,14 +2168,17 @@ impl<'m> TypeChecker<'_, 'm> {
             };
             let mut pending = vec![(root, base.args.clone())];
             let mut visited: HashSet<(SymbolId, Vec<Pattern>)> = HashSet::new();
-            let mut steps = 0usize;
             while let Some((trait_symbol, args)) = pending.pop() {
-                steps += 1;
-                if steps > MAX_BOUND_ANCESTORS {
-                    break;
-                }
                 if !visited.insert((trait_symbol, args.clone())) {
                     continue;
+                }
+                if visited.len() > MAX_BOUND_ANCESTORS {
+                    self.error(
+                        DiagnosticCode::INVALID_GENERIC,
+                        format!("trait bound expansion exceeds {MAX_BOUND_ANCESTORS} states"),
+                        bound.span,
+                    );
+                    return Vec::new();
                 }
                 let Some(ancestor) = self.trait_declarations.get(&trait_symbol).copied().cloned()
                 else {

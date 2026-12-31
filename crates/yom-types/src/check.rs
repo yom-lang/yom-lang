@@ -1926,6 +1926,11 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.trait_declarations.insert(symbol, declaration);
             }
         }
+        // A cyclic declaration graph can produce infinitely many distinct
+        // substitutions (Loop[T] extends Loop[Option[T]]).
+        if self.report_supertrait_cycles(module) {
+            return;
+        }
         // Display names are available before trait signatures and any
         // field/payload types resolve, so diagnostics always show user names.
         for (name, symbol) in &self.struct_symbols {

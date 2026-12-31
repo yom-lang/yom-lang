@@ -211,7 +211,6 @@ impl<'m> TypeChecker<'_, 'm> {
                 self.validate_supertrait_reference(declaration, supertrait);
             }
         }
-        self.report_supertrait_cycles(module);
         for declaration in &module.traits {
             self.report_conflicting_inherited_methods(declaration);
         }
@@ -277,7 +276,7 @@ impl<'m> TypeChecker<'_, 'm> {
         }
     }
 
-    fn report_supertrait_cycles(&mut self, module: &Module) {
+    pub(super) fn report_supertrait_cycles(&mut self, module: &Module) -> bool {
         let mut ordered: Vec<SymbolId> = Vec::with_capacity(module.traits.len());
         let mut graph: HashMap<SymbolId, Vec<SymbolId>> = HashMap::new();
         for declaration in &module.traits {
@@ -302,7 +301,7 @@ impl<'m> TypeChecker<'_, 'm> {
             let mut stack: Vec<(SymbolId, usize)> = vec![(start, 0)];
             let mut path: Vec<SymbolId> = vec![start];
             while let Some(&(node, edge_index)) = stack.last() {
-                let edges = graph.get(&node).cloned().unwrap_or_default();
+                let edges = &graph[&node];
                 if edge_index >= edges.len() {
                     state.insert(node, 2);
                     stack.pop();
@@ -357,6 +356,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 }
             }
         }
+        !reported.is_empty()
     }
 
     fn report_conflicting_inherited_methods(&mut self, declaration: &yom_ast::TraitDecl) {

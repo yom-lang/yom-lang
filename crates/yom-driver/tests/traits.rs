@@ -201,8 +201,10 @@ fn trait_supertraits_detect_cycles_and_conflicting_signatures() {
     assert_eq!(codes(&cycle), ["E2028"]);
     assert!(cycle.diagnostics[0].message.contains("supertrait cycle"));
 
-    let generic_cycle =
-        checked("trait Loop[T] extends Loop[Option[T]]:\n    fn value(self) -> T\n");
+    let generic_cycle = checked(concat!(
+        "trait Loop[T] extends Loop[Option[T]]:\n    fn value(self) -> T\n",
+        "fn read[T: Loop[int]](x: T) -> int:\n    return x.value()\n",
+    ));
     assert_eq!(codes(&generic_cycle), ["E2028"]);
     assert!(
         generic_cycle.diagnostics[0]
@@ -1024,6 +1026,22 @@ fn impl_coherence_shares_one_substitution_across_the_header() {
             );
         }
     }
+}
+
+#[test]
+fn inherited_method_lookup_deduplicates_diamonds_in_bound_order() {
+    let source = concat!(
+        "trait Base[A]:\n    fn get(self) -> A\n",
+        "trait Left extends Base[int]:\n    fn left(self) -> int\n",
+        "trait Right extends Base[int]:\n    fn right(self) -> int\n",
+        "trait Other:\n    fn get(self) -> int\n",
+        "fn read[T: Left + Right](x: T) -> int:\n    return x.get()\n",
+    );
+    let result = checked(source);
+    assert!(!result.has_errors(), "{:?}", result.diagnostics);
+    let ambiguous = checked(&source.replace("Left + Right", "Left + Right + Other"));
+    assert_eq!(codes(&ambiguous), ["E2031"]);
+    assert!(ambiguous.diagnostics[0].message.ends_with("Base, Other"));
 }
 
 #[test]
