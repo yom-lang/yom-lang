@@ -1,0 +1,17 @@
+{
+  "id":"F03-04A","title":"Enforce the exact ordered Option shell at collection destinations",
+  "phase":4,"required_phase_gate":"P3","status":"pending","owner":"Lead","review_required":true,
+  "base":"efc386c1bbb905839068befabf4f603af9340687","alpha":"a53f01d5fd72bae81eef6a1b83f0a53ea4bcf991",
+  "dependencies":["INT-01","F01-01","F02-01","F02-04A","F03-03A","F07-01A"],
+  "specifications":["planning/native/foundation/{F03,identity,execution,dispatch}.md","docs/{ADR-012,ADR-040,CONTRACTS,ADR-002}.md","crates/yom-types/src/check.rs canonical_enum"],
+  "scope":["F03 step 2, 03a structural subset. Separate ni/identity-hardening only. The common check_option_shell looks up variants by name anywhere, unlike the checker interner. Require exactly two in canonical order for all seven collection operations. Preserve all other checks, including current name guard pending independent trusted-symbol work."],
+  "allowed_files":["crates/yom-mir/src/verify/collections.rs","crates/yom-mir/tests/collections.rs"],
+  "inputs":["Existing hand-MIR List[string].pop fixture with Option[string] enum symbol 1. check_option_shell(dest_ty,payload,span,op) unchanged."],
+  "outputs":["Only ordered None tag 0 with no fields then Some tag 1 with exactly one field of expected payload type passes structural check. Otherwise existing canonical shell INVALID_MIR (E9000) at operation span; no VerifiedMir, so no emission."],
+  "fixtures":["Extend collection_option_destination_must_be_canonical_shell; valid unchanged control, existing user/custom negatives. Separately append unit Other tag 2; swap variant positions retaining names/tags/payload. Both remain valid general enum layouts but must fail with existing 'is not the canonical' Option diagnostic at sp(). Test both mutations independently; preserve existing controls."],
+  "deliverables":["Test-only red commit before production edits. After Lead confirms remote red, replace name searches with exact two-element ordered match in existing helper; avoid cloning enum metadata on this path. No new dependencies or extra traversals."],
+  "out_of_scope":["Not trusted Option identity: identical metadata under another symbol still needs separate checker-backed verification across all entry points. No general enum ordering change, new semantics, ABI, Alpha edits, G1 closure or value-wave dependency."],
+  "acceptance_criteria":["Reproduce acceptance of malformed shell on base. Both mutations reject after fix, valid program and all previous checks preserved. Independent review and exact combined qualification. Reconcile Stage 6 changes elsewhere in same file under INT-02 before Alpha adoption."],
+  "validation_commands":["rbuild cargo test --locked -p yom-mir --test collections collection_option_destination","rbuild","rbuild cargo test --locked -p yom-mir -p yom-ownership -p yom-codegen","rbuild cargo test --locked --release -p yom-driver --test collections --test protocols","rbuild --profile check","windows-native.yml Linux, Windows and comparison on exact SHA"],
+  "rollback":"Revert both commits together; retain efc386c. Lead owns YomYNI01 sync and validation exclusively."
+}
