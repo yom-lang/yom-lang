@@ -1,5 +1,6 @@
 {
-  "id":"F01-01","title":"CLI and SDK historical baseline runner","status":"pending","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "id":"F01-01","title":"CLI and SDK historical baseline runner","status":"in_progress","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "evidence":["Independent interface ACCEPT c3d4fc7; ready then dispatched to Lead."],
   "specifications":["planning/native/foundation/execution.md","planning/native/foundation/F01.md","planning/native/foundation/audit-v1.md","planning/native/lead-audit-2026-12-31.md"],
   "scope":["A: ni/yni CLI check and SDK validation only. Lead owns workflow."],
   "out_of_scope":["Editor, runtime, production changes, full F01 step 1 acceptance."],

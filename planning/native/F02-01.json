@@ -1,5 +1,6 @@
 {
-  "id":"F02-01","title":"Reconcile project identity with native verification","status":"pending","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "id":"F02-01","title":"Reconcile project identity with native verification","status":"in_progress","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "evidence":["Independent interface ACCEPT c3d4fc7; ready then dispatched to lane C."],
   "specifications":["planning/native/foundation/execution.md","planning/native/foundation/F02.md","planning/native/foundation/F03.md","planning/native/foundation/F05.md","docs/ADR-032.md","docs/ADR-039.md"],
   "scope":["C: design one ni/yni integration path for project identity, grants, loans, drops and clauses."],
   "out_of_scope":["Branch merge, production edits, claims of integrated acceptance."],

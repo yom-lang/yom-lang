@@ -6,7 +6,8 @@ compiler, verifier, conversion, library and ABI gaps and proposed exit gates.
 The [15 foundation work orders](native/foundation/README.md) and
 [parallel delivery board](native/foundation/dispatch.md) group related fixes,
 define independent lanes and specify integration gates. Six opening slices
-pending re-review after interface corrections: [A baseline](native/F01-01.json),
+passed independent interface review at `c3d4fc7` and are in progress:
+[A baseline](native/F01-01.json),
 [B measurements](native/F01-03.json), [C Alpha 5 reconciliation](native/F02-01.json),
 [D names](native/F08-01.json), [E portability](native/F12-01.json) and
 [F instrumentation](native/F12-04.json). Alpha 5 `1918f5d` introduces project

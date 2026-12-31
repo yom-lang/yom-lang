@@ -1,5 +1,6 @@
 {
-  "id":"F01-03","title":"Paired verifier and output memory measurement protocol","status":"pending","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "id":"F01-03","title":"Paired verifier and output memory measurement protocol","status":"in_progress","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "evidence":["Independent interface ACCEPT c3d4fc7; ready then dispatched to lane B."],
   "specifications":["planning/native/foundation/execution.md","planning/native/foundation/F01.md","planning/native/foundation/F11.md"],
   "scope":["B: design raw records, units, pairing, noise and missing data rules on ni/yni."],
   "out_of_scope":["Code, timing claims, production counters, workflow edits."],
