@@ -4,15 +4,15 @@ use std::collections::HashMap;
 
 use yom_ast::{
     Block, ContractClause, ContractKind, EnumDecl, Expr, ExprKind, Function, Ident, Module, Stmt,
-    StmtKind, StructDecl, Test, TraitDecl,
+    StmtKind, StructDecl, Test, TraitDecl, TypeExpr,
 };
 use yom_diagnostics::{Diagnostic, DiagnosticCode, RelatedDiagnostic, Severity};
 use yom_source::SourceSpan;
 
 use crate::scope::ScopeStack;
 use crate::symbol::{
-    ExternalFunction, ImportedModule, ModuleExport, Resolution, ResolvedImport, SymbolId,
-    SymbolKind,
+    ExternalFunction, ImportedModule, ModuleExport, ModuleExportKind, Resolution, ResolvedImport,
+    SymbolId, SymbolKind,
 };
 
 /// Built-in functions predeclared in the module scope.
@@ -527,6 +527,13 @@ impl Resolver {
         }
         for implementation in &module.impls {
             self.check_type_params(&implementation.type_params);
+            for bounds in &implementation.type_param_bounds {
+                for bound in bounds {
+                    self.resolve_type_expr(bound);
+                }
+            }
+            self.resolve_type_expr(&implementation.trait_ref);
+            self.resolve_type_expr(&implementation.target);
             if let Some(symbol) = self.scopes.lookup(&implementation.trait_ref.name.name)
                 && self
                     .resolution
@@ -704,16 +711,18 @@ impl Resolver {
         let ExprKind::Name(ident) = &object.kind else {
             return false;
         };
-        let Some(symbol) = self.scopes.lookup(&ident.name) else {
-            return false;
-        };
+        self.resolve_module_member_ident(ident, field).is_some()
+    }
+
+    fn resolve_module_member_ident(&mut self, ident: &Ident, field: &Ident) -> Option<bool> {
+        let symbol = self.scopes.lookup(&ident.name)?;
         let is_module = self
             .resolution
             .symbols()
             .get(symbol)
             .is_some_and(|entry| entry.kind == SymbolKind::Module);
         if !is_module {
-            return false;
+            return None;
         }
         let Some(binding_index) = self
             .declared_imports
@@ -725,7 +734,7 @@ impl Resolver {
             // reported `E2024` at the import); record the use without
             // cascading a second diagnostic per member.
             self.resolution.record(ident.span, symbol);
-            return true;
+            return Some(true);
         };
         self.resolution.record(ident.span, symbol);
         let binding = &self.import_bindings[binding_index];
@@ -755,7 +764,7 @@ impl Resolver {
                 );
             }
         }
-        true
+        Some(true)
     }
 
     /// Returns the placeholder symbol for one export, creating and
@@ -773,30 +782,126 @@ impl Resolver {
         }
         let symbol = self.resolution.symbols_mut().insert(
             export.name.clone(),
-            SymbolKind::Function,
+            export.kind.symbol_kind(),
             false,
             Some(field.span),
             1,
         );
         self.external_placeholders.insert(key, symbol);
-        self.resolution.record_external_function(ExternalFunction {
-            symbol,
-            name: export.name.clone(),
-            module_path: module_path.to_vec(),
-            export_symbol: export.symbol,
-        });
+        if export.kind == ModuleExportKind::Function {
+            self.resolution.record_external_function(ExternalFunction {
+                symbol,
+                name: export.name.clone(),
+                module_path: module_path.to_vec(),
+                export_symbol: export.symbol,
+            });
+        }
         symbol
     }
 
-    fn resolve_enum(&mut self, _enumeration: &EnumDecl) {
-        // Variant names and payload type names carry no resolvable
-        // occurrences (payload types are checked by name in yom-types,
-        // like struct field types); the enum name itself was declared
-        // with the other module symbols above.
+    fn resolve_type_expr(&mut self, ty: &TypeExpr) {
+        if let Some(array) = &ty.array {
+            self.resolve_type_expr(&array.element);
+            return;
+        }
+        for arg in ty.type_args.as_deref().unwrap_or_default() {
+            self.resolve_type_expr(arg);
+        }
+        let Some(qualifier) = &ty.qualifier else {
+            return;
+        };
+        let Some(module_symbol) = self.scopes.lookup(&qualifier.name) else {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    DiagnosticCode::UNKNOWN_MODULE,
+                    format!("unknown imported module `{}`", qualifier.name),
+                )
+                .with_span(qualifier.span),
+            );
+            return;
+        };
+        if !self
+            .resolution
+            .symbols()
+            .get(module_symbol)
+            .is_some_and(|entry| entry.kind == SymbolKind::Module)
+        {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    DiagnosticCode::UNKNOWN_MODULE,
+                    format!("`{}` is not an imported module", qualifier.name),
+                )
+                .with_span(qualifier.span),
+            );
+            return;
+        }
+        let Some(binding_index) = self
+            .declared_imports
+            .iter()
+            .find(|(declared, _)| *declared == module_symbol)
+            .map(|(_, index)| *index)
+        else {
+            return;
+        };
+        let binding = &self.import_bindings[binding_index];
+        let Some(export) = binding
+            .exports
+            .iter()
+            .find(|export| export.name == ty.name.name)
+        else {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    DiagnosticCode::UNKNOWN_MODULE,
+                    format!(
+                        "module `{}` has no public export `{}`; \
+                         private declarations are visible only inside their own module",
+                        binding.path.join("."),
+                        ty.name.name
+                    ),
+                )
+                .with_span(ty.name.span),
+            );
+            return;
+        };
+        if !matches!(
+            export.kind,
+            ModuleExportKind::Struct | ModuleExportKind::Enum | ModuleExportKind::Trait
+        ) {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    DiagnosticCode::UNKNOWN_MODULE,
+                    format!(
+                        "export `{}` of module `{}` is not a type or trait",
+                        export.name,
+                        binding.path.join(".")
+                    ),
+                )
+                .with_span(ty.name.span),
+            );
+        }
+    }
+
+    fn resolve_enum(&mut self, enumeration: &EnumDecl) {
+        for bounds in &enumeration.type_param_bounds {
+            for bound in bounds {
+                self.resolve_type_expr(bound);
+            }
+        }
+        for variant in &enumeration.variants {
+            for payload in &variant.payload {
+                self.resolve_type_expr(payload);
+            }
+        }
     }
 
     fn resolve_trait(&mut self, declaration: &TraitDecl) {
+        for bounds in &declaration.type_param_bounds {
+            for bound in bounds {
+                self.resolve_type_expr(bound);
+            }
+        }
         for supertrait in &declaration.supertraits {
+            self.resolve_type_expr(supertrait);
             if let Some(symbol) = self.scopes.lookup(&supertrait.name.name)
                 && self
                     .resolution
@@ -808,6 +913,12 @@ impl Resolver {
             }
         }
         for method in &declaration.methods {
+            for param in &method.params {
+                self.resolve_type_expr(&param.ty);
+            }
+            if let Some(return_type) = &method.return_type {
+                self.resolve_type_expr(return_type);
+            }
             self.scopes.push_scope();
             if let Some(receiver) = method.receiver {
                 let self_symbol = self.resolution.symbols_mut().insert(
@@ -842,7 +953,13 @@ impl Resolver {
     }
 
     fn resolve_struct(&mut self, structure: &StructDecl) {
+        for bounds in &structure.type_param_bounds {
+            for bound in bounds {
+                self.resolve_type_expr(bound);
+            }
+        }
         for field in &structure.fields {
+            self.resolve_type_expr(&field.ty);
             if let Some(default) = &field.default {
                 self.resolve_expr(default);
             }
@@ -869,6 +986,17 @@ impl Resolver {
     }
 
     fn resolve_function(&mut self, function: &Function) {
+        for bounds in &function.type_param_bounds {
+            for bound in bounds {
+                self.resolve_type_expr(bound);
+            }
+        }
+        for param in &function.params {
+            self.resolve_type_expr(&param.ty);
+        }
+        if let Some(return_type) = &function.return_type {
+            self.resolve_type_expr(return_type);
+        }
         self.scopes.push_scope();
         if let Some(receiver) = function.receiver {
             let self_symbol = self.resolution.symbols_mut().insert(
@@ -977,7 +1105,16 @@ impl Resolver {
                 self.resolve_contract_expr(left, allow_result, result_symbol);
                 self.resolve_contract_expr(right, allow_result, result_symbol);
             }
-            ExprKind::Call { callee, args, .. } => {
+            ExprKind::Call {
+                type_args,
+                callee,
+                args,
+            } => {
+                if let Some(type_args) = type_args {
+                    for ty in type_args.iter() {
+                        self.resolve_type_expr(ty);
+                    }
+                }
                 self.resolve_contract_expr(callee, allow_result, result_symbol);
                 for arg in args {
                     self.resolve_contract_expr(arg, allow_result, result_symbol);
@@ -995,7 +1132,28 @@ impl Resolver {
                 self.resolve_contract_expr(object, allow_result, result_symbol);
                 self.resolve_contract_expr(index, allow_result, result_symbol);
             }
-            ExprKind::StructLit { fields, .. } => {
+            ExprKind::StructLit {
+                qualifier: Some(qualifier),
+                type_name,
+                fields,
+            } => {
+                let ty = TypeExpr {
+                    qualifier: Some(qualifier.clone()),
+                    name: type_name.clone(),
+                    array: None,
+                    type_args: None,
+                    span: type_name.span,
+                };
+                self.resolve_type_expr(&ty);
+                for field in fields {
+                    self.resolve_contract_expr(&field.value, allow_result, result_symbol);
+                }
+            }
+            ExprKind::StructLit {
+                qualifier: None,
+                fields,
+                ..
+            } => {
                 for field in fields {
                     self.resolve_contract_expr(&field.value, allow_result, result_symbol);
                 }
@@ -1043,9 +1201,12 @@ impl Resolver {
             StmtKind::Let {
                 mutable,
                 name,
+                ty,
                 value,
-                ..
             } => {
+                if let Some(ty) = ty {
+                    self.resolve_type_expr(ty);
+                }
                 // The initializer is resolved before the new binding is in
                 // scope, so `let x = x` cannot refer to itself.
                 if let Some(value) = value {
@@ -1111,7 +1272,25 @@ impl Resolver {
                 // inside the arm may shadow the bindings.
                 self.resolve_expr(scrutinee);
                 for arm in arms {
-                    self.resolve_name_use(&arm.enum_name);
+                    if let Some(module) = &arm.module {
+                        if self
+                            .resolve_module_member_ident(module, &arm.enum_name)
+                            .is_none()
+                        {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    DiagnosticCode::UNKNOWN_MODULE,
+                                    format!(
+                                        "unknown imported module `{}` in match arm",
+                                        module.name
+                                    ),
+                                )
+                                .with_span(module.span),
+                            );
+                        }
+                    } else {
+                        self.resolve_name_use(&arm.enum_name);
+                    }
                     self.scopes.push_scope();
                     for binding in &arm.bindings {
                         self.declare(binding, SymbolKind::Local, false, true);
@@ -1136,7 +1315,16 @@ impl Resolver {
                 self.resolve_expr(left);
                 self.resolve_expr(right);
             }
-            ExprKind::Call { callee, args, .. } => {
+            ExprKind::Call {
+                type_args,
+                callee,
+                args,
+            } => {
+                if let Some(type_args) = type_args {
+                    for ty in type_args.iter() {
+                        self.resolve_type_expr(ty);
+                    }
+                }
                 self.resolve_expr(callee);
                 for arg in args {
                     self.resolve_expr(arg);
@@ -1154,7 +1342,28 @@ impl Resolver {
                 self.resolve_expr(object);
                 self.resolve_expr(index);
             }
-            ExprKind::StructLit { fields, .. } => {
+            ExprKind::StructLit {
+                qualifier: Some(qualifier),
+                type_name,
+                fields,
+            } => {
+                let ty = TypeExpr {
+                    qualifier: Some(qualifier.clone()),
+                    name: type_name.clone(),
+                    array: None,
+                    type_args: None,
+                    span: type_name.span,
+                };
+                self.resolve_type_expr(&ty);
+                for field in fields {
+                    self.resolve_expr(&field.value);
+                }
+            }
+            ExprKind::StructLit {
+                qualifier: None,
+                fields,
+                ..
+            } => {
                 for field in fields {
                     self.resolve_expr(&field.value);
                 }

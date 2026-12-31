@@ -126,6 +126,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 continue;
             }
             let Some(&trait_id) = self.trait_symbols.get(&decl.trait_ref.name.name) else {
+                self.rejected_impl_spans.push(decl.span);
                 self.error(
                     DiagnosticCode::INVALID_TRAIT_IMPL,
                     "expected a user-defined trait",
@@ -133,13 +134,42 @@ impl<'m> TypeChecker<'_, 'm> {
                 );
                 continue;
             };
+            let before = self.diagnostics.len();
             let target = self.pattern(&decl.target, params, false);
-            if !matches!(&target, Pattern::Nominal(id, _) if self.struct_templates.contains_key(id))
+            if self.diagnostics.len() > before
+                || matches!(target, Pattern::Known(ty) if ty.is_error())
             {
+                self.rejected_impl_spans.push(decl.span);
+                continue;
+            }
+            let Pattern::Nominal(target_template, _) = &target else {
+                self.rejected_impl_spans.push(decl.span);
                 self.error(
                     DiagnosticCode::INVALID_TRAIT_IMPL,
                     "generic implementation requires a named generic struct target",
                     decl.target.span,
+                );
+                continue;
+            };
+            let Some(target_decl) = self.struct_templates.get(target_template) else {
+                self.rejected_impl_spans.push(decl.span);
+                self.error(
+                    DiagnosticCode::INVALID_TRAIT_IMPL,
+                    "generic implementation requires a named generic struct target",
+                    decl.target.span,
+                );
+                continue;
+            };
+            if !self.impl_locality_ok(
+                decl.span,
+                self.trait_declarations[&trait_id].name.span,
+                Some(target_decl.name.span),
+            ) {
+                self.rejected_impl_spans.push(decl.span);
+                self.error(
+                    DiagnosticCode::INVALID_TRAIT_IMPL,
+                    "trait implementation must be in the same package as the trait or implementing type",
+                    decl.span,
                 );
                 continue;
             }
@@ -148,6 +178,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 used.insert(i);
             });
             if let Some((_, p)) = params.iter().enumerate().find(|(i, _)| !used.contains(i)) {
+                self.rejected_impl_spans.push(decl.span);
                 self.error(
                     DiagnosticCode::INVALID_GENERIC,
                     "implementation parameter must occur in the target",
@@ -158,6 +189,7 @@ impl<'m> TypeChecker<'_, 'm> {
             let identity = (0..params.len())
                 .map(Pattern::Parameter)
                 .collect::<Vec<_>>();
+            let before = self.diagnostics.len();
             let args = decl
                 .trait_ref
                 .type_args
@@ -165,7 +197,16 @@ impl<'m> TypeChecker<'_, 'm> {
                 .flatten()
                 .map(|arg| self.trait_pattern(arg, params, &identity, &target, false))
                 .collect::<Vec<_>>();
+            if self.diagnostics.len() > before
+                || args
+                    .iter()
+                    .any(|arg| matches!(arg, Pattern::Known(ty) if ty.is_error()))
+            {
+                self.rejected_impl_spans.push(decl.span);
+                continue;
+            }
             if args.len() != self.trait_declarations[&trait_id].type_params.len() {
+                self.rejected_impl_spans.push(decl.span);
                 self.error(
                     DiagnosticCode::INVALID_GENERIC,
                     "wrong number of trait arguments",
@@ -277,6 +318,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 type_params: &d.type_params,
                 type_param_bounds: &h.bounds,
             };
+            let before = self.diagnostics.len();
             self.validate_type_expr_bounds(
                 &d.trait_ref,
                 context,
@@ -291,6 +333,9 @@ impl<'m> TypeChecker<'_, 'm> {
             }
             for base in &tr.supertraits {
                 self.require_impl_bound(&h, context, &h.target, base);
+            }
+            if self.diagnostics.len() > before {
+                self.rejected_impl_spans.push(d.span);
             }
             let mut provided = HashSet::new();
             for method in &d.methods {
@@ -597,12 +642,13 @@ impl<'m> TypeChecker<'_, 'm> {
         id: SymbolId,
         name: &str,
         span: SourceSpan,
-    ) {
+    ) -> bool {
         if !self.nominal_arguments.contains_key(&id) {
-            return;
+            return false;
         }
         let mut candidate = None;
         let mut missing_bound = false;
+        let mut failed = false;
         for i in 0..self.generic_impls.len() {
             let h = &self.generic_impls[i];
             let Some(method) = h.decl.methods.iter().find(|m| m.name.name == name) else {
@@ -610,54 +656,61 @@ impl<'m> TypeChecker<'_, 'm> {
             };
             let h = h.clone();
             let target = Pattern::Known(Type::Struct(id));
-            let Some(values) = self
+            let before = self.diagnostics.len();
+            let values = self
                 .prove_impl(&h, EMPTY, &target, None, span)
-                .and_then(concrete)
-            else {
-                missing_bound |= self.bind_target(
-                    &h.target,
-                    &target,
-                    &mut vec![None; h.decl.type_params.len()],
-                );
+                .and_then(concrete);
+            let Some(values) = values else {
+                if self.diagnostics.len() > before {
+                    failed = true;
+                } else {
+                    missing_bound |= self.bind_target(
+                        &h.target,
+                        &target,
+                        &mut vec![None; h.decl.type_params.len()],
+                    );
+                }
                 continue;
             };
-            if candidate.replace((method, values)).is_some() {
+            if candidate.replace((h.trait_id, method, values)).is_some() {
                 self.ambiguous_methods
                     .insert((Type::Struct(id), name.to_owned()));
-                return;
+                return true;
             }
         }
         let existing = self
             .info
             .struct_by_symbol(id)
             .and_then(|s| s.methods.get(name));
-        let Some((method, types)) = candidate else {
+        let Some((trait_id, method, types)) = candidate else {
             if missing_bound && existing.is_none() {
                 self.error(
                     DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED,
                     format!("implementation bounds for `{name}` are not satisfied"),
                     span,
                 );
+                return true;
             }
-            return;
+            return failed;
         };
         let Some(template) = self.resolution.symbol_at(method.name.span) else {
-            return;
+            return failed;
         };
         let key = (template, types);
         if let Some(existing) = existing {
             if self.instance_symbols.get(&key) != Some(&existing.symbol) {
                 self.ambiguous_methods
                     .insert((Type::Struct(id), name.to_owned()));
+                return true;
             }
-            return;
+            return false;
         }
         self.request_instance(template, &key.1, span);
         let Some(&symbol) = self.instance_symbols.get(&key) else {
-            return;
+            return failed;
         };
         let Some(instance) = self.info.instances.iter().find(|req| req.target == symbol) else {
-            return;
+            return failed;
         };
         let params = instance
             .params
@@ -666,21 +719,24 @@ impl<'m> TypeChecker<'_, 'm> {
             .map(|p| instance.resolve(p.slot))
             .collect::<Option<Vec<_>>>();
         let (Some(params), Some(return_type)) = (params, instance.resolve(instance.result)) else {
-            return;
+            return failed;
+        };
+        let method_info = MethodInfo {
+            symbol,
+            receiver: method.receiver.map(|r| r.mode),
+            params,
+            param_modes: method.params.iter().map(|p| p.mode).collect(),
+            param_names: method.params.iter().map(|p| p.name.name.clone()).collect(),
+            return_type,
         };
         if let Some(info) = self.info.structs.iter_mut().find(|s| s.symbol == id) {
-            info.methods.insert(
-                name.to_owned(),
-                MethodInfo {
-                    symbol,
-                    receiver: method.receiver.map(|r| r.mode),
-                    params,
-                    param_modes: method.params.iter().map(|p| p.mode).collect(),
-                    param_names: method.params.iter().map(|p| p.name.name.clone()).collect(),
-                    return_type,
-                },
-            );
+            info.methods.insert(name.to_owned(), method_info.clone());
         }
+        self.trait_method_candidates
+            .entry((Type::Struct(id), name.to_owned()))
+            .or_default()
+            .push((trait_id, method_info));
+        false
     }
 }
 

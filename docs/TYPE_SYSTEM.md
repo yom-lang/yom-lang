@@ -480,10 +480,11 @@ fn points[T: Score](x: T) -> int:
 `n.score()` selects the same method. Other integer widths need their own
 implementation. Resource targets, sealed owners (`Arguments`, `ProcessOutput`,
 `JsonValue`, `Child`), compiler-known enums (including `Option[T]` and
-`Result[T, E]`), generic enum specializations, void, and protocol trait
+`Result[T, E]`), generic enum specializations, and protocol trait
 implementations are rejected until later stages (`E2029` or `E2032`).
-Implementations of traits with protocol supertraits are rejected while
-protocol implementations are unsupported. Trait contract inheritance is
+Invalid target spellings such as `void` or bare `Option`/`Result` are rejected
+first with `E2006`. Implementations of traits with protocol supertraits are
+rejected while protocol implementations are unsupported. Trait contract inheritance is
 deferred to `P4.19`–`P4.20`; contracts written on an implementation method are
 currently checked as ordinary method contracts.
 
@@ -577,6 +578,49 @@ its own. It overlaps the generic implementation above (`E2029`), even
 if `Circle` does not currently implement `Shape`. The compiler compares
 the target and trait arguments together, using the same substitution
 for repeated parameters. Bounds never make overlapping headers disjoint.
+
+### Cross-package types and traits (Stage 2b)
+
+Public user structs, enums, traits, implementations and generic signatures
+cross project module boundaries with module-qualified names, matching the
+existing qualified function-call spelling:
+
+```yom
+import arithmetic
+
+impl arithmetic.Shape for Square:
+    fn area(self) -> int:
+        return self.side * self.side
+
+fn main():
+    let p: arithmetic.Point = arithmetic.Point { x: 2, y: 3 }
+    print(p.area())
+    print(arithmetic.measure(p))
+    let c = arithmetic.Color.Green
+    match c:
+        case arithmetic.Color.Red:
+            print(0)
+        case arithmetic.Color.Green:
+            print(1)
+```
+
+Qualified names work in type annotations, bounds, `extends`, `impl` headers,
+struct literals, enum constructors and `case` patterns. Private declarations
+are `E2024` when referenced through a module. Imported traits can be
+implemented for local types, and local traits for imported types.
+
+Implementations are available program-wide once their package is loaded, so a
+generic function can use an implementation from any loaded project module even
+when its caller does not import that trait. Concrete method calls still require
+the trait to be in scope: either declared in the calling module or exported by
+a directly imported module. Otherwise the method is not found (`E2010`).
+
+An implementation must be in the same package as its trait or its implementing
+type (`E2029`). Duplicate implementations and overlapping generic
+implementations are detected across the whole project in deterministic module
+order, with the earlier implementation linked as related evidence. Public
+generic functions, structs and enums are checked and specialized in the merged
+program; dependency tests are not run by the entry module.
 
 Bundled [argument bindings](ADR-029.md#one-call-contract) use ordinary
 read, mut and take checking for trusted calls, including move diagnostics.

@@ -716,6 +716,48 @@ impl<'m> TypeChecker<'_, 'm> {
         satisfied
     }
 
+    pub(super) fn trait_visible_to(&self, trait_symbol: SymbolId, caller: SourceId) -> bool {
+        let Some(declaration) = self.trait_declarations.get(&trait_symbol) else {
+            return false;
+        };
+        if declaration.name.span.file() == caller {
+            return true;
+        }
+        let Some((module_path, _)) = declaration.name.name.rsplit_once('.') else {
+            return false;
+        };
+        self.file_imports
+            .get(&caller)
+            .is_some_and(|imports| imports.contains(module_path))
+    }
+
+    pub(super) fn impl_locality_ok(
+        &self,
+        implementation: SourceSpan,
+        trait_declaration: SourceSpan,
+        target_declaration: Option<SourceSpan>,
+    ) -> bool {
+        implementation.file() == trait_declaration.file()
+            || target_declaration.is_some_and(|span| span.file() == implementation.file())
+    }
+
+    fn type_declaration_span(&self, ty: Type) -> Option<SourceSpan> {
+        let symbol = match ty {
+            Type::Struct(id) | Type::Enum(id) => {
+                if let Some((template, _)) = self.nominal_arguments.get(&id) {
+                    *template
+                } else {
+                    id
+                }
+            }
+            _ => return None,
+        };
+        self.resolution
+            .symbols()
+            .get(symbol)
+            .and_then(|entry| entry.span)
+    }
+
     fn resolve_impl_method_signature(
         &mut self,
         method: &Function,
@@ -870,6 +912,7 @@ impl<'m> TypeChecker<'_, 'm> {
         let mut headers: Vec<Option<ImplementationHeader>> = Vec::with_capacity(module.impls.len());
         let mut concrete: Vec<Option<ConcreteImplHeader>> =
             (0..module.impls.len()).map(|_| None).collect();
+        let mut locality = vec![true; module.impls.len()];
         let mut declared_impls = HashSet::new();
         for (index, implementation) in module.impls.iter().enumerate() {
             if !implementation.type_params.is_empty() {
@@ -932,6 +975,18 @@ impl<'m> TypeChecker<'_, 'm> {
                 headers.push(None);
                 continue;
             }
+            if !self.impl_locality_ok(
+                implementation.span,
+                declaration.name.span,
+                self.type_declaration_span(target_type),
+            ) {
+                locality[index] = false;
+                self.error(
+                    DiagnosticCode::INVALID_TRAIT_IMPL,
+                    "trait implementation must be in the same package as the trait or implementing type",
+                    implementation.span,
+                );
+            }
             let args = implementation
                 .trait_ref
                 .type_args
@@ -956,10 +1011,15 @@ impl<'m> TypeChecker<'_, 'm> {
                 args: &[],
                 validate_only: false,
             };
+            let before = self.diagnostics.len();
             let trait_args = args
                 .iter()
                 .map(|arg| self.resolve_type_with(arg, false, &trait_bindings))
                 .collect::<Vec<_>>();
+            if self.diagnostics.len() > before || trait_args.iter().any(|ty| ty.is_error()) {
+                headers.push(None);
+                continue;
+            }
             declared_impls.insert((trait_symbol, trait_args.clone(), target_type));
             concrete[index] = Some(ConcreteImplHeader {
                 trait_id: trait_symbol,
@@ -1197,58 +1257,61 @@ impl<'m> TypeChecker<'_, 'm> {
                     );
                     continue;
                 }
-                if let Some(method_symbol) = self.resolution.symbol_at(method.name.span) {
-                    self.trait_method_symbols.insert(
-                        TraitMethodKey {
-                            trait_symbol: header.trait_symbol,
-                            trait_args: header.trait_args.clone(),
-                            target: header.target_type,
-                            method: name.clone(),
-                        },
-                        method_symbol,
+                let Some(method_symbol) = self.resolution.symbol_at(method.name.span) else {
+                    continue;
+                };
+                self.trait_method_symbols.insert(
+                    TraitMethodKey {
+                        trait_symbol: header.trait_symbol,
+                        trait_args: header.trait_args.clone(),
+                        target: header.target_type,
+                        method: name.clone(),
+                    },
+                    method_symbol,
+                );
+                let info = MethodInfo {
+                    symbol: method_symbol,
+                    receiver: method.receiver.map(|receiver| receiver.mode),
+                    params,
+                    param_modes: modes,
+                    param_names: names,
+                    return_type,
+                };
+                let has_method = self.receiver_method(header.target_type, &name).is_some();
+                if has_method && !attached.contains(&(header.target_type, name.clone())) {
+                    self.error(
+                        DiagnosticCode::INVALID_TRAIT_IMPL,
+                        format!(
+                            "implementation of trait `{trait_name}` for `{}` collides with inherent method `{name}`",
+                            self.display_type(header.target_type)
+                        ),
+                        method.name.span,
                     );
+                    continue;
                 }
-                if self.receiver_method(header.target_type, &name).is_some() {
-                    if attached.contains(&(header.target_type, name.clone())) {
-                        self.ambiguous_methods
-                            .insert((header.target_type, name.clone()));
-                    } else {
-                        self.error(
-                            DiagnosticCode::INVALID_TRAIT_IMPL,
-                            format!(
-                                "implementation of trait `{trait_name}` for `{}` collides with inherent method `{name}`",
-                                self.display_type(header.target_type)
-                            ),
-                            method.name.span,
-                        );
-                        continue;
-                    }
-                } else if let Some(symbol) = self.resolution.symbol_at(method.name.span) {
-                    let methods = if let Type::Struct(id) = header.target_type {
-                        let Some(info) =
+                if has_method {
+                    self.ambiguous_methods
+                        .insert((header.target_type, name.clone()));
+                } else {
+                    if let Type::Struct(id) = header.target_type {
+                        let Some(struct_info) =
                             self.info.structs.iter_mut().find(|info| info.symbol == id)
                         else {
                             continue;
                         };
-                        &mut info.methods
+                        struct_info.methods.insert(name.clone(), info.clone());
                     } else {
                         self.non_struct_methods
                             .entry(header.target_type)
                             .or_default()
-                    };
-                    methods.insert(
-                        name.clone(),
-                        MethodInfo {
-                            symbol,
-                            receiver: method.receiver.map(|receiver| receiver.mode),
-                            params,
-                            param_modes: modes,
-                            param_names: names,
-                            return_type,
-                        },
-                    );
-                    attached.insert((header.target_type, name));
+                            .insert(name.clone(), info.clone());
+                    }
+                    attached.insert((header.target_type, name.clone()));
                 }
+                self.trait_method_candidates
+                    .entry((header.target_type, name))
+                    .or_default()
+                    .push((header.trait_symbol, info));
             }
             for trait_method in &header.declaration.methods {
                 if !provided.contains_key(&trait_method.name.name) {
@@ -1267,7 +1330,7 @@ impl<'m> TypeChecker<'_, 'm> {
         let valid_body = headers
             .iter()
             .enumerate()
-            .map(|(index, header)| header.is_some() && valid_headers[index])
+            .map(|(index, header)| header.is_some() && valid_headers[index] && locality[index])
             .collect();
         (valid_body, concrete)
     }

@@ -30,6 +30,8 @@ impl Ident {
 /// P3.08/P3.09).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypeExpr {
+    /// Optional imported module qualifier (`arithmetic` in `arithmetic.Point`).
+    pub qualifier: Option<Ident>,
     /// The type name (`[]` for array annotations).
     pub name: Ident,
     /// Fixed-size array element/length details.
@@ -74,6 +76,7 @@ impl TypeExpr {
     pub fn new(name: Ident) -> Self {
         let span = name.span;
         Self {
+            qualifier: None,
             name,
             array: None,
             type_args: None,
@@ -84,6 +87,7 @@ impl TypeExpr {
     /// Creates a fixed-size array type annotation.
     pub fn array(name: Ident, element: TypeExpr, length: usize, span: SourceSpan) -> Self {
         Self {
+            qualifier: None,
             name,
             array: Some(ArrayTypeExpr {
                 element: Box::new(element),
@@ -100,6 +104,7 @@ impl TypeExpr {
     /// diagnoses every other application.
     pub fn application(name: Ident, args: Vec<TypeExpr>, span: SourceSpan) -> Self {
         Self {
+            qualifier: None,
             name,
             array: None,
             type_args: Some(args),
@@ -582,6 +587,8 @@ pub enum StmtKind {
 /// (P3.07, ADR-013).
 #[derive(Clone, Debug, PartialEq)]
 pub struct MatchArm {
+    /// Optional imported module qualifier (`arithmetic` in `arithmetic.Color.Red`).
+    pub module: Option<Ident>,
     /// The enum qualifier as written (`Enum` in `Enum.Variant`).
     pub enum_name: Ident,
     /// The variant name as written.
@@ -680,6 +687,8 @@ pub enum ExprKind {
     },
     /// Struct literal `Name { field: value, ... }`.
     StructLit {
+        /// Optional imported module qualifier.
+        qualifier: Option<Ident>,
         /// The struct type name.
         type_name: Ident,
         /// Named field initializers in source order.

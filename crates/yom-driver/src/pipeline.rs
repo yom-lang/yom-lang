@@ -13,8 +13,8 @@ use yom_mir::{VerifiedMir, lower_module as lower_mir, verify_module};
 use yom_ownership::{validate_module as validate_ownership, validate_result_handling};
 use yom_parser::{ParseResult, parse};
 use yom_resolve::{
-    ImportedModule, ModuleExport, Resolution, SymbolId, TrustedPrivateOp, resolve_module,
-    resolve_module_with_imports, resolve_module_with_trusted_ops,
+    ImportedModule, ModuleExport, ModuleExportKind, Resolution, SymbolId, TrustedPrivateOp,
+    resolve_module, resolve_module_with_imports, resolve_module_with_trusted_ops,
 };
 use yom_source::{SourceId, SourceMap, SourceSpan};
 use yom_types::{
@@ -396,24 +396,49 @@ fn host_grants(
 }
 
 fn public_exports(prepared: &PreparedModule) -> Vec<ModuleExport> {
-    prepared
-        .loaded
-        .parsed
-        .module
-        .functions
-        .iter()
-        .filter(|function| function.is_pub)
-        .filter_map(|function| {
-            prepared
-                .resolution
-                .symbol_at(function.name.span)
-                .map(|symbol| ModuleExport {
-                    name: function.name.name.clone(),
-                    symbol,
-                    span: function.name.span,
-                })
-        })
-        .collect()
+    let module = &prepared.loaded.parsed.module;
+    let mut exports = Vec::new();
+    for function in module.functions.iter().filter(|item| item.is_pub) {
+        if let Some(symbol) = prepared.resolution.symbol_at(function.name.span) {
+            exports.push(ModuleExport {
+                name: function.name.name.clone(),
+                symbol,
+                span: function.name.span,
+                kind: ModuleExportKind::Function,
+            });
+        }
+    }
+    for structure in module.structs.iter().filter(|item| item.is_pub) {
+        if let Some(symbol) = prepared.resolution.symbol_at(structure.name.span) {
+            exports.push(ModuleExport {
+                name: structure.name.name.clone(),
+                symbol,
+                span: structure.name.span,
+                kind: ModuleExportKind::Struct,
+            });
+        }
+    }
+    for enumeration in module.enums.iter().filter(|item| item.is_pub) {
+        if let Some(symbol) = prepared.resolution.symbol_at(enumeration.name.span) {
+            exports.push(ModuleExport {
+                name: enumeration.name.name.clone(),
+                symbol,
+                span: enumeration.name.span,
+                kind: ModuleExportKind::Enum,
+            });
+        }
+    }
+    for declaration in module.traits.iter().filter(|item| item.is_pub) {
+        if let Some(symbol) = prepared.resolution.symbol_at(declaration.name.span) {
+            exports.push(ModuleExport {
+                name: declaration.name.name.clone(),
+                symbol,
+                span: declaration.name.span,
+                kind: ModuleExportKind::Trait,
+            });
+        }
+    }
+    exports
 }
 
 fn import_bindings(parsed: &ParseResult, prepared: &[PreparedModule]) -> Vec<ImportedModule> {
@@ -590,12 +615,29 @@ fn analyze_loaded_with_path(
 /// again). Dependencies are prepared before their importers, once
 /// per graph, and every diagnostic keeps its own label's source
 /// identity.
+fn module_declares_user_items(module: &yom_parser::yom_ast::Module) -> bool {
+    !module.structs.is_empty()
+        || !module.enums.is_empty()
+        || !module.traits.is_empty()
+        || !module.impls.is_empty()
+        || module
+            .functions
+            .iter()
+            .any(|function| !function.type_params.is_empty())
+}
+
 pub(crate) fn analyze_graph(
     sources: SourceMap,
     parsed: &ParseResult,
     modules: Vec<crate::modules::LoadedModule>,
     protected_paths: Vec<PathBuf>,
 ) -> Analysis {
+    if modules
+        .iter()
+        .any(|module| !module.bundled && module_declares_user_items(&module.parsed.module))
+    {
+        return analyze_merged_project_graph(sources, parsed, modules, protected_paths);
+    }
     // Warning-severity diagnostics from an earlier stage (currently
     // the resolver's `W2001` shadow warnings) must not stop the
     // pipeline, must not suppress a later stage's real errors, and
@@ -896,6 +938,322 @@ pub(crate) fn analyze_graph(
     // pipeline, so none of them can bypass it; failures produce no
     // artifact. Earlier-stage warnings ride along and never mask
     // these errors.
+    let result_diagnostics = validate_result_handling(&mir);
+    if !result_diagnostics.is_empty() {
+        let mut diagnostics = warnings;
+        diagnostics.extend(result_diagnostics);
+        return Analysis {
+            sources,
+            verified: None,
+            protected_paths: protected_paths.clone(),
+            diagnostics,
+            internal: false,
+        };
+    }
+    let verification = match host_grants(&prepared, &bases, merged_keys) {
+        Some(grants) => yom_mir::verify_module_with_env(&mir, &grants),
+        None => verify_module(&mir),
+    };
+    match verification {
+        Ok(verified) => Analysis {
+            sources,
+            verified: Some(verified),
+            protected_paths: protected_paths.clone(),
+            diagnostics: warnings,
+            internal: false,
+        },
+        Err(diagnostics) => {
+            let mut all = warnings;
+            all.extend(diagnostics);
+            Analysis {
+                sources,
+                verified: None,
+                protected_paths: protected_paths.clone(),
+                diagnostics: all,
+                internal: true,
+            }
+        }
+    }
+}
+
+/// Checks a project graph containing user types or traits as one merged
+/// program. Bundled modules remain separately checked and merged afterward.
+fn analyze_merged_project_graph(
+    sources: SourceMap,
+    entry_parsed: &ParseResult,
+    modules: Vec<crate::modules::LoadedModule>,
+    protected_paths: Vec<PathBuf>,
+) -> Analysis {
+    let mut warnings: Vec<Diagnostic> = Vec::new();
+    let mut prepared: Vec<PreparedModule> = Vec::with_capacity(modules.len());
+    for loaded in modules {
+        let bindings = import_bindings(&loaded.parsed, &prepared);
+        let resolved = if loaded.bundled {
+            if loaded.trusted_ops.is_empty() {
+                resolve_module(&loaded.parsed.module)
+            } else {
+                resolve_module_with_trusted_ops(&loaded.parsed.module, loaded.trusted_ops)
+            }
+        } else if loaded.parsed.module.imports.is_empty() {
+            resolve_module(&loaded.parsed.module)
+        } else {
+            resolve_module_with_imports(&loaded.parsed.module, &bindings)
+        };
+        if resolved.has_errors() {
+            let mut diagnostics = warnings;
+            diagnostics.extend(resolved.diagnostics);
+            return Analysis {
+                sources,
+                verified: None,
+                protected_paths: protected_paths.clone(),
+                diagnostics,
+                internal: false,
+            };
+        }
+        warnings.extend(resolved.diagnostics);
+        if loaded.bundled {
+            let external_signatures =
+                match build_external_signatures(&resolved.resolution, &prepared) {
+                    Ok(signatures) => signatures,
+                    Err(diagnostic) => {
+                        let internal = diagnostic.code.is_internal();
+                        let mut diagnostics = warnings;
+                        diagnostics.push(*diagnostic);
+                        return Analysis {
+                            sources,
+                            verified: None,
+                            protected_paths: protected_paths.clone(),
+                            diagnostics,
+                            internal,
+                        };
+                    }
+                };
+            let materialize = materialize_enums(&prepared);
+            let checked = if external_signatures.is_empty() && materialize.is_empty() {
+                check_module(&loaded.parsed.module, &resolved.resolution)
+            } else {
+                check_module_with_external_canonical(
+                    &loaded.parsed.module,
+                    &resolved.resolution,
+                    &external_signatures,
+                    &materialize,
+                )
+            };
+            if checked.has_errors() {
+                let mut diagnostics = warnings;
+                diagnostics.extend(checked.diagnostics);
+                return Analysis {
+                    sources,
+                    verified: None,
+                    protected_paths: protected_paths.clone(),
+                    diagnostics,
+                    internal: false,
+                };
+            }
+            warnings.extend(checked.diagnostics);
+            let enum_keys = canonical_enum_keys(&checked.info);
+            prepared.push(PreparedModule {
+                loaded,
+                resolution: resolved.resolution,
+                info: checked.info,
+                enum_keys,
+            });
+        } else {
+            prepared.push(PreparedModule {
+                loaded,
+                resolution: resolved.resolution,
+                info: yom_types::TypeInfo::default(),
+                enum_keys: HashMap::new(),
+            });
+        }
+    }
+
+    let entry_bindings = import_bindings(entry_parsed, &prepared);
+    let entry_resolved = if entry_parsed.module.imports.is_empty() {
+        resolve_module(&entry_parsed.module)
+    } else {
+        resolve_module_with_imports(&entry_parsed.module, &entry_bindings)
+    };
+    if entry_resolved.has_errors() {
+        let mut diagnostics = warnings;
+        diagnostics.extend(entry_resolved.diagnostics);
+        return Analysis {
+            sources,
+            verified: None,
+            protected_paths: protected_paths.clone(),
+            diagnostics,
+            internal: false,
+        };
+    }
+    warnings.extend(entry_resolved.diagnostics);
+
+    let mut inputs = Vec::new();
+    inputs.push(crate::program::ProjectInput {
+        path: Vec::new(),
+        is_entry: true,
+        module: &entry_parsed.module,
+        resolution: &entry_resolved.resolution,
+    });
+    for prepared_module in &prepared {
+        if !prepared_module.loaded.bundled {
+            inputs.push(crate::program::ProjectInput {
+                path: prepared_module.loaded.path.clone(),
+                is_entry: false,
+                module: &prepared_module.loaded.parsed.module,
+                resolution: &prepared_module.resolution,
+            });
+        }
+    }
+    let merged = crate::program::merge_project(&inputs);
+    let external_signatures = match build_external_signatures(&merged.resolution, &prepared) {
+        Ok(signatures) => signatures,
+        Err(diagnostic) => {
+            let internal = diagnostic.code.is_internal();
+            let mut diagnostics = warnings;
+            diagnostics.push(*diagnostic);
+            return Analysis {
+                sources,
+                verified: None,
+                protected_paths: protected_paths.clone(),
+                diagnostics,
+                internal,
+            };
+        }
+    };
+    let materialize = materialize_enums(&prepared);
+    let checked = check_module_with_external_canonical(
+        &merged.module,
+        &merged.resolution,
+        &external_signatures,
+        &materialize,
+    );
+    if checked.has_errors() {
+        let mut diagnostics = warnings;
+        diagnostics.extend(checked.diagnostics);
+        return Analysis {
+            sources,
+            verified: None,
+            protected_paths: protected_paths.clone(),
+            diagnostics,
+            internal: false,
+        };
+    }
+    warnings.extend(checked.diagnostics);
+
+    let entry_total = merged.resolution.symbols().len() + checked.info.synthetic_symbol_count();
+    let mut bases: HashMap<crate::modules::ModuleIdentity, usize> = HashMap::new();
+    let mut next_base = entry_total;
+    for prepared_module in prepared.iter().filter(|module| module.loaded.bundled) {
+        bases.insert(prepared_module.loaded.identity.clone(), next_base);
+        next_base += prepared_module.resolution.symbols().len()
+            + prepared_module.info.synthetic_symbol_count();
+    }
+    let mut external_targets: HashMap<SymbolId, SymbolId> = HashMap::new();
+    for external in merged.resolution.external_functions() {
+        let base = module_base(&prepared, &bases, &external.module_path)
+            .expect("checked external module has a merged base");
+        external_targets.insert(
+            external.symbol,
+            SymbolId::from_index(base + external.export_symbol.index()),
+        );
+    }
+    let hir = match lower_hir(&merged.module, &merged.resolution, &checked.info) {
+        Ok(hir) => hir,
+        Err(error) => {
+            let mut diagnostics = warnings;
+            diagnostics.push(*error);
+            return Analysis {
+                sources,
+                verified: None,
+                protected_paths: protected_paths.clone(),
+                diagnostics,
+                internal: true,
+            };
+        }
+    };
+    let mut bundled_hirs = Vec::new();
+    for prepared_module in prepared.iter().filter(|module| module.loaded.bundled) {
+        let mut module_external_targets: HashMap<SymbolId, SymbolId> = HashMap::new();
+        for external in prepared_module.resolution.external_functions() {
+            let base = module_base(&prepared, &bases, &external.module_path)
+                .expect("checked external module has a merged base");
+            module_external_targets.insert(
+                external.symbol,
+                SymbolId::from_index(base + external.export_symbol.index()),
+            );
+        }
+        match lower_hir(
+            &prepared_module.loaded.parsed.module,
+            &prepared_module.resolution,
+            &prepared_module.info,
+        ) {
+            Ok(hir) => bundled_hirs.push(crate::modules::BundledHir {
+                path: prepared_module.loaded.path.clone(),
+                hir,
+                symbol_count: prepared_module.resolution.symbols().len()
+                    + prepared_module.info.synthetic_symbol_count(),
+                enum_keys: prepared_module.enum_keys.clone(),
+                external_targets: module_external_targets,
+            }),
+            Err(error) => {
+                let mut diagnostics = warnings;
+                diagnostics.push(*error);
+                return Analysis {
+                    sources,
+                    verified: None,
+                    protected_paths: protected_paths.clone(),
+                    diagnostics,
+                    internal: true,
+                };
+            }
+        }
+    }
+    let entry_enum_keys = canonical_enum_keys(&checked.info);
+    let (mut merged_hir, merged_keys) = crate::modules::merge_hir_modules(
+        hir,
+        entry_total,
+        &external_targets,
+        bundled_hirs,
+        &entry_enum_keys,
+    );
+    if let Err(error) = yom_hir::monomorphize(&mut merged_hir) {
+        let internal = error.code == DiagnosticCode::INTERNAL_ERROR;
+        let mut diagnostics = warnings;
+        diagnostics.push(*error);
+        return Analysis {
+            sources,
+            verified: None,
+            protected_paths: protected_paths.clone(),
+            diagnostics,
+            internal,
+        };
+    }
+    let mir = match lower_mir(&merged_hir) {
+        Ok(mir) => mir,
+        Err(error) => {
+            let mut diagnostics = warnings;
+            diagnostics.push(*error);
+            return Analysis {
+                sources,
+                verified: None,
+                protected_paths: protected_paths.clone(),
+                diagnostics,
+                internal: true,
+            };
+        }
+    };
+    let ownership_diagnostics = validate_ownership(&mir);
+    if !ownership_diagnostics.is_empty() {
+        let mut diagnostics = warnings;
+        diagnostics.extend(ownership_diagnostics);
+        return Analysis {
+            sources,
+            verified: None,
+            protected_paths: protected_paths.clone(),
+            diagnostics,
+            internal: false,
+        };
+    }
     let result_diagnostics = validate_result_handling(&mir);
     if !result_diagnostics.is_empty() {
         let mut diagnostics = warnings;

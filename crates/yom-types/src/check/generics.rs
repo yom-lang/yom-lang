@@ -439,14 +439,13 @@ fn field_slot(ty: &TypeExpr, params: &[Ident]) -> Option<GenericSlot> {
 
 impl<'m> TypeChecker<'_, 'm> {
     pub(super) fn check_struct_template(&mut self, decl: &yom_ast::StructDecl) {
-        if decl.is_pub
-            || decl.is_resource
+        if decl.is_resource
             || !decl.methods.is_empty()
             || decl.fields.iter().any(|field| field.default.is_some())
         {
             self.error(
                 DiagnosticCode::INVALID_GENERIC,
-                "use a concrete struct for public types, resources, methods or defaults",
+                "use a concrete struct for resources, methods or defaults",
                 decl.name.span,
             );
         }
@@ -493,13 +492,6 @@ impl<'m> TypeChecker<'_, 'm> {
     }
 
     pub(super) fn check_enum_template(&mut self, decl: &yom_ast::EnumDecl) {
-        if decl.is_pub {
-            self.error(
-                DiagnosticCode::INVALID_GENERIC,
-                "use a concrete enum for a public declaration",
-                decl.name.span,
-            );
-        }
         for ty in decl.variants.iter().flat_map(|v| &v.payload) {
             if field_slot(ty, &decl.type_params).is_none() {
                 self.error(
@@ -1433,7 +1425,7 @@ impl<'m> TypeChecker<'_, 'm> {
         inputs: &[Pattern],
         output: &Pattern,
     ) -> Option<TemplateBody> {
-        if f.is_pub || f.name.name == "main" {
+        if f.name.name == "main" {
             return None;
         }
         let mut layouts = Vec::new();
@@ -1878,7 +1870,9 @@ impl<'m> TypeChecker<'_, 'm> {
         } else if matches!(value.kind, ExprKind::StructLit { .. }) || variant.is_some() {
             let (id, type_name, declaration_params, declaration_bounds, mut operands) =
                 match &value.kind {
-                    ExprKind::StructLit { type_name, fields } => {
+                    ExprKind::StructLit {
+                        type_name, fields, ..
+                    } => {
                         let id = *self.struct_symbols.get(&type_name.name)?;
                         let decl = *self.struct_templates.get(&id)?;
                         let operands = self.struct_operands(decl, fields, value.span)?;
@@ -3261,7 +3255,9 @@ impl<'m> TypeChecker<'_, 'm> {
         match &expr.kind {
             ExprKind::IntLit(_) | ExprKind::FloatLit(_) => 2,
             ExprKind::Unary { operand, .. } => self.evidence_priority(operand),
-            ExprKind::StructLit { type_name, fields } => {
+            ExprKind::StructLit {
+                type_name, fields, ..
+            } => {
                 let Some(decl) = self
                     .struct_symbols
                     .get(&type_name.name)

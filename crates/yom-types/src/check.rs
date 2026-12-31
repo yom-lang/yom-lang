@@ -12,7 +12,7 @@ use yom_ast::{
 };
 use yom_diagnostics::{Diagnostic, DiagnosticCode, RelatedDiagnostic, Severity};
 use yom_resolve::{Resolution, SymbolId, SymbolKind, TrustedPrivateOp};
-use yom_source::SourceSpan;
+use yom_source::{SourceId, SourceSpan};
 
 use crate::ops::{negative_literal_fits, unsigned_literal_fits};
 use crate::primitive::{ArrayElement, Layout, OwnershipCategory, Primitive, Type};
@@ -1468,10 +1468,15 @@ struct TypeChecker<'a, 'm> {
     trait_declarations: HashMap<SymbolId, &'m yom_ast::TraitDecl>,
     /// Primitive and enum receivers have no inherent struct method table.
     non_struct_methods: HashMap<Type, HashMap<String, MethodInfo>>,
+    /// Trait-provided methods by concrete receiver and name, for import visibility.
+    trait_method_candidates: HashMap<(Type, String), Vec<(SymbolId, MethodInfo)>>,
+    /// Imported module paths by source file, for concrete trait lookup scope.
+    file_imports: HashMap<SourceId, HashSet<String>>,
     ambiguous_methods: HashSet<(Type, String)>,
     /// Checked trait implementation headers for generic bound satisfaction.
     trait_implementations: Vec<TraitImplementationRecord>,
     generic_impls: Vec<generics::ImplHeader<'m>>,
+    rejected_impl_spans: Vec<SourceSpan>,
     impl_proof: generics::ImplProof,
     /// Concrete trait implementation methods for bound-driven dispatch.
     trait_method_symbols: HashMap<TraitMethodKey, SymbolId>,
@@ -1616,9 +1621,12 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             trait_symbols: HashMap::new(),
             trait_declarations: HashMap::new(),
             non_struct_methods: HashMap::new(),
+            trait_method_candidates: HashMap::new(),
+            file_imports: HashMap::new(),
             ambiguous_methods: HashSet::new(),
             trait_implementations: Vec::new(),
             generic_impls: Vec::new(),
+            rejected_impl_spans: Vec::new(),
             impl_proof: generics::ImplProof::default(),
             trait_method_symbols: HashMap::new(),
             nominal_instance_spans: HashMap::new(),
@@ -1872,6 +1880,18 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     }
 
     fn check_module(&mut self, module: &'m Module, methods: &'m [Function]) {
+        for import in &module.imports {
+            let path = import
+                .path
+                .iter()
+                .map(|part| part.name.as_str())
+                .collect::<Vec<_>>()
+                .join(".");
+            self.file_imports
+                .entry(import.span.file())
+                .or_default()
+                .insert(path);
+        }
         for structure in &module.structs {
             self.reject_builtin_type_name(&structure.name);
             if let Some(symbol) = self.resolution.symbol_at(structure.name.span) {
@@ -2353,7 +2373,11 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         // was still unresolved) become exact before bodies are checked.
         self.finalize_synthetic_enums();
 
+        self.collect_impl_patterns(module);
         for function in module.functions.iter().chain(methods) {
+            if self.in_rejected_impl(function) {
+                continue;
+            }
             if function.type_params.is_empty() {
                 self.declare_function_signature(function);
             } else {
@@ -2403,7 +2427,6 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 );
             }
         }
-        self.collect_impl_patterns(module);
         let (valid_impls, concrete_headers) = self.validate_trait_implementations(module);
         self.check_impl_overlaps(module, &concrete_headers);
         self.validate_impl_patterns();
@@ -2420,7 +2443,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         self.validate_default_expansion(module);
 
         for function in module.functions.iter().chain(methods) {
-            if !function.type_params.is_empty() {
+            if !function.type_params.is_empty() && !self.in_rejected_impl(function) {
                 self.check_generic_body(function);
             }
         }
@@ -2502,6 +2525,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         self.info.synthetic_symbols = self.next_synthetic - self.synthetic_base;
         // Never lower an unchecked template, including an unused one.
         for function in module.functions.iter().chain(methods) {
+            if self.in_rejected_impl(function) {
+                continue;
+            }
             if let Some(first) = function.type_params.first()
                 && self
                     .resolution
@@ -2524,6 +2550,14 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 );
             }
         }
+    }
+
+    fn in_rejected_impl(&self, function: &Function) -> bool {
+        self.rejected_impl_spans.iter().any(|span| {
+            span.file() == function.span.file()
+                && function.span.start() >= span.start()
+                && function.span.end() <= span.end()
+        })
     }
 
     fn begin_context(&mut self, return_type: Type, self_struct: Option<SymbolId>) {
@@ -4040,7 +4074,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.collect_contract_calls(object, spans, resource_spans, visited);
                 self.collect_contract_calls(index, spans, resource_spans, visited);
             }
-            ExprKind::StructLit { type_name, fields } => {
+            ExprKind::StructLit {
+                type_name, fields, ..
+            } => {
                 // ADR-021: constructing a resource in a predicate would
                 // run its destruction hook on cleanup, an effect, so it
                 // is impure exactly like a call (E2013/E2020 via the
@@ -4328,7 +4364,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         let mut stack = vec![expr];
         while let Some(expr) = stack.pop() {
             match &expr.kind {
-                ExprKind::StructLit { type_name, fields } => {
+                ExprKind::StructLit {
+                    type_name, fields, ..
+                } => {
                     if let Some(symbol) = self.struct_symbols.get(&type_name.name).copied() {
                         events.push(SelectEvent {
                             symbol,
@@ -4546,7 +4584,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     cap_expansion_path(object_path.max(index_path).saturating_add(1)),
                 )
             }
-            ExprKind::StructLit { type_name, fields } => {
+            ExprKind::StructLit {
+                type_name, fields, ..
+            } => {
                 let mut size = 1usize;
                 let mut path = 1usize;
                 for field in fields {
@@ -4610,7 +4650,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         while let Some((expr, prefix)) = stack.pop() {
             let here = prefix.saturating_add(1);
             match &expr.kind {
-                ExprKind::StructLit { type_name, fields } => {
+                ExprKind::StructLit {
+                    type_name, fields, ..
+                } => {
                     for (symbol, index, _default) in self.selected_defaults(type_name, fields) {
                         let (_, child_path) =
                             costs.get(&(symbol, index)).copied().unwrap_or((0, 0));
@@ -4915,7 +4957,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         total: &mut usize,
     ) -> Option<SourceSpan> {
         match &expr.kind {
-            ExprKind::StructLit { type_name, fields } => {
+            ExprKind::StructLit {
+                type_name, fields, ..
+            } => {
                 // Charge this literal's own selections first, in field
                 // declaration order, stopping as soon as the budget breaks.
                 if let Some(symbol) = self.struct_symbols.get(&type_name.name).copied()
@@ -6982,9 +7026,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     }
                 }
             }
-            ExprKind::StructLit { type_name, fields } => {
-                self.infer_struct_literal(type_name, fields, expr.span, expected)
-            }
+            ExprKind::StructLit {
+                type_name, fields, ..
+            } => self.infer_struct_literal(type_name, fields, expr.span, expected),
             ExprKind::ArrayLit(elements) => self.infer_array_literal(elements, expected, expr.span),
             ExprKind::ArrayRepeat { value, count } => {
                 self.infer_array_repeat(value, *count, expected, expr.span)
@@ -9437,10 +9481,41 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                         if matches!(object_ty, Type::Struct(_))
                             || self.receiver_method(object_ty, &field.name).is_some() =>
                     {
-                        if let Type::Struct(id) = object_ty {
-                            self.attach_impl_method(id, &field.name, span);
-                        }
-                        if self
+                        let attach_failed = if let Type::Struct(id) = object_ty {
+                            self.attach_impl_method(id, &field.name, span)
+                        } else {
+                            false
+                        };
+                        let candidates = self
+                            .trait_method_candidates
+                            .get(&(object_ty, field.name.clone()))
+                            .cloned()
+                            .unwrap_or_default();
+                        let method = if !candidates.is_empty() {
+                            let caller = span.file();
+                            let visible = candidates
+                                .into_iter()
+                                .filter(|(trait_symbol, _)| {
+                                    self.trait_visible_to(*trait_symbol, caller)
+                                })
+                                .collect::<Vec<_>>();
+                            if visible.len() > 1 {
+                                self.error(
+                                    DiagnosticCode::AMBIGUOUS_METHOD,
+                                    format!(
+                                        "ambiguous call to method `{}` on `{}`; multiple trait implementations provide it",
+                                        field.name,
+                                        self.display_type(object_ty)
+                                    ),
+                                    span,
+                                );
+                                for arg in args {
+                                    let _ = self.infer_expr(arg, None);
+                                }
+                                return Type::Error;
+                            }
+                            visible.first().map(|(_, method)| method.clone())
+                        } else if self
                             .ambiguous_methods
                             .contains(&(object_ty, field.name.clone()))
                         {
@@ -9457,14 +9532,17 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                                 let _ = self.infer_expr(arg, None);
                             }
                             return Type::Error;
-                        }
-                        let method = self.receiver_method(object_ty, &field.name).cloned();
+                        } else {
+                            self.receiver_method(object_ty, &field.name).cloned()
+                        };
                         let Some(method) = method else {
-                            self.error(
-                                DiagnosticCode::INVALID_CALL,
-                                format!("struct has no method `{}`", field.name),
-                                field.span,
-                            );
+                            if !attach_failed {
+                                self.error(
+                                    DiagnosticCode::INVALID_CALL,
+                                    format!("struct has no method `{}`", field.name),
+                                    field.span,
+                                );
+                            }
                             for arg in args {
                                 let _ = self.infer_expr(arg, None);
                             }

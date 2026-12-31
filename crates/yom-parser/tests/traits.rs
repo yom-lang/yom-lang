@@ -3,7 +3,7 @@
 mod common;
 
 use common::{parse_ok, parse_source};
-use yom_ast::ReceiverMode;
+use yom_ast::{ReceiverMode, StmtKind};
 use yom_diagnostics::DiagnosticCode;
 
 #[test]
@@ -51,6 +51,61 @@ fn parses_trait_signatures_supertraits_and_contracts() {
     let combine = &module.traits[3];
     assert_eq!(combine.supertraits.len(), 2);
     assert_eq!(combine.supertraits[1].name.name, "Equatable");
+}
+
+#[test]
+fn parses_module_qualified_types_traits_and_enum_patterns() {
+    let module = parse_ok(concat!(
+        "impl arithmetic.Shape for arithmetic.Point:\n",
+        "    fn area(self) -> int:\n",
+        "        let p: arithmetic.Point = arithmetic.Point { x: 1, y: 2 }\n",
+        "        match arithmetic.Color.Red:\n",
+        "            case arithmetic.Color.Red:\n",
+        "                return p.x\n",
+        "fn measure[T: arithmetic.Shape](p: arithmetic.Point) -> arithmetic.Point:\n",
+        "    return p\n",
+    ));
+    let implementation = &module.impls[0];
+    assert_eq!(
+        implementation
+            .trait_ref
+            .qualifier
+            .as_ref()
+            .map(|ident| ident.name.as_str()),
+        Some("arithmetic")
+    );
+    assert_eq!(implementation.trait_ref.name.name, "Shape");
+    assert_eq!(
+        implementation
+            .target
+            .qualifier
+            .as_ref()
+            .map(|ident| ident.name.as_str()),
+        Some("arithmetic")
+    );
+    assert_eq!(implementation.target.name.name, "Point");
+    let body = &implementation.methods[0].body.statements;
+    let StmtKind::Let { ty: Some(ty), .. } = &body[0].kind else {
+        panic!("let annotation");
+    };
+    assert_eq!(ty.qualifier.as_ref().unwrap().name, "arithmetic");
+    assert_eq!(ty.name.name, "Point");
+    let StmtKind::Match { arms, .. } = &body[1].kind else {
+        panic!("match statement");
+    };
+    assert_eq!(arms[0].module.as_ref().unwrap().name, "arithmetic");
+    assert_eq!(arms[0].enum_name.name, "Color");
+    assert_eq!(arms[0].variant.name, "Red");
+    let function = &module.functions[0];
+    assert_eq!(
+        function.type_param_bounds[0][0]
+            .qualifier
+            .as_ref()
+            .unwrap()
+            .name,
+        "arithmetic"
+    );
+    assert_eq!(function.params[0].ty.name.name, "Point");
 }
 
 #[test]

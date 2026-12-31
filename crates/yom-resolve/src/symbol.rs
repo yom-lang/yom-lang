@@ -1,5 +1,6 @@
 //! Symbol identities, symbol tables and resolved name spans.
 
+use std::collections::HashMap;
 use std::fmt;
 
 use yom_source::SourceSpan;
@@ -155,6 +156,31 @@ pub struct ResolvedName {
     pub symbol: SymbolId,
 }
 
+/// The kind of public declaration exported by a module.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ModuleExportKind {
+    /// A module-level function.
+    Function,
+    /// A struct declaration.
+    Struct,
+    /// An enum declaration.
+    Enum,
+    /// A trait declaration.
+    Trait,
+}
+
+impl ModuleExportKind {
+    /// Returns the corresponding importer placeholder symbol kind.
+    pub const fn symbol_kind(self) -> SymbolKind {
+        match self {
+            Self::Function => SymbolKind::Function,
+            Self::Struct => SymbolKind::Struct,
+            Self::Enum => SymbolKind::Enum,
+            Self::Trait => SymbolKind::Trait,
+        }
+    }
+}
+
 /// One public export of an imported module, named by the exporting
 /// module's own resolution (ADR-015). `symbol` is meaningful only in the
 /// exporting module's [`SymbolTable`]; importers never use it directly,
@@ -167,6 +193,8 @@ pub struct ModuleExport {
     pub symbol: SymbolId,
     /// The export declaration's name span in the exporting module.
     pub span: SourceSpan,
+    /// The exported declaration kind.
+    pub kind: ModuleExportKind,
 }
 
 /// An imported module made available to [`crate::resolve_module_with_imports`]:
@@ -303,6 +331,64 @@ impl Resolution {
     pub(crate) fn symbols_mut(&mut self) -> &mut SymbolTable {
         &mut self.symbols
     }
+
+    /// Builds one whole-program resolution from module-local resolutions.
+    ///
+    /// Symbols are appended in part order at their base index. Names,
+    /// imports and external placeholders are remapped through each part's
+    /// map, defaulting to `base + local index`. Extra names are appended
+    /// last so cross-module rewrites at an existing span take precedence.
+    pub fn merge_parts(parts: &[ResolutionPart<'_>], extra_names: &[ResolvedName]) -> Self {
+        let mut merged = Self::new();
+        for part in parts {
+            let base = merged.symbols.len();
+            for symbol in part.resolution.symbols.symbols() {
+                merged.symbols.insert(
+                    symbol.name.clone(),
+                    symbol.kind,
+                    symbol.mutable,
+                    symbol.span,
+                    symbol.scope_depth,
+                );
+            }
+            let map = |symbol: SymbolId| {
+                part.remap
+                    .get(&symbol)
+                    .copied()
+                    .unwrap_or_else(|| SymbolId::from_index(base + symbol.index()))
+            };
+            for name in &part.resolution.names {
+                merged.names.push(ResolvedName {
+                    span: name.span,
+                    symbol: map(name.symbol),
+                });
+            }
+            for import in &part.resolution.imports {
+                merged.imports.push(ResolvedImport {
+                    path: import.path.clone(),
+                    symbol: map(import.symbol),
+                    span: import.span,
+                    qualifier_span: import.qualifier_span,
+                });
+            }
+            merged
+                .external_functions
+                .extend(part.external_functions.iter().cloned());
+        }
+        merged.names.extend(extra_names.iter().copied());
+        merged
+    }
+}
+
+/// One module-local resolution contributing to a merged program.
+pub struct ResolutionPart<'a> {
+    /// The module's own resolution.
+    pub resolution: &'a Resolution,
+    /// Cross-module symbol overrides keyed by local symbol.
+    pub remap: &'a HashMap<SymbolId, SymbolId>,
+    /// External placeholders retained in the merged resolution, already
+    /// remapped to merged symbol IDs.
+    pub external_functions: Vec<ExternalFunction>,
 }
 
 impl Default for Resolution {

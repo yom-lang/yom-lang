@@ -1446,7 +1446,9 @@ impl Lowerer<'_> {
                 object: Box::new(self.lower_expr(object)?),
                 index: Box::new(self.lower_expr(index)?),
             },
-            ExprKind::StructLit { type_name, fields } => {
+            ExprKind::StructLit {
+                type_name, fields, ..
+            } => {
                 let Type::Struct(symbol) = ty else {
                     return Err(self.internal(type_name.span, "missing struct literal type"));
                 };

@@ -1347,7 +1347,14 @@ impl<'a> Parser<'a> {
             }
             return ty;
         }
-        let ident = self.expect_identifier("a type name");
+        let first = self.expect_identifier("a type name");
+        let (qualifier, ident) = if self.eat(&TokenKind::Dot).is_some() {
+            let second = self.expect_identifier("a type name after `.`");
+            let ident = Ident::new(second.name, self.join(first.span, second.span));
+            (Some(first), ident)
+        } else {
+            (None, first)
+        };
         if self.check(&TokenKind::LBracket) {
             // Bracket type application `Option[T]`/`Result[T, E]`
             // (P3.08/P3.09, ADR-016): a named type followed by `[` can
@@ -1394,13 +1401,16 @@ impl<'a> Parser<'a> {
                 .map(|token| token.span)
                 .unwrap_or_else(|| args.last().map(|arg| arg.span).unwrap_or(open.span));
             let span = self.join(ident.span, end);
-            let ty = TypeExpr::application(ident, args, span);
+            let mut ty = TypeExpr::application(ident, args, span);
+            ty.qualifier = qualifier;
             if outermost {
                 self.suppress_cascades = saved_suppress_cascades;
             }
             return ty;
         }
-        TypeExpr::new(ident)
+        let mut ty = TypeExpr::new(ident);
+        ty.qualifier = qualifier;
+        ty
     }
 
     /// Skips one bracket-balanced array type starting at `[` without
@@ -2203,12 +2213,22 @@ impl<'a> Parser<'a> {
 
     fn parse_match_arm(&mut self) -> MatchArm {
         let start = self.bump().span;
-        let enum_name = self.expect_identifier("an enum name in a `case` arm");
+        let first = self.expect_identifier("an enum name in a `case` arm");
         self.expect_kind(
             &TokenKind::Dot,
             "`'.'` between the enum and variant names in a `case` arm",
         );
-        let variant = self.expect_identifier("a variant name in a `case` arm");
+        let second = self.expect_identifier("a variant or enum name in a `case` arm");
+        let (module, enum_name) = if self.eat(&TokenKind::Dot).is_some() {
+            (Some(first), second.clone())
+        } else {
+            (None, first)
+        };
+        let variant = if module.is_some() {
+            self.expect_identifier("a variant name in a `case` arm")
+        } else {
+            second
+        };
         let mut pattern_end = variant.span;
         let mut bindings = Vec::new();
         if self.eat(&TokenKind::LParen).is_some() {
@@ -2251,6 +2271,7 @@ impl<'a> Parser<'a> {
         let body = self.parse_block();
         let span = self.join(start, body.span);
         MatchArm {
+            module,
             enum_name,
             variant,
             bindings,

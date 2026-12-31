@@ -960,6 +960,22 @@ fn invalid_trait_impl_headers_emit_one_root_diagnostic() {
             "impl[T] Shape for Choice[T]:\n    fn area(self) -> int:\n        return 1\n",
             "E2029",
         ),
+        (
+            "impl[T] Shape for Missing:\n    fn area(self) -> int:\n        return 1\n",
+            "E2006",
+        ),
+        (
+            "impl[T] Shape for Box[Unknown]:\n    fn area(self) -> int:\n        return 1\n",
+            "E2006",
+        ),
+        (
+            "impl[T] Shape for void:\n    fn area(self) -> int:\n        return 1\n",
+            "E2006",
+        ),
+        (
+            "impl[T] Shape for Self:\n    fn area(self) -> int:\n        return 1\n",
+            "E2006",
+        ),
     ] {
         let result = checked(&format!("{prefix}{impl_block}fn main():\n    print(0)\n"));
         assert_eq!(
@@ -969,6 +985,47 @@ fn invalid_trait_impl_headers_emit_one_root_diagnostic() {
             result.diagnostics
         );
     }
+    let trait_argument = checked(concat!(
+        "trait Tag[A]:\n    fn get(self) -> A\n",
+        "struct S:\n    n: int\n",
+        "impl Tag[Missing] for S:\n    fn get(self) -> int:\n        return 1\n",
+        "fn main():\n    print(0)\n",
+    ));
+    assert_eq!(
+        codes(&trait_argument),
+        ["E2006"],
+        "{:?}",
+        trait_argument.diagnostics
+    );
+    let missing_target_bound = checked(concat!(
+        "trait Shape:\n    fn area(self) -> int\n",
+        "struct Box[T: Shape]:\n    value: T\n",
+        "trait Marker:\n    fn mark(self) -> int\n",
+        "impl[T] Marker for Box[T]:\n    fn mark(self) -> int:\n        return 1\n",
+        "fn main():\n    print(0)\n",
+    ));
+    assert_eq!(
+        codes(&missing_target_bound),
+        ["E2030"],
+        "{:?}",
+        missing_target_bound.diagnostics
+    );
+}
+
+#[test]
+fn unsatisfied_generic_impl_bounds_report_only_the_bound_failure() {
+    let source = concat!(
+        "trait Shape:\n    fn area(self) -> int\n",
+        "struct Box[T]:\n    value: T\n",
+        "impl[T: Shape] Shape for Box[T]:\n    fn area(self) -> int:\n        return self.value.area()\n",
+        "fn measure[T: Shape](item: T) -> int:\n    return item.area()\n",
+        "fn main():\n    let b = Box { value: 42 }\n",
+        "    print(b.area())\n",
+    );
+    let direct = checked(source);
+    assert_eq!(codes(&direct), ["E2030"], "{:?}", direct.diagnostics);
+    let bounded = checked(&source.replace("print(b.area())", "print(measure(b))"));
+    assert_eq!(codes(&bounded), ["E2030"], "{:?}", bounded.diagnostics);
 }
 
 #[test]
@@ -1163,7 +1220,13 @@ fn generic_impl_expansion_reuses_targets_and_respects_depth() {
     assert_eq!(result.info.generic_instances().len(), 64);
     source.push_str("    let b65 = Box { value: b64 }\n    print(b65.get())\n");
     let too_deep = checked(&source);
-    assert!(codes(&too_deep).contains(&"E2032".to_owned()));
+    let depth_codes = codes(&too_deep);
+    assert!(!depth_codes.is_empty(), "{:?}", too_deep.diagnostics);
+    assert!(
+        depth_codes.iter().all(|code| code == "E2032"),
+        "{:?}",
+        too_deep.diagnostics
+    );
 }
 
 #[test]
@@ -1207,6 +1270,7 @@ fn impl_coherence_shares_one_substitution_across_the_header() {
         ("impl Tag[int] for Pair[int, int]", true),
         ("impl[U] Tag[int] for Pair[bool, U]", false),
         ("impl[U] Tag[Option[U]] for Pair[U, int]", false),
+        ("impl[U] Tag[U] for Pair[Option[U], int]", false),
         ("impl Tag[int] for Pair[int, bool]", false),
     ] {
         let source = format!(
