@@ -21,7 +21,7 @@ impl Verifier {
             );
             return;
         };
-        let Some(enumeration) = self.enums.get(&symbol).cloned() else {
+        let Some(enumeration) = self.enums.get(&symbol) else {
             self.error(span, format!("`{op}` destination enum {symbol} is missing"));
             return;
         };
@@ -41,15 +41,16 @@ impl Verifier {
             );
             return;
         }
-        let none = enumeration.variants.iter().find(|v| v.name == "None");
-        let some = enumeration.variants.iter().find(|v| v.name == "Some");
-        let valid = none
-            .is_some_and(|variant| variant.discriminant == 0 && variant.payload.is_empty())
-            && some.is_some_and(|variant| {
-                variant.discriminant == 1
-                    && variant.payload.len() == 1
-                    && variant.payload[0].ty == payload
-            });
+        let valid = matches!(
+            enumeration.variants.as_slice(),
+            [none, some]
+                if none.name == "None"
+                    && none.discriminant == 0
+                    && none.payload.is_empty()
+                    && some.name == "Some"
+                    && some.discriminant == 1
+                    && matches!(some.payload.as_slice(), [field] if field.ty == payload)
+        );
         if !valid {
             self.error(
                 span,
