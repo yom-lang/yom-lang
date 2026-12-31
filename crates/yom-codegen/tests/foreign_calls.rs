@@ -3,7 +3,10 @@
 //! calls `yom_string_len`; invalid virtual symbol text is rejected
 //! as unsupported before any object is produced.
 
+use std::collections::HashMap;
+
 use yom_codegen::{CodegenError, EntryPoint, emit_object};
+use yom_diagnostics::DiagnosticCode;
 use yom_mir::{
     BasicBlock, CallTarget, ForeignGrants, Instruction, InstructionKind, LocalId, MirEnum,
     MirEnumField, MirFunction, MirLocal, MirModule, MirVariant, Operand, ParamMode, Terminator,
@@ -38,6 +41,16 @@ fn local(ty: Type, name: &str, mutable: bool) -> MirLocal {
 
 fn instr(kind: InstructionKind) -> Instruction {
     Instruction { kind, span: sp() }
+}
+
+/// LegacyCount grant bound to the fixed trusted canonical symbol
+/// 77 for `Result[int, int]`, stated independently of the module
+/// under test.
+fn bound_grants(target: SourceSpan) -> ForeignGrants {
+    ForeignGrants::new([target]).with_result_symbols(HashMap::from([(
+        Primitive::Int,
+        SymbolId::from_index(RESULT_SYM),
+    )]))
 }
 
 fn foreign_module(target: SourceSpan) -> MirModule {
@@ -122,7 +135,7 @@ fn granted_foreign_call_emits_symbol_and_string_len() {
     let file = sources.add_file("virtual.yom", SYMBOL);
     let target = SourceSpan::from_bounds(file, 0, SYMBOL.len()).expect("valid span");
     let verified =
-        verify_module_with_grants(&foreign_module(target), None, &ForeignGrants::new([target]))
+        verify_module_with_grants(&foreign_module(target), None, &bound_grants(target))
             .expect("granted foreign call verifies");
     let artifact = emit_object(&verified, EntryPoint::None, &sources).expect("foreign call emits");
     assert!(
@@ -143,7 +156,7 @@ fn invalid_virtual_symbol_text_is_rejected_at_emission() {
     // The verifier grants by span only; symbol-text validation is
     // codegen's job (ADR-034), so emission must reject it.
     let verified =
-        verify_module_with_grants(&foreign_module(target), None, &ForeignGrants::new([target]))
+        verify_module_with_grants(&foreign_module(target), None, &bound_grants(target))
             .expect("span-granted call verifies");
     let error = emit_object(&verified, EntryPoint::None, &sources)
         .expect_err("invalid symbol text must be rejected");
@@ -152,4 +165,42 @@ fn invalid_virtual_symbol_text_is_rejected_at_emission() {
         error.to_string().contains("valid v1 count symbol"),
         "{error}"
     );
+}
+
+#[test]
+fn missing_binding_and_impostor_destination_never_reach_emission() {
+    let target = {
+        let mut sources = SourceMap::new();
+        let file = sources.add_file("virtual.yom", SYMBOL);
+        SourceSpan::from_bounds(file, 0, SYMBOL.len()).expect("valid span")
+    };
+    let mut impostor_module = foreign_module(target);
+    let mut impostor = impostor_module.enums[0].clone();
+    impostor.symbol = SymbolId::from_index(78);
+    impostor_module.enums.push(impostor);
+    impostor_module.functions[0].locals[1].ty = Type::Enum(SymbolId::from_index(78));
+
+    // `emit_object` accepts only a `VerifiedMir` token, so a module
+    // rejected here can never reach emission: neither the unbound
+    // grant nor the bound grant with an equal-layout impostor
+    // destination (clone 78 for trusted 77) produces a token.
+    for (module, grants) in [
+        (foreign_module(target), ForeignGrants::new([target])),
+        (impostor_module, bound_grants(target)),
+    ] {
+        let diagnostics = verify_module_with_grants(&module, None, &grants)
+            .expect_err("unbound or impostor destination must not verify");
+        assert!(!diagnostics.is_empty(), "expected rejection diagnostics");
+        for diagnostic in &diagnostics {
+            assert_eq!(diagnostic.code, DiagnosticCode::INVALID_MIR);
+            assert_eq!(diagnostic.code.as_str(), "E9000");
+        }
+        assert!(
+            diagnostics.iter().any(|diagnostic| {
+                diagnostic.message.contains("foreign call destination")
+                    && diagnostic.span == Some(sp())
+            }),
+            "expected foreign call destination rejection, got {diagnostics:?}"
+        );
+    }
 }

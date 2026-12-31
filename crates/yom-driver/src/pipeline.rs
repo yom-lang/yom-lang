@@ -742,6 +742,29 @@ fn finish_verified_analysis(
     merged_keys: HashMap<CanonicalType, SymbolId>,
     mir: &yom_mir::MirModule,
 ) -> Analysis {
+    // Bind each validated native export signature to its trusted
+    // merged-graph `Result[success, int]` symbol before `host_grants`
+    // consumes `merged_keys`. The symbol comes only from that exact
+    // canonical key in the merged graph — never from the MIR, a
+    // provider name, or a hardcoded success list. A missing key
+    // leaves the success primitive unbound and verification then
+    // rejects the call's destination; unused exports are not
+    // required to be materialized.
+    let mut result_symbols: HashMap<Primitive, SymbolId> = HashMap::new();
+    for module in prepared {
+        let PreparedBody::Native(package) = &module.body else {
+            continue;
+        };
+        for export in &package.exports {
+            let key = CanonicalType::Result(
+                Box::new(CanonicalType::Primitive(export.signature.result())),
+                Box::new(CanonicalType::Primitive(Primitive::Int)),
+            );
+            if let Some(symbol) = merged_keys.get(&key) {
+                result_symbols.insert(export.signature.result(), *symbol);
+            }
+        }
+    }
     let env_grants = host_grants(prepared, bases, merged_keys);
     let foreign_grants = yom_mir::ForeignGrants::typed(
         prepared
@@ -756,7 +779,8 @@ fn finish_verified_analysis(
                 PreparedBody::Source { .. } => None,
             })
             .flatten(),
-    );
+    )
+    .with_result_symbols(result_symbols);
     match yom_mir::verify_module_with_grants(mir, env_grants.as_ref(), &foreign_grants) {
         Ok(verified) => Analysis {
             sources,
@@ -2757,10 +2781,29 @@ mod driver_signed_grant_tail {
         }
     }
 
+    /// The trusted merged-graph key for the synthetic
+    /// `Result[int, int]` destination, bound to `symbol`. Callers
+    /// pass the fixed canonical symbol for success and a wrong
+    /// symbol (or no key) for the negative controls; the expected
+    /// symbol is never read back from the synthetic MIR.
+    fn trusted_result_keys(symbol: usize) -> HashMap<CanonicalType, SymbolId> {
+        HashMap::from([(
+            CanonicalType::Result(
+                Box::new(CanonicalType::Primitive(Primitive::Int)),
+                Box::new(CanonicalType::Primitive(Primitive::Int)),
+            ),
+            SymbolId::from_index(symbol),
+        )])
+    }
+
     /// Runs the fixed synthetic MIR through the real driver tail with
     /// a single synthetic native prepared module. No warnings enter
     /// the analysis and the MIR itself is never mutated.
-    fn synthetic_analysis(export_span: SourceSpan, signature: ForeignSignature) -> Analysis {
+    fn synthetic_analysis(
+        export_span: SourceSpan,
+        signature: ForeignSignature,
+        merged_keys: HashMap<CanonicalType, SymbolId>,
+    ) -> Analysis {
         let mir = valid_call_module();
         let prepared = vec![synthetic_prepared(synthetic_package(
             export_span,
@@ -2772,7 +2815,7 @@ mod driver_signed_grant_tail {
             Vec::new(),
             &prepared,
             &HashMap::new(),
-            HashMap::new(),
+            merged_keys,
             &mir,
         )
     }
@@ -2787,10 +2830,11 @@ mod driver_signed_grant_tail {
             assert_eq!(diagnostic.code.as_str(), "E9000");
         }
         assert!(
-            diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic.message.contains(needle)),
-            "expected a diagnostic containing {needle:?}, got {:?}",
+            diagnostics.iter().any(|diagnostic| {
+                diagnostic.message.contains(needle)
+                    && diagnostic.span == Some(call_span())
+            }),
+            "expected a diagnostic containing {needle:?} at the call span, got {:?}",
             diagnostics
                 .iter()
                 .map(|diagnostic| diagnostic.message.as_str())
@@ -2832,11 +2876,12 @@ mod driver_signed_grant_tail {
         label: &str,
         export_span: SourceSpan,
         signature: ForeignSignature,
+        merged_keys: HashMap<CanonicalType, SymbolId>,
         needle: &str,
     ) {
         let temp = TempDir::new(label);
         let output = temp.path.join("app");
-        let analysis = synthetic_analysis(export_span, signature);
+        let analysis = synthetic_analysis(export_span, signature, merged_keys);
         assert!(
             analysis.internal,
             "rejected analysis must be internal: {:?}",
@@ -2872,7 +2917,11 @@ mod driver_signed_grant_tail {
     #[test]
     fn synthetic_signed_grant_success_is_verified_without_linking() {
         let signature = ForeignSignature::signed(&[Primitive::String]).unwrap();
-        let analysis = synthetic_analysis(target_span(), signature);
+        let analysis = synthetic_analysis(
+            target_span(),
+            signature,
+            trusted_result_keys(RESULT_SYMBOL),
+        );
         assert!(
             analysis.diagnostics.is_empty(),
             "synthetic success diagnostics: {:?}",
@@ -2893,7 +2942,13 @@ mod driver_signed_grant_tail {
     #[test]
     fn span_mutation_f1_rejected_through_driver_tail() {
         let signature = ForeignSignature::signed(&[Primitive::String]).unwrap();
-        assert_rejected_through_driver_tail("span", span(500, 510), signature, "ungranted foreign");
+        assert_rejected_through_driver_tail(
+            "span",
+            span(500, 510),
+            signature,
+            trusted_result_keys(RESULT_SYMBOL),
+            "ungranted foreign",
+        );
     }
 
     #[test]
@@ -2903,7 +2958,32 @@ mod driver_signed_grant_tail {
             "signature",
             target_span(),
             signature,
+            trusted_result_keys(RESULT_SYMBOL),
             "foreign call expects",
+        );
+    }
+
+    #[test]
+    fn missing_merged_result_key_rejected_through_driver_tail() {
+        let signature = ForeignSignature::signed(&[Primitive::String]).unwrap();
+        assert_rejected_through_driver_tail(
+            "missing-result-key",
+            target_span(),
+            signature,
+            HashMap::new(),
+            "foreign call destination",
+        );
+    }
+
+    #[test]
+    fn wrong_merged_result_key_rejected_through_driver_tail() {
+        let signature = ForeignSignature::signed(&[Primitive::String]).unwrap();
+        assert_rejected_through_driver_tail(
+            "wrong-result-key",
+            target_span(),
+            signature,
+            trusted_result_keys(78),
+            "foreign call destination",
         );
     }
 

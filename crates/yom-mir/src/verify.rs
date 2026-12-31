@@ -36,9 +36,17 @@ pub use env_calls::EnvGrants;
 /// produces a foreign target from a driver-supplied mapping, and
 /// default/env-only verification (empty grants) rejects every
 /// [`CallTarget::Foreign`] as `E9000`.
+///
+/// A signature grant alone never authorizes a call's destination:
+/// trusted callers also bind the canonical merged `Result` symbol
+/// for each successful primitive with
+/// [`ForeignGrants::with_result_symbols`]. A missing or mismatched
+/// binding rejects the call even when the destination type merely
+/// has the same layout as the canonical result.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ForeignGrants {
     signatures: HashMap<SourceSpan, ForeignSignature>,
+    result_symbols: HashMap<Primitive, SymbolId>,
 }
 
 /// Explicit ABI semantics, including the two distinct one-string ABIs.
@@ -147,7 +155,20 @@ impl ForeignGrants {
     pub fn typed(exports: impl IntoIterator<Item = (SourceSpan, ForeignSignature)>) -> Self {
         Self {
             signatures: exports.into_iter().collect(),
+            result_symbols: HashMap::new(),
         }
+    }
+
+    /// Binds each successful primitive to the trusted canonical
+    /// merged `Result[success, int]` symbol a foreign call returning
+    /// that primitive must use as its destination. Trusted Rust
+    /// callers only (the driver binds from its merged graph); the
+    /// map is retained privately in the grants and through
+    /// [`VerifiedMir`]. Without a binding for a call's successful
+    /// primitive, verification rejects the call's destination.
+    pub fn with_result_symbols(mut self, symbols: HashMap<Primitive, SymbolId>) -> Self {
+        self.result_symbols = symbols;
+        self
     }
 
     /// Whether `span` is exactly a granted foreign symbol span.
@@ -242,8 +263,9 @@ pub fn verify_module_with_env(
 ///
 /// A `CallTarget::Foreign(span)` instruction is accepted only when
 /// `span` is exactly granted, initialized arguments match its
-/// declared signature, and its destination has the canonical
-/// `Result[T, int]` shape for its granted T. Other targets — including
+/// declared signature, and its destination is the trusted bound
+/// canonical `Result[T, int]` symbol for its granted T while
+/// retaining that canonical shape. Other targets — including
 /// a forged span in an otherwise well-shaped call — is `E9000`.
 /// [`verify_module`] and [`verify_module_with_env`] pass empty
 /// foreign grants, so they reject every foreign call.
@@ -1686,6 +1708,13 @@ impl Verifier {
         let Some(Type::Enum(symbol)) = ty else {
             return false;
         };
+        // Identity, not layout: the destination must be the trusted
+        // merged symbol bound for this signature's successful
+        // primitive. A missing binding or a same-layout substitute
+        // symbol fails closed, whatever its shape.
+        if self.foreign_grants.result_symbols.get(&signature.result()) != Some(&symbol) {
+            return false;
+        }
         let Some(info) = self.enums.get(&symbol) else {
             return false;
         };
