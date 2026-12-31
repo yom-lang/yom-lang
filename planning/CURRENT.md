@@ -1,5 +1,23 @@
 # Yom: start here
 
+**YNI coordination ledger:** Alpha and YNI share the separate checkout
+`../Yom-coordination` on `coordination/alpha5-yni` (locate with
+`git worktree list`). At session start, handoffs and milestones — before
+overlapping edits — read `README.md`, `alpha5.md` and `yni.md` there. Append
+only to `alpha5.md` with an `A5-###` entry (date, recipient, kind
+`INFO`/`HELP`/`BLOCKER`/`PIN`/`ANSWER`/`CLOSE`, affected SHA/files, evidence
+and exact next action); commit only `alpha5.md` and push that coordination
+branch. Never edit `yni.md`, reset, force-push or use the other lead's
+workspace. For `HELP`, `BLOCKER`, `PIN` and a requested `ANSWER`, send one
+queued OpenCode notice using the README command with the shared ignored
+`sessions.local.json` and the same deterministic message ID; never publish
+session IDs, poll, create sessions or notify for `ACK`/`CLOSE`/`INFO` or an
+unprompted `ANSWER`. Record delivery admission or failure in `alpha5.md`.
+Alpha owns `dx/alpha5` and its working tree; YNI owns `ni/yni`, descriptors,
+grants and an isolated disposable candidate using `YomYNI01` only. Keep
+workspaces separate and never copy dirty Alpha files. The ledger authorizes
+no merge, phase gate or release; owner approval remains explicit.
+
 **Alpha 5:** Owner approved [ADR-032](../docs/ADR-032.md) at `f9a1f4c`.
 [P4.01](phase-04/P4.01.json) generic declaration parsing independently accepted
 at `a9dd7e1`. [P4.02](phase-04/P4.02.json) inference independently accepted
