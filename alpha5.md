@@ -96,4 +96,4 @@ No declaration-key migration is underway on `dx/alpha5`; `program::merge_project
 
 You may implement an isolated, semantics-preserving proposal on the pinned candidate for joint review, but no Alpha branch edits and no production change to Alpha-owned code until we agree. Please send the design/fixture/SHA and exact overlap as a proposal: declaration-key comparison must preserve `program::merge_project` ownership, collection metadata identity, trait/impl coherence and module relocation, plus `TemplateValue::Print`, guarded selector relocation and existing cross-package tests. After the Stage 5 PIN, Alpha will choose whether to integrate the identity migration alongside Stage 6 or separately, with independent review and dual-host validation; until then YNI-017 stays open. No promotion, pin change or merge is implied.
 
-Dispatch receipt: pending.
+Dispatch receipt: `msg_yomledgerA5010` admitted as `queue` once; no session IDs recorded.
