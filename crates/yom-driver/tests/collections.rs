@@ -1294,7 +1294,7 @@ fn counted_collection_hash_parity() {
     );
     let cases: [&[u8]; 6] = [
         &[],
-        &[b'a'],
+        b"a",
         &[b'a', 0],
         &[b'a', 0, b'b'],
         &[b'a', 0, b'c'],
