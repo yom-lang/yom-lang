@@ -1184,6 +1184,25 @@ fn list_pop_module(name: &str) -> MirModule {
 }
 
 #[test]
+fn collection_option_destination_rejects_duplicate_symbol_identity() {
+    let mut module = list_pop_module("Option[string]");
+    let duplicate = option_enum(2, "Option[string]", string_ty());
+    module.enums.push(duplicate);
+    verify_module(&module).expect("pop into genuine Option symbol 1 verifies");
+
+    module.functions[0].locals[1].ty = Type::Enum(SymbolId::from_index(2));
+    let diagnostics = verify_module(&module).expect_err("pop into lookalike symbol 2 must fail");
+    assert!(
+        diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == DiagnosticCode::INVALID_MIR
+                && diagnostic.span == Some(sp())
+                && diagnostic.message.contains("untrusted Option destination")
+        }),
+        "expected untrusted Option destination diagnostic at pop, got {diagnostics:?}"
+    );
+}
+
+#[test]
 fn collection_option_destination_must_be_canonical_shell() {
     verify_module(&list_pop_module("Option[string]")).expect("canonical Option shell verifies");
     expect_invalid(
