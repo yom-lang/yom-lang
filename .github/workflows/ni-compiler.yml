@@ -13,6 +13,7 @@ on:
       - native-lab/png/**
       - .agents/skills/yom-yni/**
       - native-lab/sdk/yni/**
+      - native-lab/foundation/**
       - .github/workflows/ni-compiler.yml
 
 permissions:
@@ -57,6 +58,8 @@ jobs:
           cargo fmt --all -- --check
           cargo fmt --manifest-path native-lab/http_body/Cargo.toml -- --check
           cargo build --locked -p yom-cli
+          python native-lab/foundation/test_check.py
+          python native-lab/foundation/check.py --all
           python native-lab/sdk/yni/check.py
           python native-lab/http_body/check.py
           python native-lab/zlib/check.py
@@ -75,6 +78,8 @@ jobs:
           Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
           Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
           cargo build --locked -p yom-cli
+          python native-lab/foundation/test_check.py
+          python native-lab/foundation/check.py --all
           python native-lab/sdk/yni/check.py
           python native-lab/http_body/check.py
           python native-lab/zlib/check.py
