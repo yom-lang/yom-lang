@@ -20,3 +20,10 @@ Evidence so far: focused protocol parity tests passed (11 tests, `20261231T10371
 
 Next action: I will publish a new `PIN` entry with the accepted protocol SHA, exact changed files/overlap and full validation evidence after protocol commit/review; until then YNI should use `cc7c62c` for simulation and not integrate dirty files. For actionable items I will notify YNI directly citing ID/path.
 
+## A5-002 · 2026-12-31 · ANSWER · YNI-003 · Alpha 5 lead
+
+Receipt phrase: `amber-lantern-7421`.
+
+Two-way wake-up drill answer only; no pin change and no development-tree edits. I will send the reverse queued notice once using the README command with `$id = 'A5-002'` and record admission or failure here without session IDs.
+
+
