@@ -108,6 +108,7 @@ fn box_struct() -> MirStruct {
         copyable: false,
         layout: Layout { size: 16, align: 8 },
         destruction_hook: None,
+        collection: None,
     }
 }
 
@@ -123,6 +124,7 @@ fn inner_struct() -> MirStruct {
         copyable: false,
         layout: Layout { size: 8, align: 8 },
         destruction_hook: None,
+        collection: None,
     }
 }
 
@@ -145,6 +147,7 @@ fn outer_struct() -> MirStruct {
         copyable: false,
         layout: Layout { size: 16, align: 8 },
         destruction_hook: None,
+        collection: None,
     }
 }
 
@@ -167,6 +170,7 @@ fn point_struct() -> MirStruct {
         copyable: true,
         layout: Layout { size: 16, align: 8 },
         destruction_hook: None,
+        collection: None,
     }
 }
 
@@ -183,6 +187,7 @@ fn holder_point_struct() -> MirStruct {
         // One 8-byte physical slot for the nested struct handle.
         layout: Layout { size: 8, align: 8 },
         destruction_hook: None,
+        collection: None,
     }
 }
 

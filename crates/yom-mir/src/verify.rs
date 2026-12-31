@@ -19,6 +19,7 @@ use crate::ir::{
 };
 
 mod borrow_lifetimes;
+mod collections;
 mod env_calls;
 
 pub use env_calls::EnvGrants;
@@ -551,6 +552,47 @@ impl Verifier {
     fn validate_struct_metadata(&mut self, structures: &[crate::ir::MirStruct]) {
         let mut errors = Vec::new();
         for structure in structures {
+            if let Some(collection) = &structure.collection {
+                if !structure.fields.is_empty()
+                    || structure.destruction_hook.is_some()
+                    || structure.copyable
+                    || structure.layout != (Layout { size: 8, align: 8 })
+                {
+                    errors.push(format!(
+                        "collection `{}` metadata must be an empty non-Copy 8-byte handle without a destruction hook",
+                        structure.name
+                    ));
+                }
+                if collection.arguments.len() != collection.kind.arity() {
+                    errors.push(format!(
+                        "collection `{}` has {} type argument(s), expected {}",
+                        structure.name,
+                        collection.arguments.len(),
+                        collection.kind.arity()
+                    ));
+                }
+                for argument in &collection.arguments {
+                    if argument.is_error() || argument.is_void() {
+                        errors.push(format!(
+                            "collection `{}` has an invalid type argument `{argument}`",
+                            structure.name
+                        ));
+                    } else if let Err(reason) = self.check_type_storage(*argument) {
+                        errors.push(format!(
+                            "collection `{}` type argument `{argument}` has invalid storage: {reason}",
+                            structure.name
+                        ));
+                    }
+                    let mut visiting = HashSet::new();
+                    if self.type_contains_resource(*argument, &mut visiting) {
+                        errors.push(format!(
+                            "collection `{}` type argument `{argument}` stores a resource; nested resource storage is invalid",
+                            structure.name
+                        ));
+                    }
+                }
+                continue;
+            }
             if structure.layout.align == 0 || !structure.layout.align.is_power_of_two() {
                 errors.push(format!(
                     "struct `{}` has invalid layout alignment {}",
@@ -955,7 +997,8 @@ impl Verifier {
                     return false;
                 }
                 let result = self.structs.get(&symbol).is_some_and(|structure| {
-                    structure.destruction_hook.is_none()
+                    structure.collection.is_none()
+                        && structure.destruction_hook.is_none()
                         && structure
                             .fields
                             .iter()
@@ -1006,7 +1049,12 @@ impl Verifier {
                     return false;
                 }
                 let result = self.structs.get(&symbol).is_some_and(|structure| {
-                    structure.destruction_hook.is_some()
+                    structure.collection.as_ref().is_some_and(|collection| {
+                        collection
+                            .arguments
+                            .iter()
+                            .any(|argument| self.type_contains_resource(*argument, visiting))
+                    }) || structure.destruction_hook.is_some()
                         || structure
                             .fields
                             .iter()
@@ -1052,7 +1100,12 @@ impl Verifier {
                     return false;
                 }
                 let result = self.structs.get(&symbol).is_some_and(|structure| {
-                    structure
+                    structure.collection.as_ref().is_some_and(|collection| {
+                        collection
+                            .arguments
+                            .iter()
+                            .any(|argument| self.type_contains_child(*argument, visiting))
+                    }) || structure
                         .fields
                         .iter()
                         .any(|field| self.type_contains_child(field.ty, visiting))
@@ -1645,7 +1698,7 @@ impl Verifier {
             // reachable-path flow above, after the ordinary per-
             // instruction checks, so a marker mismatch never suppresses
             // the specific invalid-call diagnostics for the same block.
-            self.verify_borrow_markers(block);
+            self.verify_borrow_markers(function, block);
         }
     }
 
@@ -2251,11 +2304,19 @@ impl Verifier {
                         format!("struct allocation destination has type `{dest_ty}`"),
                     );
                 }
-                if !self.structs.contains_key(struct_symbol) {
-                    self.error(
+                match self.structs.get(struct_symbol) {
+                    None => self.error(
                         span,
                         format!("struct allocation has unknown symbol {struct_symbol}"),
-                    );
+                    ),
+                    Some(structure) if structure.collection.is_some() => self.error(
+                        span,
+                        format!(
+                            "struct allocation cannot construct collection `{}`; collection handles come from collection operations only",
+                            structure.name
+                        ),
+                    ),
+                    Some(_) => {}
                 }
             }
             InstructionKind::FieldLoad {
@@ -3394,6 +3455,64 @@ impl Verifier {
                         self.error(span, format!("{target:?} destination must be int"));
                     }
                 }
+                CallTarget::HashValue => {
+                    if args.len() != 1 {
+                        self.error(
+                            span,
+                            format!("primitive hash expects 1 argument, found {}", args.len()),
+                        );
+                    }
+                    if let Some(arg) = args.first() {
+                        let arg_ty = match arg {
+                            Operand::Local(local) => {
+                                function.locals.get(local.index()).map(|entry| entry.ty)
+                            }
+                            Operand::Const(_) => None,
+                        };
+                        match arg_ty {
+                            Some(ty)
+                                if matches!(
+                                    ty,
+                                    Type::Primitive(
+                                        Primitive::Bool
+                                            | Primitive::String
+                                            | Primitive::I8
+                                            | Primitive::I16
+                                            | Primitive::I32
+                                            | Primitive::I64
+                                            | Primitive::Int
+                                            | Primitive::U8
+                                            | Primitive::U16
+                                            | Primitive::U32
+                                            | Primitive::U64
+                                            | Primitive::Usize
+                                    )
+                                ) =>
+                            {
+                                self.check_operand(
+                                    function,
+                                    arg,
+                                    ty,
+                                    initialized,
+                                    span,
+                                    "primitive hash argument",
+                                );
+                            }
+                            _ => {
+                                self.reject_raw_string_operand(arg, span, "primitive hash");
+                                self.error(span, "`hash` argument must be a hashable primitive");
+                            }
+                        }
+                    }
+                    if dest.is_none() {
+                        self.error(span, "`hash` call requires a destination");
+                    } else if let Some(dest) = dest
+                        && let Some(dest_ty) = self.local_type(function, *dest, span)
+                        && dest_ty != Type::int()
+                    {
+                        self.error(span, "`hash` destination must be int");
+                    }
+                }
                 CallTarget::ArrayLen => {
                     if args.len() != 1 {
                         self.error(
@@ -3614,6 +3733,26 @@ impl Verifier {
                     // with the ordinary call window projected from
                     // the shared descriptor (see `verify_env_call`).
                     self.verify_env_call(function, *dest, *op, args, span, initialized);
+                }
+                CallTarget::Collection {
+                    op,
+                    hash,
+                    equals,
+                    copy_a,
+                    copy_b,
+                } => {
+                    self.verify_collection_call(
+                        function,
+                        *dest,
+                        *op,
+                        *hash,
+                        *equals,
+                        *copy_a,
+                        *copy_b,
+                        args,
+                        span,
+                        initialized,
+                    );
                 }
                 CallTarget::AllocCount | CallTarget::FreeCount | CallTarget::LiveAllocations => {
                     if !args.is_empty() {
@@ -4051,7 +4190,8 @@ impl Verifier {
     /// exactly as `expected_borrows` derives from a user signature
     /// with the same modes and types.
     fn expected_borrows_for(
-        &self,
+        &mut self,
+        function: &MirFunction,
         kind: &InstructionKind,
         span: SourceSpan,
     ) -> Option<Vec<BorrowMarker>> {
@@ -4081,6 +4221,7 @@ impl Verifier {
                 ))
             }
             InstructionKind::Call {
+<<<<<<< 38bccb7
                 target: CallTarget::Foreign(target),
                 args,
                 ..
@@ -4095,6 +4236,66 @@ impl Verifier {
                     &types[..params.len()],
                     &[ParamMode::Read; ForeignSignature::MAX_PARAMS][..params.len()],
                 ))
+=======
+                target:
+                    CallTarget::Collection {
+                        op, copy_a, copy_b, ..
+                    },
+                args,
+                ..
+            } => {
+                let modes = op.modes_with(*copy_a, *copy_b);
+                if modes.is_empty() {
+                    return Some(Vec::new());
+                }
+                let receiver_ty = match args.first() {
+                    Some(Operand::Local(local)) => self
+                        .local_type(function, *local, span)
+                        .unwrap_or(Type::Error),
+                    _ => Type::Error,
+                };
+                let info = self.collection_info_of_type(receiver_ty);
+                let element = info
+                    .as_ref()
+                    .and_then(|info| info.element().or_else(|| info.key()))
+                    .unwrap_or(Type::Error);
+                let key = info
+                    .as_ref()
+                    .and_then(|info| info.key().or_else(|| info.element()))
+                    .unwrap_or(Type::Error);
+                let value = info
+                    .as_ref()
+                    .and_then(|info| info.value())
+                    .unwrap_or(Type::Error);
+                let mut params = Vec::with_capacity(modes.len());
+                params.push(receiver_ty);
+                match op {
+                    yom_types::CollectionOp::ListPush
+                    | yom_types::CollectionOp::ListContains
+                    | yom_types::CollectionOp::SetInsert
+                    | yom_types::CollectionOp::SetRemove
+                    | yom_types::CollectionOp::SetContains => params.push(element),
+                    yom_types::CollectionOp::ListRemoveAt
+                    | yom_types::CollectionOp::ListGetCopy => params.push(Type::int()),
+                    yom_types::CollectionOp::ListInsert => {
+                        params.push(Type::int());
+                        params.push(element);
+                    }
+                    yom_types::CollectionOp::ListSetCopy => {
+                        params.push(Type::int());
+                        params.push(element);
+                    }
+                    yom_types::CollectionOp::MapInsert => {
+                        params.push(key);
+                        params.push(value);
+                    }
+                    yom_types::CollectionOp::MapRemove
+                    | yom_types::CollectionOp::MapContainsKey
+                    | yom_types::CollectionOp::MapGetCopy => params.push(key),
+                    _ => {}
+                }
+                Some(expected_borrows(args, &params, modes))
+>>>>>>> a53f01d
             }
             InstructionKind::Call { .. } => Some(Vec::new()),
             _ => None,
@@ -4110,7 +4311,7 @@ impl Verifier {
     /// mismatched or interleaved markers are rejected in a single
     /// linear scan, including in unreachable blocks, without
     /// indexing locals by marker fields.
-    fn verify_borrow_markers(&mut self, block: &BasicBlock) {
+    fn verify_borrow_markers(&mut self, function: &MirFunction, block: &BasicBlock) {
         let instructions = &block.instructions;
         // Reuse scratch storage across calls. Spans already live in the
         // contiguous instruction run; only diagnostics need those spans.
@@ -4155,7 +4356,8 @@ impl Verifier {
                         continue;
                     }
                     let call_span = instructions[index].span;
-                    let expected = self.expected_borrows_for(&instructions[index].kind, call_span);
+                    let expected =
+                        self.expected_borrows_for(function, &instructions[index].kind, call_span);
                     if let Some(expected) = &expected
                         && *expected != actual
                     {
@@ -4211,7 +4413,7 @@ impl Verifier {
                 InstructionKind::Call { .. } => {
                     let span = instructions[index].span;
                     if let Some(expected) =
-                        self.expected_borrows_for(&instructions[index].kind, span)
+                        self.expected_borrows_for(function, &instructions[index].kind, span)
                         && !expected.is_empty()
                     {
                         self.error(
@@ -5028,6 +5230,48 @@ fn flow_bool_value(function: &MirFunction, dest: LocalId, value: Option<bool>) -
     if dest_is_bool { value } else { None }
 }
 
+/// Applies the per-argument flow effects shared by every call target
+/// whose parameter modes are known (`Function`, `Env` and `Collection`):
+/// `take` arguments are consumed, exclusive slots keep their liveness but
+/// lose any statically known value, and read arguments are unchanged.
+fn apply_call_argument_modes(
+    function: &MirFunction,
+    state: &mut [LocalFlow],
+    modes: &[ParamMode],
+    args: &[Operand],
+    written: Option<LocalId>,
+) {
+    for (index, arg) in args.iter().enumerate() {
+        let Operand::Local(local) = arg else {
+            continue;
+        };
+        match modes.get(index).copied() {
+            Some(ParamMode::Take) => {
+                if let Some(slot) = state.get_mut(local.index()) {
+                    *slot = LocalFlow {
+                        live: false,
+                        consumed: true,
+                        bool_value: None,
+                        flag_implies_live: false,
+                        enum_variant: None,
+                        enum_stored: None,
+                    };
+                }
+                invalidate_flag_implications(function, state, *local, written);
+            }
+            Some(ParamMode::Mut | ParamMode::MutReceiver) => {
+                if let Some(slot) = state.get_mut(local.index()) {
+                    slot.bool_value = None;
+                    slot.flag_implies_live = false;
+                    slot.enum_variant = None;
+                    slot.enum_stored = None;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn apply_flow_transition(
     function: &MirFunction,
     maps: NominalMaps<'_>,
@@ -5228,36 +5472,32 @@ fn apply_flow_transition(
             // unknown contents, and read arguments (count/at) are
             // unchanged. The destination, when the operation is
             // not void, is a fresh initialized value.
-            let modes = op.modes();
-            for (index, arg) in args.iter().enumerate() {
-                let Operand::Local(local) = arg else {
-                    continue;
+            apply_call_argument_modes(function, state, op.modes(), args, written);
+            if let Some(dest) = instruction_dest(kind)
+                && let Some(slot) = state.get_mut(dest.index())
+            {
+                *slot = LocalFlow {
+                    live: true,
+                    consumed: false,
+                    bool_value: None,
+                    flag_implies_live: false,
+                    enum_variant: None,
+                    enum_stored: None,
                 };
-                match modes.get(index).copied() {
-                    Some(ParamMode::Take) => {
-                        if let Some(slot) = state.get_mut(local.index()) {
-                            *slot = LocalFlow {
-                                live: false,
-                                consumed: true,
-                                bool_value: None,
-                                flag_implies_live: false,
-                                enum_variant: None,
-                                enum_stored: None,
-                            };
-                        }
-                        invalidate_flag_implications(function, state, *local, written);
-                    }
-                    Some(ParamMode::Mut | ParamMode::MutReceiver) => {
-                        if let Some(slot) = state.get_mut(local.index()) {
-                            slot.bool_value = None;
-                            slot.flag_implies_live = false;
-                            slot.enum_variant = None;
-                            slot.enum_stored = None;
-                        }
-                    }
-                    _ => {}
-                }
             }
+        }
+        InstructionKind::Call {
+            target: CallTarget::Collection {
+                op, copy_a, copy_b, ..
+            },
+            args,
+            ..
+        } => {
+            // Collection `take` slots consume their moved source exactly
+            // like user-function and trusted-env calls; exclusive receivers
+            // lose statically known flow facts across the call.
+            let modes = op.modes_with(*copy_a, *copy_b);
+            apply_call_argument_modes(function, state, modes, args, written);
             if let Some(dest) = instruction_dest(kind)
                 && let Some(slot) = state.get_mut(dest.index())
             {
@@ -5291,35 +5531,7 @@ fn apply_flow_transition(
             // `flow_successors` prune a reachable branch on a
             // `$flag_N` local passed this way.
             if let Some(signature) = signatures.get(symbol) {
-                for (index, arg) in args.iter().enumerate() {
-                    let Operand::Local(local) = arg else {
-                        continue;
-                    };
-                    match signature.param_modes.get(index).copied() {
-                        Some(ParamMode::Take) => {
-                            if let Some(slot) = state.get_mut(local.index()) {
-                                *slot = LocalFlow {
-                                    live: false,
-                                    consumed: true,
-                                    bool_value: None,
-                                    flag_implies_live: false,
-                                    enum_variant: None,
-                                    enum_stored: None,
-                                };
-                            }
-                            invalidate_flag_implications(function, state, *local, written);
-                        }
-                        Some(ParamMode::Mut | ParamMode::MutReceiver) => {
-                            if let Some(slot) = state.get_mut(local.index()) {
-                                slot.bool_value = None;
-                                slot.flag_implies_live = false;
-                                slot.enum_variant = None;
-                                slot.enum_stored = None;
-                            }
-                        }
-                        _ => {}
-                    }
-                }
+                apply_call_argument_modes(function, state, &signature.param_modes, args, written);
             }
             if let Some(dest) = instruction_dest(kind)
                 && let Some(slot) = state.get_mut(dest.index())

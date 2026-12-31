@@ -373,6 +373,7 @@ fn verifier_rejects_uninitialized_clone_drop_call_and_bad_metadata() {
             copyable: true,
             layout: Layout { size: 8, align: 8 },
             destruction_hook: None,
+            collection: None,
         }],
         functions: Vec::new(),
         tests: Vec::new(),
@@ -389,6 +390,7 @@ fn verifier_rejects_uninitialized_clone_drop_call_and_bad_metadata() {
                 copyable: true,
                 layout: Layout { size: 0, align: 1 },
                 destruction_hook: None,
+                collection: None,
             },
             MirStruct {
                 symbol: SymbolId::from_index(0),
@@ -397,6 +399,7 @@ fn verifier_rejects_uninitialized_clone_drop_call_and_bad_metadata() {
                 copyable: true,
                 layout: Layout { size: 0, align: 1 },
                 destruction_hook: None,
+                collection: None,
             },
         ],
         functions: Vec::new(),
@@ -509,6 +512,7 @@ fn verifier_rejects_invalid_physical_struct_metadata() {
         copyable: true,
         layout: Layout { size: 16, align: 8 },
         destruction_hook: None,
+        collection: None,
     }]);
     expect_invalid(&overlap, "overlap");
 
@@ -522,6 +526,7 @@ fn verifier_rejects_invalid_physical_struct_metadata() {
         copyable: true,
         layout: Layout { size: 9, align: 8 },
         destruction_hook: None,
+        collection: None,
     }]);
     expect_invalid(&undersized, "undersized");
 
@@ -532,6 +537,7 @@ fn verifier_rejects_invalid_physical_struct_metadata() {
         copyable: false,
         layout: Layout { size: 8, align: 8 },
         destruction_hook: None,
+        collection: None,
     }]);
     expect_invalid(&unknown, "unknown struct");
 
@@ -543,6 +549,7 @@ fn verifier_rejects_invalid_physical_struct_metadata() {
             copyable: false,
             layout: Layout { size: 8, align: 8 },
             destruction_hook: None,
+            collection: None,
         },
         MirStruct {
             symbol: SymbolId::from_index(1),
@@ -551,6 +558,7 @@ fn verifier_rejects_invalid_physical_struct_metadata() {
             copyable: false,
             layout: Layout { size: 8, align: 8 },
             destruction_hook: None,
+            collection: None,
         },
     ]);
     expect_invalid(&cycle, "cycle");
@@ -565,6 +573,7 @@ fn verifier_rejects_invalid_physical_struct_metadata() {
             align: 1,
         },
         destruction_hook: None,
+        collection: None,
     }]);
     expect_invalid(&oversized, "exceeds the Phase 2 limit");
 
@@ -575,6 +584,7 @@ fn verifier_rejects_invalid_physical_struct_metadata() {
         copyable: true,
         layout: Layout { size: 16, align: 8 },
         destruction_hook: None,
+        collection: None,
     }]);
     expect_invalid(&misaligned, "is not aligned");
 }

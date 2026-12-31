@@ -91,6 +91,7 @@ fn ticket_struct(hook: Option<SymbolId>, copyable: bool) -> MirStruct {
         destruction_hook: hook,
         copyable,
         layout: Layout { size: 8, align: 8 },
+        collection: None,
     }
 }
 
@@ -224,6 +225,7 @@ fn zero_field_resource_verifies_and_runs() {
         destruction_hook: Some(sym(HOOK_SYM)),
         copyable: false,
         layout: Layout { size: 0, align: 1 },
+        collection: None,
     };
     let hook = MirFunction {
         symbol: Some(sym(HOOK_SYM)),
@@ -571,6 +573,7 @@ fn nested_resource_storage_is_rejected_in_metadata() {
         destruction_hook: None,
         copyable: false,
         layout: Layout { size: 8, align: 8 },
+        collection: None,
     });
     expect_invalid(&module, "stores a resource");
 
@@ -912,6 +915,7 @@ fn two_field_module(stores: Vec<Instruction>) -> MirModule {
         destruction_hook: Some(sym(HOOK_SYM)),
         copyable: false,
         layout: Layout { size: 16, align: 8 },
+        collection: None,
     };
     let mut instructions = vec![
         instr(InstructionKind::Const {
@@ -991,6 +995,7 @@ fn duplicate_hook_claims_and_shared_hook_owners_are_rejected() {
         destruction_hook: Some(sym(HOOK_SYM)),
         copyable: false,
         layout: Layout { size: 8, align: 8 },
+        collection: None,
     });
     expect_invalid(&module, "does not claim it");
 }

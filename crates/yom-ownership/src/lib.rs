@@ -257,7 +257,8 @@ fn is_copy_type(
                     return false;
                 }
                 let result = structs.get(&symbol).is_some_and(|structure| {
-                    structure.destruction_hook.is_none()
+                    structure.collection.is_none()
+                        && structure.destruction_hook.is_none()
                         && structure
                             .fields
                             .iter()
@@ -324,7 +325,12 @@ fn type_contains_child(
                     return false;
                 }
                 let result = structs.get(&symbol).is_some_and(|structure| {
-                    structure
+                    structure.collection.as_ref().is_some_and(|collection| {
+                        collection
+                            .arguments
+                            .iter()
+                            .any(|argument| contains(*argument, structs, enums, visiting))
+                    }) || structure
                         .fields
                         .iter()
                         .any(|field| contains(field.ty, structs, enums, visiting))
@@ -1336,9 +1342,15 @@ fn apply_instruction(
                     diagnostics.as_deref_mut(),
                     span,
                     match target {
+<<<<<<< 38bccb7
                         CallTarget::Function(_) | CallTarget::Env(_) | CallTarget::Foreign(_) => {
                             "call argument"
                         }
+=======
+                        CallTarget::Function(_)
+                        | CallTarget::Env(_)
+                        | CallTarget::Collection { .. } => "call argument",
+>>>>>>> a53f01d
                         CallTarget::Print => "print argument",
                         _ => "builtin argument",
                     },
@@ -1368,8 +1380,14 @@ fn apply_instruction(
             let call_modes: Option<Vec<ParamMode>> = match target {
                 CallTarget::Function(symbol) => param_modes.get(symbol).cloned(),
                 CallTarget::Env(op) => Some(op.modes().to_vec()),
+<<<<<<< 38bccb7
                 // Native exports only read arguments for the call.
                 CallTarget::Foreign(_) => Some(vec![ParamMode::Read; args.len()]),
+=======
+                CallTarget::Collection {
+                    op, copy_a, copy_b, ..
+                } => Some(op.modes_with(*copy_a, *copy_b).to_vec()),
+>>>>>>> a53f01d
                 _ => None,
             };
             if let Some(modes) = &call_modes {
@@ -1831,6 +1849,7 @@ mod tests {
                 copyable: false,
                 layout: Layout { size: 8, align: 8 },
                 destruction_hook: None,
+                collection: None,
             }],
             functions: vec![MirFunction {
                 symbol: Some(symbol),
@@ -3001,6 +3020,7 @@ mod tests {
                 copyable: true,
                 layout: Layout { size: 8, align: 8 },
                 destruction_hook: None,
+                collection: None,
             }],
             functions: vec![MirFunction {
                 symbol: Some(symbol),

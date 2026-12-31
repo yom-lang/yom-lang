@@ -51,12 +51,19 @@ The C ABI runtime shim (`crates/yom-runtime/src/runtime.c`) provides:
   fatal helper (never a normal return).
 - Owned UTF-8 string helpers (`yom_string_new`, `yom_string_drop`,
   `yom_string_clone`, `yom_string_concat`, `yom_string_len`). Strings are
+<<<<<<< 38bccb7
   counted UTF-8 ([ADR-037](ADR-037.md)). One handle points into one
   allocation: eight private length bytes, payload, trailing zero.
   The count excludes the terminator and includes embedded NUL. Only
   managed handles support length lookup and `yom_string_drop`. Generated
   code uses counted `_string` wrappers for JSON and OS calls. Native
   names reject embedded NUL before host calls. Rebuild objects and runtime together.
+=======
+  NUL-terminated heap allocations owned uniquely by one runtime handle.
+  Primitive hash helpers `yom_hash_int` (value-preserving 64-bit integer hash)
+  and `yom_hash_string` (FNV-1a 64-bit over UTF-8 bytes) implement the
+  compiler-synthesized `Hashable.hash` functions.
+>>>>>>> a53f01d
 - `yom_read_line(char **out, line, column)` for the trusted
   `__read_line` operation (P3.23, ADR-020): flushes stdout first
   (a sticky prior flush failure, not just a failed flush now, is
@@ -123,6 +130,16 @@ The C ABI runtime shim (`crates/yom-runtime/src/runtime.c`) provides:
   uninitialized owned slots are skipped, supporting partial initialization and
   partial drops. Copies of Copy-typed structs/arrays deep-copy their payloads
   through these descriptors.
+- Stage 5 collections (ADR-040): `yom_list_new`/`push`/`pop`/`remove_at`/
+  `insert`/`get_copy`/`set_copy`/`contains`/`clear`/`drop`/`clone` and the
+  corresponding `yom_map_*`/`yom_set_*` helpers store slots in one tracked
+  allocation per collection with checked growth. Lists start at capacity 4;
+  maps and sets are open-addressed tables of capacity 8 starting at 75%
+  occupancy, with linear probing and tombstones. Descriptor kinds `10`
+  (List), `11` (Map) and `12` (Set) carry slot layout plus recursive child
+  descriptors for element/key/value clone and drop; primitive collection
+  contents need no child descriptor. Hash/equality callbacks are generated
+  thunks around resolved `Hashable.hash`/`Equatable.equals` functions.
 - Enum descriptors (P3.06, ADR-012) use descriptor kind `5` with the same
   16-byte header (`size`, `align`, `kind=5`, `reserved=0`, `a =
   variant_count`, `b=0`). Variants follow in declaration order as `u32

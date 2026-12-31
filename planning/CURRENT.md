@@ -163,6 +163,21 @@ Final gate (`20261231T090314Z-b7c6ee47577a`), focused release
 (`20261231T090314Z-e5871955a2fc`) and
 [Windows/Linux native conformance](https://github.com/yom-lang/yom-lang/actions/runs/52936191192)
 (Linux 163890840250, Windows 163890840707, comparison 163898327238) passed.
+**Stage 4 protocols:** implemented at `81ebe5b` and independently accepted:
+`Equatable`, `Hashable extends Equatable`, `Ordered extends Equatable`,
+`Iterator[T]`, `Display`, compiler-derived `Copy`/`Clone` with manual impl
+rejection, primitive conformance per ADR-032 U-3/U-4, protocol supertraits and
+bounds, concrete/generic/primitive dispatch, synthetic primitive method
+lowering and `print`/`to_string` Display integration including generic bound
+helpers. 20 protocol tests cover concrete/generic/primitive operations,
+protocol contract requires rejection/additive ensures, Display
+identity/shadowing, supertrait conformance, bound dedupe and Clone rules.
+Final gate (`20261231T113848Z-ba5f1caca850`), focused release
+(`20261231T113848Z-5e4c52c6c9c8`) and
+[Windows/Linux native conformance](https://github.com/yom-lang/yom-lang/actions/runs/52957844923)
+(Linux 163963137218, Windows 163963137586, comparison 163969360473) passed.
+The joint Alpha/YNI integration proposal is agreed in `A5-004`/`YNI-007` and
+closed as `A5-005`; the protocol PIN will follow.
 [P4.05](phase-04/P4.05.json) trait declarations, concrete/generic trait
 implementations, primitive and user-enum receivers, and module-qualified
 cross-package project types/traits/bounds are implemented at `859ec98`, with

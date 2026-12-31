@@ -89,6 +89,11 @@ fn overlaps(a: &ImplHeader<'_>, b: &ImplHeader<'_>) -> bool {
             {
                 pending.extend(xs.iter().zip(ys).map(|(x, y)| ((l, x), (r, y))));
             }
+            (Pattern::Collection(a, xs), Pattern::Collection(b, ys))
+                if a == b && xs.len() == ys.len() =>
+            {
+                pending.extend(xs.iter().zip(ys).map(|(x, y)| ((l, x), (r, y))));
+            }
             (Pattern::Option(x), Pattern::Option(y)) => pending.push(((l, x), (r, y))),
             (Pattern::Array(x, n), Pattern::Array(y, m)) if n == m => {
                 pending.push(((l, x), (r, y)))
@@ -279,6 +284,16 @@ impl<'m> TypeChecker<'_, 'm> {
     }
 
     fn pattern_from_type(&self, ty: Type) -> Pattern {
+        if let Some(info) = self.collection_info_of(ty) {
+            return Pattern::Collection(
+                info.kind,
+                info.arguments
+                    .iter()
+                    .copied()
+                    .map(|argument| self.pattern_from_type(argument))
+                    .collect(),
+            );
+        }
         match ty {
             Type::Enum(_) if self.option_spec_payload(ty).is_some() => {
                 let inner = self.option_spec_payload(ty).expect("checked above");
@@ -523,7 +538,12 @@ impl<'m> TypeChecker<'_, 'm> {
                     Pattern::Array(Box::new(Pattern::Known(element.to_type())), *length)
                 }
                 _ => {
-                    if let Some(inner) = self.option_spec_payload(*ty) {
+                    if let Some(info) = self.collection_info_of(*ty) {
+                        Pattern::Collection(
+                            info.kind,
+                            info.arguments.iter().copied().map(Pattern::Known).collect(),
+                        )
+                    } else if let Some(inner) = self.option_spec_payload(*ty) {
                         Pattern::Option(Box::new(Pattern::Known(inner)))
                     } else if let Some((ok, err)) = self.result_spec_pair(*ty) {
                         Pattern::Result(Box::new(Pattern::Known(ok)), Box::new(Pattern::Known(err)))
@@ -536,6 +556,14 @@ impl<'m> TypeChecker<'_, 'm> {
         }
         match (pattern, value) {
             (Pattern::Nominal(a, xs), Pattern::Nominal(b, ys)) => {
+                a == b
+                    && xs.len() == ys.len()
+                    && xs
+                        .iter()
+                        .zip(ys)
+                        .all(|(x, y)| self.bind_target(x, y, slots))
+            }
+            (Pattern::Collection(a, xs), Pattern::Collection(b, ys)) => {
                 a == b
                     && xs.len() == ys.len()
                     && xs
@@ -649,7 +677,9 @@ impl<'m> TypeChecker<'_, 'm> {
             if h.trait_id != id
                 || !matches!(
                     target,
-                    Pattern::Nominal(..) | Pattern::Known(Type::Struct(_))
+                    Pattern::Nominal(..)
+                        | Pattern::Collection(..)
+                        | Pattern::Known(Type::Struct(_))
                 )
             {
                 continue;

@@ -214,6 +214,7 @@ fn holder_struct() -> MirStruct {
         copyable: false,
         layout: Layout { size: 8, align: 8 },
         destruction_hook: None,
+        collection: None,
     }
 }
 fn expect_invalid(module: &MirModule, needle: &str) {

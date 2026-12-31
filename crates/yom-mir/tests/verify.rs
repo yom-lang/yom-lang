@@ -1666,6 +1666,7 @@ fn handle_stores_consume_their_value_and_reject_borrowed_transfers() {
         copyable: false,
         layout: Layout { size: 8, align: 8 },
         destruction_hook: None,
+        collection: None,
     };
     let holder_ty = Type::Struct(holder_symbol);
     let array_ty = Type::Array {
@@ -1953,6 +1954,7 @@ fn handle_stores_consume_their_value_and_reject_borrowed_transfers() {
                 copyable: true,
                 layout: Layout { size: 8, align: 8 },
                 destruction_hook: None,
+                collection: None,
             },
             MirStruct {
                 symbol: copy_holder_symbol,
@@ -1965,6 +1967,7 @@ fn handle_stores_consume_their_value_and_reject_borrowed_transfers() {
                 copyable: true,
                 layout: Layout { size: 8, align: 8 },
                 destruction_hook: None,
+                collection: None,
             },
         ],
         functions: vec![function(
@@ -2139,6 +2142,7 @@ fn raw_string_constants_are_rejected_in_executable_positions() {
             copyable: false,
             layout: Layout { size: 8, align: 8 },
             destruction_hook: None,
+            collection: None,
         }],
         functions: vec![function(
             "main",

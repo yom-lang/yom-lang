@@ -340,6 +340,23 @@ fn check_exclusive_aliases(
                 }
             }
         }
+        CallTarget::Collection {
+            op, copy_a, copy_b, ..
+        } => {
+            let modes = op.modes_with(*copy_a, *copy_b);
+            for (index, arg) in args.iter().enumerate() {
+                let Some(mode) = modes.get(index).copied() else {
+                    continue;
+                };
+                let exclusive = matches!(
+                    mode,
+                    ParamMode::Mut | ParamMode::MutReceiver | ParamMode::Take
+                );
+                if let Some(local_index) = operand_local_index(function, arg) {
+                    operands.push((index, local_index, exclusive));
+                }
+            }
+        }
         _ => return,
     }
     for (position, operand) in operands.iter().enumerate() {
@@ -512,6 +529,9 @@ pub(super) fn check_instruction(
                     .get(symbol)
                     .map(|signature| signature.param_modes.as_slice()),
                 CallTarget::Env(op) => Some(op.modes()),
+                CallTarget::Collection {
+                    op, copy_a, copy_b, ..
+                } => Some(op.modes_with(*copy_a, *copy_b)),
                 _ => None,
             };
             if let Some(modes) = modes {
@@ -955,6 +975,20 @@ pub(super) fn apply_transition(
                 for (index, arg) in args.iter().enumerate() {
                     let replaces = matches!(
                         op.modes().get(index).copied(),
+                        Some(ParamMode::Take | ParamMode::Mut | ParamMode::MutReceiver)
+                    );
+                    if replaces && let Some(arg_index) = operand_local_index(function, arg) {
+                        kill_local(state, &mut kill, arg_index);
+                    }
+                }
+            }
+            CallTarget::Collection {
+                op, copy_a, copy_b, ..
+            } => {
+                let modes = op.modes_with(*copy_a, *copy_b);
+                for (index, arg) in args.iter().enumerate() {
+                    let replaces = matches!(
+                        modes.get(index).copied(),
                         Some(ParamMode::Take | ParamMode::Mut | ParamMode::MutReceiver)
                     );
                     if replaces && let Some(arg_index) = operand_local_index(function, arg) {
