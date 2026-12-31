@@ -2730,12 +2730,10 @@ mod driver_signed_grant_tail {
         PreparedModule {
             loaded: crate::modules::LoadedModule {
                 path: vec!["bytecount".to_owned()],
-                identity: crate::modules::ModuleIdentity::Native(
-                    crate::modules::NativeIdentity {
-                        manifest: PathBuf::from("bytecount/yom.toml"),
-                        descriptor: PathBuf::from("bytecount/native.json"),
-                    },
-                ),
+                identity: crate::modules::ModuleIdentity::Native(crate::modules::NativeIdentity {
+                    manifest: PathBuf::from("bytecount/yom.toml"),
+                    descriptor: PathBuf::from("bytecount/native.json"),
+                }),
                 body: crate::modules::LoadedBody::Native(package.clone()),
                 source_id: SourceId::from_index(0),
                 trusted_ops: &[],
@@ -2750,7 +2748,10 @@ mod driver_signed_grant_tail {
     /// the analysis and the MIR itself is never mutated.
     fn synthetic_analysis(export_span: SourceSpan, signature: ForeignSignature) -> Analysis {
         let mir = valid_call_module();
-        let prepared = vec![synthetic_prepared(synthetic_package(export_span, signature))];
+        let prepared = vec![synthetic_prepared(synthetic_package(
+            export_span,
+            signature,
+        ))];
         finish_verified_analysis(
             SourceMap::new(),
             Vec::new(),
@@ -2827,7 +2828,10 @@ mod driver_signed_grant_tail {
             "rejected analysis must be internal: {:?}",
             analysis.diagnostics
         );
-        assert!(analysis.verified.is_none(), "rejected analysis must not verify");
+        assert!(
+            analysis.verified.is_none(),
+            "rejected analysis must not verify"
+        );
         assert!(
             analysis.native_inputs.is_empty(),
             "rejected analysis must expose no native inputs"
@@ -2861,7 +2865,10 @@ mod driver_signed_grant_tail {
             analysis.diagnostics
         );
         assert!(!analysis.internal);
-        let verified = analysis.verified.as_ref().expect("synthetic grant verifies");
+        let verified = analysis
+            .verified
+            .as_ref()
+            .expect("synthetic grant verifies");
         assert_eq!(verified.foreign_signature(target_span()), Some(signature));
         assert_eq!(analysis.native_inputs.len(), 1);
         assert_eq!(analysis.native_inputs[0].package, "bytecount");
