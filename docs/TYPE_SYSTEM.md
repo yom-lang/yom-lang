@@ -619,10 +619,11 @@ a directly imported module. Otherwise the method is not found (`E2010`).
 An implementation must be in the same package as its trait or its implementing
 type (`E2029`). Duplicate implementations and overlapping generic
 implementations are detected across the whole project in deterministic module
-order, with the earlier implementation linked as related evidence. Public generic functions, structs and enums are checked and specialized in the
-merged program; dependency tests are type-checked but not run by the entry
-module. Imported project functions remain ineligible as checked predicate
-helpers, just like bundled imports.
+order, with the earlier implementation linked as related evidence. Public
+generic functions, structs and enums are checked and specialized in the merged
+program; dependency tests are type-checked but not run by the entry module.
+Imported project functions remain ineligible as checked predicate helpers,
+just like bundled imports.
 
 Bundled [argument bindings](ADR-029.md#one-call-contract) use ordinary
 read, mut and take checking for trusted calls, including move diagnostics.

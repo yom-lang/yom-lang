@@ -708,7 +708,7 @@ impl<'m> TypeChecker<'_, 'm> {
             return false;
         }
         let caller = span.file();
-        let mut candidate = None;
+        let mut candidates = Vec::new();
         let mut missing_bound = false;
         let mut failed = false;
         for i in 0..self.generic_impls.len() {
@@ -737,78 +737,83 @@ impl<'m> TypeChecker<'_, 'm> {
                 );
                 continue;
             };
-            if candidate.replace((h.trait_id, method, values)).is_some() {
-                self.ambiguous_methods
-                    .insert((Type::Struct(id), name.to_owned()));
-                return true;
+            candidates.push((h.trait_id, method.clone(), values));
+        }
+        let mut attached_new = false;
+        for (trait_id, method, types) in candidates {
+            let Some(template) = self.resolution.symbol_at(method.name.span) else {
+                continue;
+            };
+            let key = (template, types);
+            let already_attached = self
+                .trait_method_candidates
+                .get(&(Type::Struct(id), name.to_owned()))
+                .is_some_and(|existing| {
+                    existing.iter().any(|(existing_trait, info)| {
+                        *existing_trait == trait_id
+                            && self.instance_symbols.get(&key) == Some(&info.symbol)
+                    })
+                });
+            if already_attached {
+                attached_new = true;
+                continue;
             }
+            let before = self.diagnostics.len();
+            self.request_instance(template, &key.1, span);
+            if self.diagnostics.len() > before {
+                failed = true;
+                continue;
+            }
+            let Some(&symbol) = self.instance_symbols.get(&key) else {
+                continue;
+            };
+            let Some(instance) = self.info.instances.iter().find(|req| req.target == symbol) else {
+                continue;
+            };
+            let params = instance
+                .params
+                .iter()
+                .skip(1)
+                .map(|p| instance.resolve(p.slot))
+                .collect::<Option<Vec<_>>>();
+            let (Some(params), Some(return_type)) = (params, instance.resolve(instance.result))
+            else {
+                continue;
+            };
+            let method_info = MethodInfo {
+                symbol,
+                receiver: method.receiver.map(|r| r.mode),
+                params,
+                param_modes: method.params.iter().map(|p| p.mode).collect(),
+                param_names: method.params.iter().map(|p| p.name.name.clone()).collect(),
+                return_type,
+            };
+            if let Some(info) = self.info.structs.iter_mut().find(|s| s.symbol == id) {
+                info.methods.insert(name.to_owned(), method_info.clone());
+            }
+            self.trait_method_candidates
+                .entry((Type::Struct(id), name.to_owned()))
+                .or_default()
+                .push((trait_id, method_info));
+            attached_new = true;
         }
         let visible_existing = self
             .trait_method_candidates
             .get(&(Type::Struct(id), name.to_owned()))
-            .and_then(|candidates| {
-                candidates
+            .is_some_and(|existing| {
+                existing
                     .iter()
-                    .find(|(trait_id, _)| self.trait_visible_to(*trait_id, caller))
-            })
-            .cloned();
-        let Some((trait_id, method, types)) = candidate else {
-            if missing_bound && visible_existing.is_none() {
-                self.error(
-                    DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED,
-                    format!("implementation bounds for `{name}` are not satisfied"),
-                    span,
-                );
-                return true;
-            }
-            return failed;
-        };
-        let Some(template) = self.resolution.symbol_at(method.name.span) else {
-            return failed;
-        };
-        let key = (template, types);
-        if let Some((existing_trait, existing)) = visible_existing {
-            if existing_trait != trait_id
-                || self.instance_symbols.get(&key) != Some(&existing.symbol)
-            {
-                self.ambiguous_methods
-                    .insert((Type::Struct(id), name.to_owned()));
-                return true;
-            }
-            return false;
+                    .any(|(trait_id, _)| self.trait_visible_to(*trait_id, caller))
+            });
+        if !attached_new && !visible_existing && missing_bound {
+            self.error(
+                DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED,
+                format!("implementation bounds for `{name}` are not satisfied"),
+                span,
+            );
+            return true;
         }
-        self.request_instance(template, &key.1, span);
-        let Some(&symbol) = self.instance_symbols.get(&key) else {
-            return failed;
-        };
-        let Some(instance) = self.info.instances.iter().find(|req| req.target == symbol) else {
-            return failed;
-        };
-        let params = instance
-            .params
-            .iter()
-            .skip(1)
-            .map(|p| instance.resolve(p.slot))
-            .collect::<Option<Vec<_>>>();
-        let (Some(params), Some(return_type)) = (params, instance.resolve(instance.result)) else {
-            return failed;
-        };
-        let method_info = MethodInfo {
-            symbol,
-            receiver: method.receiver.map(|r| r.mode),
-            params,
-            param_modes: method.params.iter().map(|p| p.mode).collect(),
-            param_names: method.params.iter().map(|p| p.name.name.clone()).collect(),
-            return_type,
-        };
-        if let Some(info) = self.info.structs.iter_mut().find(|s| s.symbol == id) {
-            info.methods.insert(name.to_owned(), method_info.clone());
-        }
-        self.trait_method_candidates
-            .entry((Type::Struct(id), name.to_owned()))
-            .or_default()
-            .push((trait_id, method_info));
-        false
+        failed
     }
 }
 

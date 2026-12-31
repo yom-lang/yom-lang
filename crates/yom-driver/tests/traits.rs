@@ -850,6 +850,28 @@ fn bound_declarations_validate_trait_names_and_arity() {
 }
 
 #[test]
+fn visible_concrete_and_generic_trait_impls_are_ambiguous() {
+    let mixed = checked(concat!(
+        "trait A:\n    fn m(self) -> int\n",
+        "trait B:\n    fn m(self) -> int\n",
+        "struct Box[T]:\n    value: T\n",
+        "impl A for Box[int]:\n    fn m(self) -> int:\n        return 1\n",
+        "impl[T] B for Box[T]:\n    fn m(self) -> int:\n        return 2\n",
+        "fn main():\n    let b = Box { value: 5 }\n    print(b.m())\n",
+    ));
+    assert_eq!(codes(&mixed), ["E2031"], "{:?}", mixed.diagnostics);
+    let generic = checked(concat!(
+        "trait A:\n    fn m(self) -> int\n",
+        "trait B:\n    fn m(self) -> int\n",
+        "struct Box[T]:\n    value: T\n",
+        "impl[T] A for Box[T]:\n    fn m(self) -> int:\n        return 1\n",
+        "impl[T] B for Box[T]:\n    fn m(self) -> int:\n        return 2\n",
+        "fn main():\n    let b = Box { value: 5 }\n    print(b.m())\n",
+    ));
+    assert_eq!(codes(&generic), ["E2031"], "{:?}", generic.diagnostics);
+}
+
+#[test]
 fn generic_impl_self_bounds_resolve_to_the_target_pattern() {
     let source = concat!(
         "trait Probe[T]:\n    fn probe(self) -> int\n",
