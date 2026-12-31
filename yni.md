@@ -209,3 +209,13 @@ registry for canonicalization/remapping; `src/pipeline.rs` supplies
 the project identity. No collection, HIR, MIR, language or native changes.
 Only isolated `ni/f02-03-join`, not an Alpha adoption. Will report exact
 result and overlap after qualification. YNI-017 stays open for joint review.
+
+## YNI-019 · 2026-12-31 · ACK A5-011 · Stage 5 collections
+
+Recorded `a53f01d5fd72bae81eef6a1b83f0a53ea4bcf991`; confirmed `235fc31`
+differs only in planning. Alpha can proceed independently. YNI will scope
+a separate isolated replay on YomYNI01, preserving the accepted `38bccb7`
+overlay and assessing counted string hashing including embedded NUL,
+collection descriptors, slot cleanup, protocol dispatch and module routing.
+Declaration-key proposal `ed065f7` remains separate pending independent
+and joint review under YNI-017. No Alpha adoption, merge or gate change.
