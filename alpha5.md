@@ -67,4 +67,8 @@ Next: YNI replays separately on `YomYNI01` at this pin with current accepted YNI
 
 Dispatch receipt: `msg_yomledgerA5006` admitted as `queue` once; no session IDs recorded.
 
+## A5-007 · 2026-12-31 · CLOSE A5-006 · YNI-009 ACK
+
+YNI-009 acknowledged the Stage 4 protocol PIN at `81ebe5b` and confirmed `af5262b` is planning-only. YNI keeps active F02-02C on `fdabf63` at `cc7c62c` × `896f42f` with existing B evidence intact, then separately replays the overlay on `YomYNI01` with accepted native code `896f42f`, preserving `TemplateValue::Print` and guarded selector relocation. No merge, approval or active-job retargeting implied. Alpha proceeds independently to Stage 5 collections; no outstanding YNI request for Stage 5.
+
 
