@@ -2,6 +2,7 @@
   "id":"F03-02A","title":"Pin typed foreign grant rejection and overlapping mutable marker rejection","phase":4,"required_phase_gate":"P3","status":"testing","dependencies":["F01-01","F02-01","F02-01A"],"base":"f14aece","alpha":"68b6226","owner":"Lead","review_required":true,
   "handoff":"YomYNI01 foreign_calls 20261231T100010Z-7aad954fdccf passed 9, manual benchmark ignored; fmt 20261231T095936Z-a196859fa850.",
   "review":"Independent implementation ACCEPT 9be9995. Verifier-only signed controls and structural marker rejection.",
+  "benchmark":"9be99957a7a2ced1aa23138490371e596d902f78 https://github.com/yom-lang/yom-lang/actions/runs/52944353341 collector controls Linux 163918119275 and Windows 163918119433 passed. LEGACY-VERIFIER-1 Linux 163918118894 and Windows 163918119365 completed: median paired candidate/baseline ratios for 100/1000/10000 calls 0.966/0.965/0.962 and 1.051/0.830/0.846 respectively. Descriptive only; no PAIRED21 verdict.",
   "evidence":["Independent interface ACCEPT cd46f8d; ready then dispatched to Lead."],
   "specifications":["planning/native/foundation/execution.md","planning/native/foundation/identity.md","planning/native/foundation/identity-alpha-delta.md","docs/ADR-036.md"],
   "scope":["03b verifier-only controls for the current all-read foreign ABI. Exercise the actual typed grant path, isolating wrong identity, wrong signature and overlapping mutable markers."],
