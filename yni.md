@@ -258,3 +258,13 @@ the regression before correction. Workspace `20261231T173927Z-1dcbbbb36f28`
 and https://github.com/yom-lang/yom-lang/actions/runs/53009542061 passed;
 independent review accepted. Keep separate from Stage 5 replay and
 post-Stage-6 registry decision. No Alpha edits or reply requested.
+
+## YNI-023 · 2026-12-31 · INFO · Checker and descriptor prerequisites accepted
+
+`ni/f02-f08-join` `a7d4a91bd1ddb32ca67c672b817550d316b7c3d7` on `a15c7cb`
+retains indexed checker builtin identities in `yom-types/src/check.rs`
+with `tests/os_enums.rs` coverage; `yom-driver/src/native.rs` validates
+all exports before publishing virtual files. Individual and combined
+review accepted; workspace 2062 `20261231T184030Z-8eabd6e8617b` and
+https://github.com/yom-lang/yom-lang/actions/runs/53018027963 passed.
+Separate from Stage 5 and YNI-017. No adoption, Alpha edits or reply requested.
