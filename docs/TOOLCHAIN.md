@@ -73,7 +73,11 @@ coherence and generic bound satisfaction are whole-program and concrete method
 lookup still follows trait imports. Cross-module signatures also accept
 primitives, the four [OS enums](ADR-029.md), sealed
 `Arguments`, `ProcessOutput`, `Child` and `JsonValue` owners, `JsonError`
-and reviewed `Option`/`Result` forms. `Child`, `Option[Child]` and
+and reviewed `Option`/`Result` forms. Project graphs containing user types,
+traits, implementations or generic declarations use the merged whole-program
+type checker and its full type language; the reviewed-shape restriction
+applies to the separate per-module path used by function-only graphs and
+bundled modules. `Child`, `Option[Child]` and
 `Result[Child, ProcessError]` can cross module boundaries without cloning.
 Local functions can return
 `Result[string, FileError]`, `Result[void, FileError]`,

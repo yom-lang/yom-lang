@@ -971,6 +971,18 @@ impl EnvOp {
     }
 }
 
+/// Returns whether `name` is reserved for a built-in or compiler-provided type,
+/// sealed owner, compiler enum, or protocol trait.
+pub fn is_reserved_type_name(name: &str) -> bool {
+    name == "Self"
+        || name == "InputError"
+        || name == "JsonError"
+        || os_enum_from_name(name).is_some()
+        || is_reserved_sealed_type(name)
+        || is_protocol_trait_name(name)
+        || Primitive::from_name(name).is_some()
+}
+
 /// Returns the trusted operation bound to the private source
 /// spelling `name`, if any (ADR-029/ADR-030). Dispatch is always by
 /// resolved builtin identity at the call sites; this lookup only
@@ -1476,6 +1488,7 @@ struct TypeChecker<'a, 'm> {
     /// Checked trait implementation headers for generic bound satisfaction.
     trait_implementations: Vec<TraitImplementationRecord>,
     generic_impls: Vec<generics::ImplHeader<'m>>,
+    generic_overlap_headers: Vec<generics::ImplHeader<'m>>,
     rejected_impl_spans: Vec<SourceSpan>,
     impl_proof: generics::ImplProof,
     /// Concrete trait implementation methods for bound-driven dispatch.
@@ -1626,6 +1639,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             ambiguous_methods: HashSet::new(),
             trait_implementations: Vec::new(),
             generic_impls: Vec::new(),
+            generic_overlap_headers: Vec::new(),
             rejected_impl_spans: Vec::new(),
             impl_proof: generics::ImplProof::default(),
             trait_method_symbols: HashMap::new(),
@@ -3883,11 +3897,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         let Some(symbol) = self.resolution.symbol_at(ident.span) else {
             return false;
         };
-        self.resolution
-            .symbols()
-            .get(symbol)
-            .is_some_and(|entry| entry.kind == SymbolKind::Function)
-            && self.predicate_helpers.contains(&symbol)
+        self.resolution.symbols().get(symbol).is_some_and(|entry| {
+            entry.kind == SymbolKind::Function
+                && self.predicate_helpers.contains(&symbol)
+                && entry
+                    .span
+                    .is_some_and(|declaration| declaration.file() == callee.span.file())
+        })
     }
 
     /// Whether `callee` resolves by identity to a compiler builtin.

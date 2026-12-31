@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::generics::{BoundContext, ConcreteImplHeader, Pattern};
+use super::generics::{BoundContext, ConcreteImplHeader, Pattern, Proof};
 use super::*;
 
 /// Parameter types, modes, names and return type of an implementation method.
@@ -615,7 +615,7 @@ impl<'m> TypeChecker<'_, 'm> {
         function: &Function,
         types: &[Type],
         span: SourceSpan,
-    ) {
+    ) -> bool {
         self.check_bounds_for(
             &function.name.name,
             &function.type_params,
@@ -623,7 +623,7 @@ impl<'m> TypeChecker<'_, 'm> {
             types,
             None,
             span,
-        );
+        )
     }
 
     pub(super) fn check_bounds_for(
@@ -682,12 +682,18 @@ impl<'m> TypeChecker<'_, 'm> {
                 if !seen_traits.insert((trait_symbol, bound_args.clone())) {
                     continue;
                 }
-                let implemented =
-                    self.trait_implementations.iter().any(|record| {
-                        record.trait_symbol == trait_symbol
-                            && record.trait_args == bound_args
-                            && record.target == target
-                    }) || self.generic_implements(target, trait_symbol, &bound_args, span);
+                let mut implemented = self.trait_implementations.iter().any(|record| {
+                    record.trait_symbol == trait_symbol
+                        && record.trait_args == bound_args
+                        && record.target == target
+                });
+                if !implemented {
+                    match self.generic_implements(target, trait_symbol, &bound_args, span) {
+                        Proof::Proven => implemented = true,
+                        Proof::Limit => return false,
+                        Proof::Missing => {}
+                    }
+                }
                 if !implemented {
                     let required = if bound_args.is_empty() {
                         name.to_owned()
@@ -722,6 +728,9 @@ impl<'m> TypeChecker<'_, 'm> {
         };
         if declaration.name.span.file() == caller {
             return true;
+        }
+        if !declaration.is_pub {
+            return false;
         }
         let Some((module_path, _)) = declaration.name.name.rsplit_once('.') else {
             return false;
@@ -1126,19 +1135,27 @@ impl<'m> TypeChecker<'_, 'm> {
                     }
                     RequiredSupertrait::Protocol(name, args) => (name, args, None),
                 };
-                if let Some(super_symbol) = user_symbol
-                    && (declared_impls.contains(&(
+                if let Some(super_symbol) = user_symbol {
+                    if declared_impls.contains(&(
                         super_symbol,
                         super_args.clone(),
                         header.target_type,
-                    )) || self.generic_implements(
+                    )) {
+                        continue;
+                    }
+                    match self.generic_implements(
                         header.target_type,
                         super_symbol,
                         &super_args,
                         implementation.span,
-                    ))
-                {
-                    continue;
+                    ) {
+                        Proof::Proven => continue,
+                        Proof::Limit => {
+                            valid_headers[index] = false;
+                            continue;
+                        }
+                        Proof::Missing => {}
+                    }
                 }
                 let args_display = if super_args.is_empty() {
                     String::new()

@@ -606,8 +606,9 @@ fn main():
 
 Qualified names work in type annotations, bounds, `extends`, `impl` headers,
 struct literals, enum constructors and `case` patterns. Private declarations
-are `E2024` when referenced through a module. Imported traits can be
-implemented for local types, and local traits for imported types.
+are `E2024` when referenced through a module, and public dependency signatures
+cannot expose private types (`E2024`). Imported traits can be implemented for
+local types, and local traits for imported types.
 
 Implementations are available program-wide once their package is loaded, so a
 generic function can use an implementation from any loaded project module even
@@ -618,9 +619,10 @@ a directly imported module. Otherwise the method is not found (`E2010`).
 An implementation must be in the same package as its trait or its implementing
 type (`E2029`). Duplicate implementations and overlapping generic
 implementations are detected across the whole project in deterministic module
-order, with the earlier implementation linked as related evidence. Public
-generic functions, structs and enums are checked and specialized in the merged
-program; dependency tests are not run by the entry module.
+order, with the earlier implementation linked as related evidence. Public generic functions, structs and enums are checked and specialized in the
+merged program; dependency tests are type-checked but not run by the entry
+module. Imported project functions remain ineligible as checked predicate
+helpers, just like bundled imports.
 
 Bundled [argument bindings](ADR-029.md#one-call-contract) use ordinary
 read, mut and take checking for trusted calls, including move diagnostics.

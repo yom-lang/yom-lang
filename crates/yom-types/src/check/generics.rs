@@ -5,6 +5,7 @@ mod implementations;
 pub(super) use implementations::ConcreteImplHeader;
 pub(super) use implementations::ImplHeader;
 pub(super) use implementations::ImplProof;
+pub(super) use implementations::{MatchImpl, MethodInstance, Proof};
 
 /// Maximum number of distinct specializations per merged program.
 pub const MAX_GENERIC_INSTANCES: usize = 4096;
@@ -2258,57 +2259,66 @@ impl<'m> TypeChecker<'_, 'm> {
         required: &BoundKey,
         caller_bounds: &mut HashMap<usize, Vec<BoundKey>>,
         span: SourceSpan,
-    ) -> bool {
+    ) -> Proof {
         if let Pattern::Parameter(index) = actual {
             if !caller_bounds.contains_key(index) {
                 let keys = self.caller_bound_keys(caller, *index, actual);
                 caller_bounds.insert(*index, keys);
             }
-            return caller_bounds
+            return if caller_bounds
                 .get(index)
-                .is_some_and(|keys| keys.contains(required));
+                .is_some_and(|keys| keys.contains(required))
+            {
+                Proof::Proven
+            } else {
+                Proof::Missing
+            };
         }
-        if let BoundKind::Trait(symbol) = required.kind
-            && self
-                .match_impl(caller, actual, symbol, &required.args, span)
-                .is_some()
-        {
-            return true;
+        if let BoundKind::Trait(symbol) = required.kind {
+            match self.match_impl(caller, actual, symbol, &required.args, span) {
+                MatchImpl::Matched(..) => return Proof::Proven,
+                MatchImpl::Limit => return Proof::Limit,
+                MatchImpl::Missing => {}
+            }
         }
         if !actual.is_concrete() {
-            return false;
+            return Proof::Missing;
         }
         match &required.kind {
-            BoundKind::Protocol(_) => false,
+            BoundKind::Protocol(_) => Proof::Missing,
             BoundKind::Trait(trait_symbol) => {
                 if !required.args.iter().all(Pattern::is_concrete) {
-                    return false;
+                    return Proof::Missing;
                 }
                 let empty = Bindings {
                     names: &[],
                     values: Vec::new(),
                 };
                 let Some(target) = self.substitute(actual, &empty, span) else {
-                    return false;
+                    return Proof::Missing;
                 };
                 if target.is_error() {
-                    return false;
+                    return Proof::Missing;
                 }
                 let mut resolved_args = Vec::with_capacity(required.args.len());
                 for arg in &required.args {
                     let Some(ty) = self.substitute(arg, &empty, span) else {
-                        return false;
+                        return Proof::Missing;
                     };
                     if ty.is_error() {
-                        return false;
+                        return Proof::Missing;
                     }
                     resolved_args.push(ty);
                 }
-                self.trait_implementations.iter().any(|record| {
+                if self.trait_implementations.iter().any(|record| {
                     record.trait_symbol == *trait_symbol
                         && record.trait_args == resolved_args
                         && record.target == target
-                })
+                }) {
+                    Proof::Proven
+                } else {
+                    Proof::Missing
+                }
             }
         }
     }
@@ -2356,8 +2366,10 @@ impl<'m> TypeChecker<'_, 'm> {
                 if !seen.insert(required.clone()) {
                     continue;
                 }
-                if self.bound_is_proven(caller, actual, &required, &mut caller_bounds, span) {
-                    continue;
+                match self.bound_is_proven(caller, actual, &required, &mut caller_bounds, span) {
+                    Proof::Proven => continue,
+                    Proof::Limit => return,
+                    Proof::Missing => {}
                 }
                 let actual_display = self.describe_pattern(actual, caller.type_params);
                 let bound_display = self.explain_bound_key(&required, caller.type_params);
@@ -2746,9 +2758,13 @@ impl<'m> TypeChecker<'_, 'm> {
                     target: self_ty,
                     method: call.method.clone(),
                 };
-                if let Some((template, types)) = self.impl_method_instance(&lookup, call.span) {
-                    work.push(((template, types), call.span, Some(index), depth + 1));
-                    continue;
+                match self.impl_method_instance(&lookup, call.span) {
+                    MethodInstance::Found(template, types) => {
+                        work.push(((template, types), call.span, Some(index), depth + 1));
+                        continue;
+                    }
+                    MethodInstance::Limit => return,
+                    MethodInstance::Missing => {}
                 }
                 match self.trait_method_symbols.get(&lookup).copied() {
                     Some(method_target) => {
@@ -2796,8 +2812,10 @@ impl<'m> TypeChecker<'_, 'm> {
                         diagnostic.code == DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED
                             && diagnostic.span == Some(call.span)
                     });
-                    if !already_reported {
-                        self.check_type_parameter_bounds(&declaration, &args, call.span);
+                    if !already_reported
+                        && !self.check_type_parameter_bounds(&declaration, &args, call.span)
+                    {
+                        return;
                     }
                 }
                 for &(site, position) in &call.constructors {
@@ -3160,7 +3178,7 @@ impl<'m> TypeChecker<'_, 'm> {
             };
             types.push(*ty);
         }
-        self.check_type_parameter_bounds(function, &types, span);
+        let _ = self.check_type_parameter_bounds(function, &types, span);
         // Rebuild inside out only when both slots are known. Interning
         // applies the same payload/storage checks as annotated constructors.
         for constructor in constructors.into_iter().rev() {

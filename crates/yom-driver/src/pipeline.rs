@@ -1012,33 +1012,19 @@ fn analyze_merged_project_graph(
         }
         warnings.extend(resolved.diagnostics);
         if loaded.bundled {
-            let external_signatures =
-                match build_external_signatures(&resolved.resolution, &prepared) {
-                    Ok(signatures) => signatures,
-                    Err(diagnostic) => {
-                        let internal = diagnostic.code.is_internal();
-                        let mut diagnostics = warnings;
-                        diagnostics.push(*diagnostic);
-                        return Analysis {
-                            sources,
-                            verified: None,
-                            protected_paths: protected_paths.clone(),
-                            diagnostics,
-                            internal,
-                        };
-                    }
+            if let Err(diagnostic) = build_external_signatures(&resolved.resolution, &prepared) {
+                let internal = diagnostic.code.is_internal();
+                let mut diagnostics = warnings;
+                diagnostics.push(*diagnostic);
+                return Analysis {
+                    sources,
+                    verified: None,
+                    protected_paths: protected_paths.clone(),
+                    diagnostics,
+                    internal,
                 };
-            let materialize = materialize_enums(&prepared);
-            let checked = if external_signatures.is_empty() && materialize.is_empty() {
-                check_module(&loaded.parsed.module, &resolved.resolution)
-            } else {
-                check_module_with_external_canonical(
-                    &loaded.parsed.module,
-                    &resolved.resolution,
-                    &external_signatures,
-                    &materialize,
-                )
-            };
+            }
+            let checked = check_module(&loaded.parsed.module, &resolved.resolution);
             if checked.has_errors() {
                 let mut diagnostics = warnings;
                 diagnostics.extend(checked.diagnostics);
@@ -1104,7 +1090,18 @@ fn analyze_merged_project_graph(
             });
         }
     }
-    let merged = crate::program::merge_project(&inputs);
+    let mut merged = crate::program::merge_project(&inputs);
+    if !merged.diagnostics.is_empty() {
+        let mut diagnostics = warnings;
+        diagnostics.extend(merged.diagnostics);
+        return Analysis {
+            sources,
+            verified: None,
+            protected_paths: protected_paths.clone(),
+            diagnostics,
+            internal: false,
+        };
+    }
     let external_signatures = match build_external_signatures(&merged.resolution, &prepared) {
         Ok(signatures) => signatures,
         Err(diagnostic) => {
@@ -1157,6 +1154,7 @@ fn analyze_merged_project_graph(
             SymbolId::from_index(base + external.export_symbol.index()),
         );
     }
+    merged.module.tests.truncate(merged.entry_test_count);
     let hir = match lower_hir(&merged.module, &merged.resolution, &checked.info) {
         Ok(hir) => hir,
         Err(error) => {

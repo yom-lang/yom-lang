@@ -8,9 +8,11 @@
 
 use std::collections::{HashMap, HashSet};
 
+use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_parser::yom_ast::*;
 use yom_resolve::{Resolution, ResolutionPart, ResolvedName, SymbolId, SymbolKind};
 use yom_source::SourceSpan;
+use yom_types::is_reserved_type_name;
 
 /// One project module participating in the merged whole-program check.
 pub(crate) struct ProjectInput<'a> {
@@ -30,6 +32,10 @@ pub(crate) struct MergedProject {
     pub module: Module,
     /// Whole-program resolution with per-module local symbol ranges.
     pub resolution: Resolution,
+    /// Entry test count retained for execution after dependency tests are checked.
+    pub entry_test_count: usize,
+    /// Declaration validation diagnostics found before checking.
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 #[derive(Clone)]
@@ -44,6 +50,52 @@ struct ModuleMeta {
 }
 
 pub(crate) fn merge_project(inputs: &[ProjectInput<'_>]) -> MergedProject {
+    let mut diagnostics = Vec::new();
+    for input in inputs.iter().filter(|input| !input.is_entry) {
+        for structure in &input.module.structs {
+            if is_reserved_type_name(&structure.name.name) {
+                diagnostics.push(
+                    Diagnostic::error(
+                        DiagnosticCode::BUILTIN_TYPE_REDEFINED,
+                        format!(
+                            "`{}` is a compiler-provided or built-in type name and cannot be redefined; choose a distinct type name for this declaration",
+                            structure.name.name
+                        ),
+                    )
+                    .with_span(structure.name.span),
+                );
+            }
+        }
+        for enumeration in &input.module.enums {
+            if is_reserved_type_name(&enumeration.name.name) {
+                diagnostics.push(
+                    Diagnostic::error(
+                        DiagnosticCode::BUILTIN_TYPE_REDEFINED,
+                        format!(
+                            "`{}` is a compiler-provided or built-in type name and cannot be redefined; choose a distinct type name for this declaration",
+                            enumeration.name.name
+                        ),
+                    )
+                    .with_span(enumeration.name.span),
+                );
+            }
+        }
+        for declaration in &input.module.traits {
+            if is_reserved_type_name(&declaration.name.name) {
+                diagnostics.push(
+                    Diagnostic::error(
+                        DiagnosticCode::INVALID_TRAIT,
+                        format!(
+                            "`{}` is a reserved type or protocol trait name and cannot be declared as a trait",
+                            declaration.name.name
+                        ),
+                    )
+                    .with_span(declaration.name.span),
+                );
+            }
+        }
+        check_public_exposure(input.module, &mut diagnostics);
+    }
     let mut bases = Vec::with_capacity(inputs.len());
     let mut next = 0usize;
     for input in inputs {
@@ -145,6 +197,7 @@ pub(crate) fn merge_project(inputs: &[ProjectInput<'_>]) -> MergedProject {
     };
     let mut remaps: Vec<HashMap<SymbolId, SymbolId>> = Vec::with_capacity(inputs.len());
     let mut extra_names: Vec<ResolvedName> = Vec::new();
+    let mut entry_test_count = 0;
     let project_paths: HashSet<Vec<String>> = project_exports.keys().cloned().collect();
 
     for (input, meta) in inputs.iter().zip(&metas) {
@@ -179,8 +232,9 @@ pub(crate) fn merge_project(inputs: &[ProjectInput<'_>]) -> MergedProject {
         merged_module.impls.extend(module.impls);
         merged_module.functions.extend(module.functions);
         if input.is_entry {
-            merged_module.tests.extend(module.tests);
+            entry_test_count = module.tests.len();
         }
+        merged_module.tests.extend(module.tests);
     }
 
     let parts: Vec<ResolutionPart<'_>> = inputs
@@ -213,6 +267,149 @@ pub(crate) fn merge_project(inputs: &[ProjectInput<'_>]) -> MergedProject {
     MergedProject {
         module: merged_module,
         resolution,
+        entry_test_count,
+        diagnostics,
+    }
+}
+
+fn check_public_exposure(module: &Module, diagnostics: &mut Vec<Diagnostic>) {
+    let mut declared = HashSet::new();
+    let mut public = HashSet::new();
+    for structure in &module.structs {
+        declared.insert(structure.name.name.clone());
+        if structure.is_pub {
+            public.insert(structure.name.name.clone());
+        }
+    }
+    for enumeration in &module.enums {
+        declared.insert(enumeration.name.name.clone());
+        if enumeration.is_pub {
+            public.insert(enumeration.name.name.clone());
+        }
+    }
+    for declaration in &module.traits {
+        declared.insert(declaration.name.name.clone());
+        if declaration.is_pub {
+            public.insert(declaration.name.name.clone());
+        }
+    }
+    let private = declared
+        .difference(&public)
+        .cloned()
+        .collect::<HashSet<_>>();
+
+    fn check_type(
+        ty: &TypeExpr,
+        params: &HashSet<String>,
+        private: &HashSet<String>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        if let Some(array) = &ty.array {
+            check_type(&array.element, params, private, diagnostics);
+            return;
+        }
+        if ty.qualifier.is_none()
+            && !params.contains(&ty.name.name)
+            && private.contains(&ty.name.name)
+        {
+            diagnostics.push(
+                Diagnostic::error(
+                    DiagnosticCode::UNKNOWN_MODULE,
+                    format!("public declaration exposes private type `{}`", ty.name.name),
+                )
+                .with_span(ty.span),
+            );
+        }
+        for arg in ty.type_args.as_deref().unwrap_or_default() {
+            check_type(arg, params, private, diagnostics);
+        }
+    }
+
+    fn check_function(
+        function: &Function,
+        outer: &HashSet<String>,
+        private: &HashSet<String>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        let mut params = outer.clone();
+        params.extend(function.type_params.iter().map(|param| param.name.clone()));
+        for bounds in &function.type_param_bounds {
+            for bound in bounds {
+                check_type(bound, &params, private, diagnostics);
+            }
+        }
+        for param in &function.params {
+            check_type(&param.ty, &params, private, diagnostics);
+        }
+        if let Some(return_type) = &function.return_type {
+            check_type(return_type, &params, private, diagnostics);
+        }
+    }
+
+    for function in module.functions.iter().filter(|function| function.is_pub) {
+        check_function(function, &HashSet::new(), &private, diagnostics);
+    }
+    for structure in module.structs.iter().filter(|structure| structure.is_pub) {
+        let params = structure
+            .type_params
+            .iter()
+            .map(|param| param.name.clone())
+            .collect::<HashSet<_>>();
+        for bounds in &structure.type_param_bounds {
+            for bound in bounds {
+                check_type(bound, &params, &private, diagnostics);
+            }
+        }
+        for field in &structure.fields {
+            check_type(&field.ty, &params, &private, diagnostics);
+        }
+        for method in structure.methods.iter().filter(|method| method.is_pub) {
+            check_function(method, &params, &private, diagnostics);
+        }
+    }
+    for enumeration in module.enums.iter().filter(|enumeration| enumeration.is_pub) {
+        let params = enumeration
+            .type_params
+            .iter()
+            .map(|param| param.name.clone())
+            .collect::<HashSet<_>>();
+        for bounds in &enumeration.type_param_bounds {
+            for bound in bounds {
+                check_type(bound, &params, &private, diagnostics);
+            }
+        }
+        for variant in &enumeration.variants {
+            for payload in &variant.payload {
+                check_type(payload, &params, &private, diagnostics);
+            }
+        }
+    }
+    for declaration in module
+        .traits
+        .iter()
+        .filter(|declaration| declaration.is_pub)
+    {
+        let params = declaration
+            .type_params
+            .iter()
+            .map(|param| param.name.clone())
+            .collect::<HashSet<_>>();
+        for bounds in &declaration.type_param_bounds {
+            for bound in bounds {
+                check_type(bound, &params, &private, diagnostics);
+            }
+        }
+        for supertrait in &declaration.supertraits {
+            check_type(supertrait, &params, &private, diagnostics);
+        }
+        for method in &declaration.methods {
+            for param in &method.params {
+                check_type(&param.ty, &params, &private, diagnostics);
+            }
+            if let Some(return_type) = &method.return_type {
+                check_type(return_type, &params, &private, diagnostics);
+            }
+        }
     }
 }
 
@@ -333,10 +530,8 @@ impl Canonicalizer<'_> {
             }
             self.function(function, &HashSet::new());
         }
-        if is_entry {
-            for test in &mut module.tests {
-                self.block(&mut test.body, &HashSet::new());
-            }
+        for test in &mut module.tests {
+            self.block(&mut test.body, &HashSet::new());
         }
     }
 

@@ -106,7 +106,9 @@ fn imported_types_traits_and_generic_bounds_run_natively() {
             "    Value(T)\n\n",
             "impl[T: Shape] Shape for Box[T]:\n",
             "    fn area(self) -> int:\n",
-            "        return self.value.area()\n",
+            "        return self.value.area()\n\n",
+            "test \"dependency test is checked but not run\":\n",
+            "    assert false\n",
         ),
     );
     root.write("app/yom.toml", app_manifest());
@@ -240,15 +242,28 @@ fn duplicate_implementations_across_packages_report_both_sites() {
     );
     let checked = check_file(&main);
     assert!(!checked.internal, "{:?}", checked.diagnostics);
+    assert_eq!(
+        checked
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.code.as_str())
+            .collect::<Vec<_>>(),
+        ["E2029", "E2029"],
+        "{:?}",
+        checked.diagnostics
+    );
+    assert!(
+        checked.diagnostics.iter().any(|diagnostic| diagnostic
+            .message
+            .contains("same package as the trait or implementing type")),
+        "{:?}",
+        checked.diagnostics
+    );
     let duplicate = checked
         .diagnostics
         .iter()
         .find(|d| d.message.contains("duplicate implementation"))
         .unwrap_or_else(|| panic!("{:?}", checked.diagnostics));
-    assert_eq!(
-        duplicate.code,
-        yom_diagnostics::DiagnosticCode::INVALID_TRAIT_IMPL
-    );
     assert_eq!(duplicate.related.len(), 1);
     assert!(duplicate.related[0].span.is_some());
 }
@@ -385,16 +400,335 @@ fn generic_implementation_overlap_is_whole_program() {
     );
     let checked = check_file(&main);
     assert!(!checked.internal, "{:?}", checked.diagnostics);
+    assert_eq!(
+        checked
+            .diagnostics
+            .iter()
+            .map(|d| d.code.as_str())
+            .collect::<Vec<_>>(),
+        ["E2029", "E2029"],
+        "{:?}",
+        checked.diagnostics
+    );
     let overlap = checked
         .diagnostics
         .iter()
         .find(|d| d.message.contains("overlapping implementations"))
         .unwrap_or_else(|| panic!("{:?}", checked.diagnostics));
-    assert_eq!(
-        overlap.code,
-        yom_diagnostics::DiagnosticCode::INVALID_TRAIT_IMPL
-    );
     assert_eq!(overlap.related.len(), 1);
+    root.write(
+        "app/src/main.yom",
+        concat!(
+            "import arithmetic\n\n",
+            "impl[U] arithmetic.Marker for arithmetic.Box[U]:\n",
+            "    fn mark(self) -> int:\n",
+            "        return 2\n\n",
+            "fn main():\n",
+            "    print(0)\n",
+        ),
+    );
+    let generic_checked = check_file(&main);
+    assert_eq!(
+        generic_checked
+            .diagnostics
+            .iter()
+            .map(|d| d.code.as_str())
+            .collect::<Vec<_>>(),
+        ["E2029", "E2029"],
+        "{:?}",
+        generic_checked.diagnostics
+    );
+    assert!(
+        generic_checked
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("overlapping implementations")),
+        "{:?}",
+        generic_checked.diagnostics
+    );
+}
+
+#[test]
+fn private_traits_do_not_leak_into_imported_concrete_method_lookup() {
+    let root = TempDir::new("private-trait");
+    root.write("arithmetic/yom.toml", &library_manifest("arithmetic"));
+    root.write(
+        "arithmetic/src/lib.yom",
+        concat!(
+            "pub struct Point:\n",
+            "    x: int\n\n",
+            "trait Secret:\n",
+            "    fn value(self) -> int\n\n",
+            "impl Secret for Point:\n",
+            "    fn value(self) -> int:\n",
+            "        return self.x\n\n",
+            "pub fn make() -> Point:\n",
+            "    return Point { x: 4 }\n",
+        ),
+    );
+    root.write("app/yom.toml", app_manifest());
+    let main = root.write(
+        "app/src/main.yom",
+        concat!(
+            "import arithmetic\n\n",
+            "fn main():\n",
+            "    let p = arithmetic.make()\n",
+            "    print(p.value())\n",
+        ),
+    );
+    let checked = check_file(&main);
+    assert_eq!(
+        checked
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.code.as_str())
+            .collect::<Vec<_>>(),
+        ["E2010"],
+        "{:?}",
+        checked.diagnostics
+    );
+    assert!(
+        checked.diagnostics[0]
+            .message
+            .contains("has no method `value`")
+    );
+
+    root.write(
+        "arithmetic/src/lib.yom",
+        concat!(
+            "pub struct Box[T]:\n",
+            "    value: T\n\n",
+            "trait First:\n",
+            "    fn tag(self) -> int\n",
+            "trait Second:\n",
+            "    fn tag(self) -> int\n\n",
+            "impl[T] First for Box[T]:\n",
+            "    fn tag(self) -> int:\n",
+            "        return 1\n",
+            "impl[T] Second for Box[T]:\n",
+            "    fn tag(self) -> int:\n",
+            "        return 2\n\n",
+            "pub fn make() -> Box[int]:\n",
+            "    return Box { value: 1 }\n",
+        ),
+    );
+    root.write(
+        "app/src/main.yom",
+        concat!(
+            "import arithmetic\n\n",
+            "fn main():\n",
+            "    let b = arithmetic.make()\n",
+            "    print(b.tag())\n",
+        ),
+    );
+    let hidden_ambiguous = check_file(&main);
+    assert_eq!(
+        hidden_ambiguous
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.code.as_str())
+            .collect::<Vec<_>>(),
+        ["E2010"],
+        "{:?}",
+        hidden_ambiguous.diagnostics
+    );
+
+    root.write(
+        "arithmetic/src/lib.yom",
+        concat!(
+            "pub struct Box[T]:\n",
+            "    value: T\n\n",
+            "trait Required:\n",
+            "    fn required(self) -> int\n",
+            "trait Hidden:\n",
+            "    fn mark(self) -> int\n\n",
+            "impl[T: Required] Hidden for Box[T]:\n",
+            "    fn mark(self) -> int:\n",
+            "        return 1\n\n",
+            "pub fn make() -> Box[int]:\n",
+            "    return Box { value: 1 }\n",
+        ),
+    );
+    let hidden_bound = check_file(&main);
+    assert_eq!(
+        hidden_bound
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.code.as_str())
+            .collect::<Vec<_>>(),
+        ["E2010"],
+        "{:?}",
+        hidden_bound.diagnostics
+    );
+}
+
+#[test]
+fn dependency_reserved_names_and_test_bodies_are_checked() {
+    for (label, declaration, expected) in [
+        (
+            "input-error",
+            "pub struct InputError:\n    value: int\n",
+            "E2023",
+        ),
+        ("primitive", "pub struct float:\n    value: int\n", "E2023"),
+        ("sealed", "pub enum Arguments:\n    Value\n", "E2023"),
+        (
+            "protocol",
+            "pub trait Iterator:\n    fn next(self) -> int\n",
+            "E2028",
+        ),
+    ] {
+        let root = TempDir::new(label);
+        root.write("arithmetic/yom.toml", &library_manifest("arithmetic"));
+        root.write("arithmetic/src/lib.yom", declaration);
+        root.write("app/yom.toml", app_manifest());
+        let main = root.write(
+            "app/src/main.yom",
+            "import arithmetic\n\nfn main():\n    print(0)\n",
+        );
+        let checked = check_file(&main);
+        let codes = checked
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.code.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(codes, [expected], "{label}: {:?}", checked.diagnostics);
+    }
+
+    let root = TempDir::new("bad-dep-test");
+    root.write("arithmetic/yom.toml", &library_manifest("arithmetic"));
+    root.write(
+        "arithmetic/src/lib.yom",
+        concat!(
+            "pub struct Marker:\n",
+            "    value: int\n\n",
+            "pub fn add(a: int, b: int) -> int:\n",
+            "    return a + b\n\n",
+            "test \"bad\":\n",
+            "    let x: int = \"not an int\"\n",
+        ),
+    );
+    root.write("app/yom.toml", app_manifest());
+    let main = root.write(
+        "app/src/main.yom",
+        "import arithmetic\n\nfn main():\n    print(arithmetic.add(1, 2))\n",
+    );
+    let checked = check_file(&main);
+    assert!(
+        checked
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == yom_diagnostics::DiagnosticCode::TYPE_MISMATCH),
+        "{:?}",
+        checked.diagnostics
+    );
+}
+
+#[test]
+fn imported_project_function_is_not_a_checked_predicate_helper() {
+    let root = TempDir::new("imported-predicate");
+    root.write("arithmetic/yom.toml", &library_manifest("arithmetic"));
+    root.write(
+        "arithmetic/src/lib.yom",
+        concat!(
+            "pub struct Marker:\n",
+            "    value: int\n\n",
+            "pub fn is_zero(n: int) -> bool:\n",
+            "    return n == 0\n",
+        ),
+    );
+    root.write("app/yom.toml", app_manifest());
+    let main = root.write(
+        "app/src/main.yom",
+        concat!(
+            "import arithmetic\n\n",
+            "fn check(n: int) -> int:\n",
+            "    requires arithmetic.is_zero(n)\n",
+            "    return n\n\n",
+            "fn main():\n",
+            "    print(check(0))\n",
+        ),
+    );
+    let checked = check_file(&main);
+    assert_eq!(
+        checked
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.code.as_str())
+            .collect::<Vec<_>>(),
+        ["E2013"],
+        "{:?}",
+        checked.diagnostics
+    );
+}
+
+#[test]
+fn merged_project_graphs_keep_bundled_std_modules_working() {
+    let root = TempDir::new("merged-std");
+    root.write("arithmetic/yom.toml", &library_manifest("arithmetic"));
+    root.write(
+        "arithmetic/src/lib.yom",
+        concat!(
+            "import std.math\n\n",
+            "pub struct Point:\n",
+            "    x: int\n",
+            "    y: int\n\n",
+            "pub fn add(a: int, b: int) -> int:\n",
+            "    return math.min(a + b, 100)\n",
+        ),
+    );
+    root.write("app/yom.toml", app_manifest());
+    let main = root.write(
+        "app/src/main.yom",
+        concat!(
+            "import std.math\n",
+            "import arithmetic\n\n",
+            "fn main():\n",
+            "    let p = arithmetic.Point { x: 1, y: 2 }\n",
+            "    print(arithmetic.add(p.x + p.y, 100))\n",
+            "    print(math.min(7, 3))\n",
+        ),
+    );
+    let checked = check_file(&main);
+    assert!(!checked.internal, "{:?}", checked.diagnostics);
+    assert!(!checked.has_errors(), "{:?}", checked.diagnostics);
+    assert_eq!(run_native(&main), "100\n3\n");
+}
+
+#[test]
+fn public_signatures_cannot_expose_private_types() {
+    let root = TempDir::new("private-exposure");
+    root.write("arithmetic/yom.toml", &library_manifest("arithmetic"));
+    root.write(
+        "arithmetic/src/lib.yom",
+        concat!(
+            "struct Hidden:\n",
+            "    value: int\n\n",
+            "pub fn leak() -> Hidden:\n",
+            "    return Hidden { value: 1 }\n",
+        ),
+    );
+    root.write("app/yom.toml", app_manifest());
+    let main = root.write(
+        "app/src/main.yom",
+        "import arithmetic\n\nfn main():\n    print(0)\n",
+    );
+    let checked = check_file(&main);
+    assert_eq!(
+        checked
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.code.as_str())
+            .collect::<Vec<_>>(),
+        ["E2024"],
+        "{:?}",
+        checked.diagnostics
+    );
+    assert!(
+        checked.diagnostics[0]
+            .message
+            .contains("public declaration exposes private type `Hidden`")
+    );
 }
 
 #[test]

@@ -1206,8 +1206,11 @@ fn generic_impl_expansion_reuses_targets_and_respects_depth() {
     let mut source = String::from(concat!(
         "trait Value:\n    fn get(self) -> int\n",
         "struct Leaf:\n    n: int\nstruct Box[T]:\n    value: T\n",
+        "struct Tagged[T: Value]:\n    value: T\n",
         "impl Value for Leaf:\n    fn get(self) -> int:\n        return self.n\n",
         "impl[T: Value] Value for Box[T]:\n    fn get(self) -> int:\n        return self.value.get()\n",
+        "fn measure[T: Value](x: T) -> int:\n    return x.get()\n",
+        "fn forward[T: Value](x: T) -> int:\n    return measure(x)\n",
         "fn main():\n    let b0 = Leaf { n: 5 }\n",
     ));
     for i in 0..64 {
@@ -1226,6 +1229,26 @@ fn generic_impl_expansion_reuses_targets_and_respects_depth() {
         depth_codes.iter().all(|code| code == "E2032"),
         "{:?}",
         too_deep.diagnostics
+    );
+    for (call, expected) in [("measure(b65)", 1), ("forward(b65)", 1)] {
+        let bounded = checked(&source.replace("print(b65.get())", &format!("print({call})")));
+        let codes = codes(&bounded);
+        assert!(
+            !codes.is_empty() && codes.iter().all(|code| code == "E2032"),
+            "{call}: {:?}",
+            bounded.diagnostics
+        );
+        assert_eq!(codes.len(), expected, "{call}: {:?}", bounded.diagnostics);
+    }
+    let annotated = checked(&source.replace(
+        "print(b65.get())",
+        "let tagged = Tagged { value: b65 }\n    print(tagged.value.get())",
+    ));
+    let annotated_codes = codes(&annotated);
+    assert!(
+        !annotated_codes.is_empty() && annotated_codes.iter().all(|code| code == "E2032"),
+        "{:?}",
+        annotated.diagnostics
     );
 }
 
