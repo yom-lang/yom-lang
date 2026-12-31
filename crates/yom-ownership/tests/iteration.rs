@@ -251,3 +251,356 @@ fn borrowed_loop_binding_cannot_move_take_or_return() {
         "{diagnostics:?}"
     );
 }
+
+fn branch_function(
+    locals: Vec<MirLocal>,
+    head: Vec<Instruction>,
+    body: Vec<Instruction>,
+    return_type: Type,
+    return_value: Option<Operand>,
+) -> MirFunction {
+    MirFunction {
+        symbol: Some(SymbolId::from_index(0)),
+        name: "main".to_owned(),
+        params: Vec::new(),
+        locals,
+        blocks: vec![
+            BasicBlock {
+                instructions: head,
+                terminator: Terminator {
+                    kind: TerminatorKind::Branch {
+                        condition: Operand::Local(lid(4)),
+                        then_block: yom_mir::BlockId::from_index(1),
+                        else_block: yom_mir::BlockId::from_index(2),
+                    },
+                    span: sp(),
+                },
+                span: sp(),
+            },
+            BasicBlock {
+                instructions: body,
+                terminator: Terminator {
+                    kind: TerminatorKind::Return {
+                        value: return_value,
+                    },
+                    span: sp(),
+                },
+                span: sp(),
+            },
+            BasicBlock {
+                instructions: Vec::new(),
+                terminator: Terminator {
+                    kind: TerminatorKind::Return { value: None },
+                    span: sp(),
+                },
+                span: sp(),
+            },
+        ],
+        return_type,
+        span: sp(),
+        destruction_hook_for: None,
+    }
+}
+
+fn found_branch_head(
+    root_ty: Type,
+    bindings: Vec<MirLocal>,
+    _source: yom_mir::IterSourceKind,
+    _mode: yom_mir::IterMode,
+) -> Vec<MirLocal> {
+    let mut locals = vec![local(root_ty, "root", true)];
+    locals.extend(bindings);
+    locals.push(local(Type::int(), "cursor", true));
+    locals.push(local(Type::int(), "slot", true));
+    locals.push(local(Type::bool(), "found", true));
+    locals
+}
+
+#[test]
+fn iteration_requires_initialized_array_and_dead_take_destination() {
+    let array_ty = Type::Array {
+        element: yom_types::ArrayElement::Primitive(yom_types::Primitive::Int),
+        length: 2,
+    };
+    let partial = function(
+        "main",
+        0,
+        Vec::new(),
+        vec![
+            local(array_ty, "arr", true),
+            borrowed(Type::int(), "x", false),
+            local(Type::int(), "cursor", true),
+            local(Type::int(), "slot", true),
+            local(Type::bool(), "found", true),
+        ],
+        vec![
+            instruction(InstructionKind::ArrayAlloc {
+                dest: lid(0),
+                element: yom_types::ArrayElement::Primitive(yom_types::Primitive::Int),
+                length: 2,
+            }),
+            instruction(InstructionKind::IndexStore {
+                object: lid(0),
+                index: Operand::Const(yom_types::ConstValue::Int(0)),
+                length: 2,
+                value: Operand::Const(yom_types::ConstValue::Int(1)),
+            }),
+            instruction(InstructionKind::Const {
+                dest: lid(2),
+                value: yom_types::ConstValue::Int(0),
+            }),
+            instruction(InstructionKind::Const {
+                dest: lid(3),
+                value: yom_types::ConstValue::Int(0),
+            }),
+            instruction(InstructionKind::Const {
+                dest: lid(4),
+                value: yom_types::ConstValue::Bool(false),
+            }),
+            instruction(InstructionKind::IterNext {
+                dest: lid(1),
+                root: lid(0),
+                cursor: lid(2),
+                slot: lid(3),
+                found: lid(4),
+                source: yom_mir::IterSourceKind::Array { length: 2 },
+                mode: yom_mir::IterMode::Read,
+            }),
+        ],
+        Type::void(),
+        None,
+    );
+    let diagnostics = validate_module(&module(vec![partial]));
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::UNINITIALIZED_USE),
+        "{diagnostics:?}"
+    );
+
+    let live_take = function(
+        "main",
+        0,
+        Vec::new(),
+        vec![
+            local(Type::Struct(SymbolId::from_index(0)), "root", true),
+            local(Type::primitive(yom_types::Primitive::String), "x", true),
+            local(Type::int(), "cursor", true),
+            local(Type::int(), "slot", true),
+            local(Type::bool(), "found", true),
+        ],
+        vec![
+            instruction(InstructionKind::Call {
+                dest: Some(lid(0)),
+                target: CallTarget::Collection {
+                    op: yom_types::CollectionOp::New,
+                    hash: None,
+                    equals: None,
+                    copy_a: false,
+                    copy_b: false,
+                },
+                args: Vec::new(),
+            }),
+            instruction(InstructionKind::MakeString {
+                dest: lid(1),
+                value: "existing".to_owned(),
+            }),
+            instruction(InstructionKind::Const {
+                dest: lid(2),
+                value: yom_types::ConstValue::Int(0),
+            }),
+            instruction(InstructionKind::Const {
+                dest: lid(3),
+                value: yom_types::ConstValue::Int(0),
+            }),
+            instruction(InstructionKind::Const {
+                dest: lid(4),
+                value: yom_types::ConstValue::Bool(false),
+            }),
+            instruction(InstructionKind::IterNext {
+                dest: lid(1),
+                root: lid(0),
+                cursor: lid(2),
+                slot: lid(3),
+                found: lid(4),
+                source: yom_mir::IterSourceKind::List,
+                mode: yom_mir::IterMode::Take,
+            }),
+        ],
+        Type::void(),
+        None,
+    );
+    let diagnostics = validate_module(&module(vec![live_take]));
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::USE_AFTER_MOVE),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn iteration_found_false_edge_outputs_are_uninitialized_in_ownership() {
+    let locals = found_branch_head(
+        Type::Struct(SymbolId::from_index(0)),
+        vec![local(
+            Type::primitive(yom_types::Primitive::String),
+            "x",
+            true,
+        )],
+        yom_mir::IterSourceKind::List,
+        yom_mir::IterMode::Take,
+    );
+    let head = vec![
+        instruction(InstructionKind::Call {
+            dest: Some(lid(0)),
+            target: CallTarget::Collection {
+                op: yom_types::CollectionOp::New,
+                hash: None,
+                equals: None,
+                copy_a: false,
+                copy_b: false,
+            },
+            args: Vec::new(),
+        }),
+        instruction(InstructionKind::Const {
+            dest: lid(2),
+            value: yom_types::ConstValue::Int(0),
+        }),
+        instruction(InstructionKind::Const {
+            dest: lid(3),
+            value: yom_types::ConstValue::Int(0),
+        }),
+        instruction(InstructionKind::Const {
+            dest: lid(4),
+            value: yom_types::ConstValue::Bool(false),
+        }),
+        instruction(InstructionKind::IterNext {
+            dest: lid(1),
+            root: lid(0),
+            cursor: lid(2),
+            slot: lid(3),
+            found: lid(4),
+            source: yom_mir::IterSourceKind::List,
+            mode: yom_mir::IterMode::Take,
+        }),
+    ];
+    let false_drop = branch_function(locals, head.clone(), Vec::new(), Type::void(), None);
+    // The false edge is block 2; put the use there by rebuilding with a
+    // false block carrying a Drop.
+    let mut false_drop = false_drop;
+    false_drop.blocks[2].instructions = vec![instruction(InstructionKind::Drop { local: lid(1) })];
+    let diagnostics = validate_module(&module(vec![false_drop]));
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::USE_AFTER_MOVE),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn read_iteration_binding_rejects_ownership_mutations_and_mut_receiver() {
+    let helper = function(
+        "bump",
+        1,
+        vec![lid(0)],
+        vec![param(Type::int(), "receiver", ParamMode::MutReceiver)],
+        Vec::new(),
+        Type::void(),
+        None,
+    );
+    let read_locals = found_branch_head(
+        Type::int(),
+        vec![borrowed(Type::int(), "x", false)],
+        yom_mir::IterSourceKind::List,
+        yom_mir::IterMode::Read,
+    );
+    let head = vec![
+        instruction(InstructionKind::Const {
+            dest: lid(2),
+            value: yom_types::ConstValue::Int(0),
+        }),
+        instruction(InstructionKind::Const {
+            dest: lid(3),
+            value: yom_types::ConstValue::Int(0),
+        }),
+        instruction(InstructionKind::Const {
+            dest: lid(4),
+            value: yom_types::ConstValue::Bool(false),
+        }),
+        instruction(InstructionKind::IterNext {
+            dest: lid(1),
+            root: lid(0),
+            cursor: lid(2),
+            slot: lid(3),
+            found: lid(4),
+            source: yom_mir::IterSourceKind::List,
+            mode: yom_mir::IterMode::Read,
+        }),
+    ];
+
+    let receiver_body = vec![instruction(InstructionKind::Call {
+        dest: None,
+        target: CallTarget::Function(SymbolId::from_index(1)),
+        args: vec![Operand::Local(lid(1))],
+    })];
+    let receiver_call = branch_function(
+        read_locals.clone(),
+        head.clone(),
+        receiver_body,
+        Type::void(),
+        None,
+    );
+    let diagnostics = validate_module(&module(vec![receiver_call, helper]));
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::IMMUTABLE_ASSIGNMENT),
+        "{diagnostics:?}"
+    );
+
+    let field_locals = found_branch_head(
+        Type::Struct(SymbolId::from_index(0)),
+        vec![borrowed(Type::Struct(SymbolId::from_index(1)), "x", false)],
+        yom_mir::IterSourceKind::List,
+        yom_mir::IterMode::Read,
+    );
+    let field_store = branch_function(
+        field_locals,
+        head.clone(),
+        vec![instruction(InstructionKind::FieldStore {
+            object: lid(1),
+            struct_symbol: SymbolId::from_index(1),
+            field_index: 0,
+            value: Operand::Const(yom_types::ConstValue::Int(7)),
+        })],
+        Type::void(),
+        None,
+    );
+    let diagnostics = validate_module(&module(vec![field_store]));
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::IMMUTABLE_ASSIGNMENT),
+        "{diagnostics:?}"
+    );
+
+    let replace = branch_function(
+        read_locals,
+        head,
+        vec![instruction(InstructionKind::Const {
+            dest: lid(1),
+            value: yom_types::ConstValue::Int(9),
+        })],
+        Type::void(),
+        None,
+    );
+    let diagnostics = validate_module(&module(vec![replace]));
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::IMMUTABLE_ASSIGNMENT),
+        "{diagnostics:?}"
+    );
+}

@@ -89,11 +89,16 @@ slot, source }` emitted immediately after each assignment or `mut` call on a
 mutable loop binding. Take mode zeroes/deletes taken slots so the hidden
 owner's ordinary drop releases only remaining elements; writeback is
 idempotent and no-ops for an unchanged handle. The verifier validates source
-kind/root/target types, initialized live operands, operand distinctness and
-scoped-borrow metadata, and runs a function-wide writeback linkage/pairing
-pass (writeback must match a Mut `IterNext` binding/root/slot/source, follow
-a mutation and precede the next mutation or terminator); rejection is `E9000`.
-Ownership/verifier keep rejecting moves, takes, returns, stores, drops and
-enum unpacking of borrowed loop locals, while allowing `mut` arguments and
-`mut self` receivers on mutable loop bindings. No new runtime descriptor kind
-or user-type ABI is introduced.
+kind/root/target types, initialized live operands (including fully initialized
+array roots), operand distinctness, dead non-Copy Take destinations and
+scoped-borrow metadata. Flow refines the found-true branch edge as the only
+point initializing `IterNext` `dest`/`slot`. The verifier also runs a
+function-wide structural active-binding/writeback pass (each writeback must
+match the active Mut `IterNext` binding/root/slot/source, follow a mutation
+and precede the next mutation, iteration advance or terminator; `Call` and
+`EnumUnpack` destinations count as mutations and active slots are read-only);
+rejection is `E9000`. Ownership/verifier keep rejecting moves, takes, returns,
+stores, drops, destination replacement, in-place stores, and enum unpacking of
+borrowed loop locals including `MutReceiver` calls on Read loop bindings,
+while allowing `mut` arguments and `mut self` receivers on mutable loop
+bindings. No new runtime descriptor kind or user-type ABI is introduced.

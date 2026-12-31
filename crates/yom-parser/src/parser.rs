@@ -2327,6 +2327,47 @@ impl<'a> Parser<'a> {
         )
     }
 
+    /// Whether the current identifier `move` in a `for` source position is
+    /// the contextual consuming prefix rather than an ordinary expression
+    /// rooted at a binding named `move`. A postfix/infix continuation
+    /// (`.`, binary operator, `?`, or an immediately adjacent `(`/`[`)
+    /// belongs to the expression; whitespace before `(`/`[` keeps the
+    /// prefix form (`move [7, 8]`).
+    fn is_move_consuming_prefix(&self) -> bool {
+        let move_token = self.current();
+        if !matches!(&move_token.kind, TokenKind::Identifier(name) if name == "move") {
+            return false;
+        }
+        let next = self.peek(1);
+        match &next.kind {
+            TokenKind::Colon
+            | TokenKind::Newline
+            | TokenKind::DotDot
+            | TokenKind::Dedent
+            | TokenKind::Eof
+            | TokenKind::Dot
+            | TokenKind::Question
+            | TokenKind::Plus
+            | TokenKind::Minus
+            | TokenKind::Star
+            | TokenKind::Slash
+            | TokenKind::Percent
+            | TokenKind::EqEq
+            | TokenKind::BangEq
+            | TokenKind::Lt
+            | TokenKind::LtEq
+            | TokenKind::Gt
+            | TokenKind::GtEq
+            | TokenKind::Eq
+            | TokenKind::PlusEq
+            | TokenKind::MinusEq
+            | TokenKind::Keyword(Keyword::And)
+            | TokenKind::Keyword(Keyword::Or) => false,
+            TokenKind::LParen | TokenKind::LBracket => next.span.start() > move_token.span.end(),
+            _ => true,
+        }
+    }
+
     /// Parses `for [mut] name in [move] start..end:` or
     /// `for [mut] name in [move] value:` followed by its loop block
     /// (ADR-041). `for`, `in` and `move` remain contextual identifiers
@@ -2345,20 +2386,12 @@ impl<'a> Parser<'a> {
                 span,
             );
         }
-        let mut move_source = false;
-        if matches!(&self.current().kind, TokenKind::Identifier(name) if name == "move")
-            && !matches!(
-                self.peek(1).kind,
-                TokenKind::Colon
-                    | TokenKind::Newline
-                    | TokenKind::DotDot
-                    | TokenKind::Dedent
-                    | TokenKind::Eof
-            )
-        {
+        let move_source = if self.is_move_consuming_prefix() {
             self.bump();
-            move_source = true;
-        }
+            true
+        } else {
+            false
+        };
         let missing_source = matches!(
             self.current().kind,
             TokenKind::Colon | TokenKind::Newline | TokenKind::Dedent | TokenKind::Eof

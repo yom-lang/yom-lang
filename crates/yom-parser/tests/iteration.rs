@@ -118,6 +118,90 @@ fn parses_nested_loops_and_contextual_keyword_identifiers() {
 }
 
 #[test]
+fn contextual_move_binding_sources_parse_as_expressions() {
+    let module = parse_ok(concat!(
+        "fn main():\n",
+        "    let move = 3\n",
+        "    let xs = move\n",
+        "    for a in move:\n",
+        "        print(a)\n",
+        "    for b in move.items:\n",
+        "        print(b)\n",
+        "    for c in move(xs):\n",
+        "        print(c)\n",
+        "    for d in move[xs]:\n",
+        "        print(d)\n",
+        "    for e in move + 1:\n",
+        "        print(e)\n",
+        "    for f in move [7, 8]:\n",
+        "        print(f)\n",
+        "    for g in move xs:\n",
+        "        print(g)\n",
+    ));
+    let body = &module.functions[0].body;
+    let for_statements = body
+        .statements
+        .iter()
+        .filter_map(|statement| match &statement.kind {
+            StmtKind::For {
+                move_source,
+                source,
+                ..
+            } => Some((*move_source, source)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(for_statements.len(), 7);
+    for (move_source, source) in &for_statements[..5] {
+        assert!(!*move_source, "source should be an expression: {source:?}");
+    }
+    assert!(matches!(
+        for_statements[1].1,
+        ForSource::Value(yom_ast::Expr {
+            kind: yom_ast::ExprKind::Member { .. },
+            ..
+        })
+    ));
+    assert!(matches!(
+        for_statements[2].1,
+        ForSource::Value(yom_ast::Expr {
+            kind: yom_ast::ExprKind::Call { .. },
+            ..
+        })
+    ));
+    assert!(matches!(
+        for_statements[3].1,
+        ForSource::Value(yom_ast::Expr {
+            kind: yom_ast::ExprKind::Index { .. },
+            ..
+        })
+    ));
+    assert!(matches!(
+        for_statements[4].1,
+        ForSource::Value(yom_ast::Expr {
+            kind: yom_ast::ExprKind::Binary { .. },
+            ..
+        })
+    ));
+    assert!(for_statements[5].0);
+    assert!(matches!(
+        for_statements[5].1,
+        ForSource::Value(yom_ast::Expr {
+            kind: yom_ast::ExprKind::ArrayLit(_),
+            ..
+        })
+    ));
+    assert!(for_statements[6].0);
+    assert!(matches!(
+        for_statements[6].1,
+        ForSource::Value(yom_ast::Expr {
+            kind: yom_ast::ExprKind::Name(_),
+            ..
+        })
+    ));
+}
+
+#[test]
 fn malformed_for_headers_report_stable_diagnostics() {
     let missing_in = codes("fn main():\n    for x xs:\n        print(x)\n");
     assert!(

@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::ir::{IterMode, IterSourceKind};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use yom_types::CollectionKind;
 
 impl Verifier {
@@ -114,6 +114,35 @@ impl Verifier {
                 span,
                 format!(
                     "iteration destination type `{dest_ty}` does not match source element `{item_ty}`"
+                ),
+            );
+        }
+        if matches!(source, IterSourceKind::Array { .. })
+            && let Some(flow) = initialized.and_then(|state| state.get(root.index()))
+            && let Some(stored) = &flow.array_stored
+            && stored.iter().any(|initialized| !*initialized)
+        {
+            self.error(
+                span,
+                format!(
+                    "iteration root array {root} is not fully initialized; initialize every element before iterating"
+                ),
+            );
+        }
+        let non_copy_dest = needs_drop_type(dest_ty) && {
+            let mut visiting = HashSet::new();
+            !self.mir_copyable(dest_ty, &mut visiting)
+        };
+        if mode == IterMode::Take
+            && non_copy_dest
+            && initialized
+                .and_then(|state| state.get(dest.index()))
+                .is_some_and(|flow| flow.live)
+        {
+            self.error(
+                span,
+                format!(
+                    "take iteration destination {dest} is already live; move or drop its previous owned value before reinitializing it"
                 ),
             );
         }
@@ -231,59 +260,100 @@ impl Verifier {
     }
 
     /// Validates the function-wide coupling between `IterNext` and
-    /// `IterWriteBack`: every writeback must name a mutable iteration binding
-    /// from a matching `IterNext` (same root, slot and source), and every
+    /// `IterWriteBack`: every writeback must name the currently active
+    /// mutable iteration binding (same root, slot and source), and every
     /// mutation of such a binding must be followed by a writeback in the same
-    /// block before the next mutation or terminator. Lowering emits writeback
-    /// immediately after each assignment or `mut` call on the loop binding, so
-    /// missing, duplicated or forged writebacks are rejected structurally.
+    /// block before the next mutation, iteration advance or terminator.
+    /// Lowering emits writeback immediately after each assignment or `mut`
+    /// call on the loop binding, so missing, duplicated, out-of-order, reused
+    /// or forged writebacks are rejected structurally.
     pub(super) fn verify_iteration_structure(&mut self, function: &MirFunction) {
-        let mut mut_bindings: HashMap<LocalId, Vec<(LocalId, LocalId, IterSourceKind)>> =
-            HashMap::new();
-        for block in &function.blocks {
-            for instruction in &block.instructions {
-                if let InstructionKind::IterNext {
-                    dest,
-                    root,
-                    slot,
-                    source,
-                    mode: IterMode::Mut,
-                    ..
-                } = &instruction.kind
-                {
-                    mut_bindings
-                        .entry(*dest)
-                        .or_default()
-                        .push((*root, *slot, *source));
-                }
-            }
-        }
-        for block in &function.blocks {
+        let entry_states = iteration_entry_states(function);
+        for (block_index, block) in function.blocks.iter().enumerate() {
+            let mut active = entry_states[block_index].clone();
             let mut pending: HashSet<LocalId> = HashSet::new();
             for instruction in &block.instructions {
                 let span = instruction.span;
                 match &instruction.kind {
-                    InstructionKind::IterNext { .. } => {}
+                    InstructionKind::IterNext {
+                        dest,
+                        root,
+                        slot,
+                        source,
+                        mode,
+                        ..
+                    } => {
+                        if let Some(local) = pending.iter().next().copied() {
+                            self.error(
+                                span,
+                                format!(
+                                    "mut iteration binding {local} is mutated without a writeback before the next iteration advance"
+                                ),
+                            );
+                        }
+                        if *mode == IterMode::Mut {
+                            if active.contains_key(dest) {
+                                self.error(
+                                    span,
+                                    format!(
+                                        "mut iteration binding {dest} is reused by another IterNext; each `for mut` binding has one active iteration"
+                                    ),
+                                );
+                            }
+                            if active.iter().any(|(binding, metadata)| {
+                                binding != dest && metadata.slot == *slot
+                            }) {
+                                self.error(
+                                    span,
+                                    format!(
+                                        "iteration slot {slot} is shared by active `for mut` bindings"
+                                    ),
+                                );
+                            }
+                            active.insert(
+                                *dest,
+                                ActiveMutIteration {
+                                    root: *root,
+                                    slot: *slot,
+                                    source: *source,
+                                },
+                            );
+                        } else {
+                            if active.contains_key(dest) {
+                                self.error(
+                                    span,
+                                    format!(
+                                        "IterNext reuses active mut iteration binding {dest} in a different iteration context"
+                                    ),
+                                );
+                            }
+                            if active.values().any(|metadata| metadata.slot == *slot) {
+                                self.error(
+                                    span,
+                                    format!(
+                                        "iteration slot {slot} is shared by an active `for mut` binding"
+                                    ),
+                                );
+                            }
+                            active.remove(dest);
+                        }
+                    }
                     InstructionKind::IterWriteBack {
                         value,
                         root,
                         slot,
                         source,
                     } => {
-                        let matching = mut_bindings.get(value).is_some_and(|entries| {
-                            entries.iter().any(
-                                |(candidate_root, candidate_slot, candidate_source)| {
-                                    candidate_root == root
-                                        && candidate_slot == slot
-                                        && candidate_source == source
-                                },
-                            )
+                        let matches_active = active.get(value).is_some_and(|metadata| {
+                            metadata.root == *root
+                                && metadata.slot == *slot
+                                && metadata.source == *source
                         });
-                        if !matching {
+                        if !matches_active {
                             self.error(
                                 span,
                                 format!(
-                                    "iteration writeback for {value} does not match a `for mut` iteration binding, root, slot and source"
+                                    "iteration writeback for {value} does not match a `for mut` iteration binding, root, slot and source that is active here"
                                 ),
                             );
                         } else if !pending.remove(value) {
@@ -295,7 +365,13 @@ impl Verifier {
                             );
                         }
                     }
-                    InstructionKind::Call { target, args, .. } => {
+                    InstructionKind::Call { dest, target, args } => {
+                        if let Some(dest) = dest
+                            && let Err(message) =
+                                record_iteration_write(&active, &mut pending, *dest)
+                        {
+                            self.error(span, message);
+                        }
                         let modes: Option<Vec<ParamMode>> = match target {
                             CallTarget::Function(symbol) => self
                                 .signatures
@@ -309,34 +385,38 @@ impl Verifier {
                         };
                         if let Some(modes) = modes {
                             for (arg, mode) in args.iter().zip(modes) {
-                                if !matches!(mode, ParamMode::Mut | ParamMode::MutReceiver) {
+                                if !matches!(
+                                    mode,
+                                    ParamMode::Mut | ParamMode::MutReceiver | ParamMode::Take
+                                ) {
                                     continue;
                                 }
                                 let Operand::Local(local) = arg else {
                                     continue;
                                 };
-                                if mut_bindings.contains_key(local) && !pending.insert(*local) {
-                                    self.error(
-                                        span,
-                                        format!(
-                                            "mut iteration binding {local} is mutated again before its writeback"
-                                        ),
-                                    );
+                                if let Err(message) =
+                                    record_iteration_write(&active, &mut pending, *local)
+                                {
+                                    self.error(span, message);
                                 }
+                            }
+                        }
+                    }
+                    InstructionKind::EnumUnpack { dests, .. } => {
+                        for dest in dests {
+                            if let Err(message) =
+                                record_iteration_write(&active, &mut pending, *dest)
+                            {
+                                self.error(span, message);
                             }
                         }
                     }
                     _ => {
                         if let Some(dest) = instruction_dest(&instruction.kind)
-                            && mut_bindings.contains_key(&dest)
-                            && !pending.insert(dest)
+                            && let Err(message) =
+                                record_iteration_write(&active, &mut pending, dest)
                         {
-                            self.error(
-                                span,
-                                format!(
-                                    "mut iteration binding {dest} is mutated again before its writeback"
-                                ),
-                            );
+                            self.error(span, message);
                         }
                     }
                 }
@@ -351,4 +431,118 @@ impl Verifier {
             }
         }
     }
+}
+
+/// The single active `for mut` iteration associated with an MIR binding.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ActiveMutIteration {
+    root: LocalId,
+    slot: LocalId,
+    source: IterSourceKind,
+}
+
+fn step_active_iterations(
+    active: &mut HashMap<LocalId, ActiveMutIteration>,
+    kind: &InstructionKind,
+) {
+    if let InstructionKind::IterNext {
+        dest,
+        root,
+        slot,
+        source,
+        mode,
+        ..
+    } = kind
+    {
+        if *mode == IterMode::Mut {
+            active.insert(
+                *dest,
+                ActiveMutIteration {
+                    root: *root,
+                    slot: *slot,
+                    source: *source,
+                },
+            );
+        } else {
+            active.remove(dest);
+        }
+    }
+}
+
+fn meet_active_iterations(
+    existing: &HashMap<LocalId, ActiveMutIteration>,
+    incoming: &HashMap<LocalId, ActiveMutIteration>,
+) -> HashMap<LocalId, ActiveMutIteration> {
+    existing
+        .iter()
+        .filter(|(binding, metadata)| incoming.get(*binding) == Some(*metadata))
+        .map(|(binding, metadata)| (*binding, metadata.clone()))
+        .collect()
+}
+
+fn iteration_entry_states(function: &MirFunction) -> Vec<HashMap<LocalId, ActiveMutIteration>> {
+    let block_count = function.blocks.len();
+    let mut entries: Vec<Option<HashMap<LocalId, ActiveMutIteration>>> = vec![None; block_count];
+    if block_count == 0 {
+        return Vec::new();
+    }
+    entries[0] = Some(HashMap::new());
+    let mut queue = VecDeque::new();
+    queue.push_back(0usize);
+    let mut queued = vec![false; block_count];
+    queued[0] = true;
+    while let Some(block_index) = queue.pop_front() {
+        queued[block_index] = false;
+        let Some(entry) = entries[block_index].clone() else {
+            continue;
+        };
+        let mut active = entry;
+        for instruction in &function.blocks[block_index].instructions {
+            step_active_iterations(&mut active, &instruction.kind);
+        }
+        for successor in terminator_successors(&function.blocks[block_index].terminator) {
+            if successor >= block_count || successor == 0 {
+                continue;
+            }
+            let changed = match &mut entries[successor] {
+                None => {
+                    entries[successor] = Some(active.clone());
+                    true
+                }
+                Some(existing) => {
+                    let merged = meet_active_iterations(existing, &active);
+                    let changed = merged != *existing;
+                    *existing = merged;
+                    changed
+                }
+            };
+            if changed && !queued[successor] {
+                queued[successor] = true;
+                queue.push_back(successor);
+            }
+        }
+    }
+    entries
+        .into_iter()
+        .map(|entry| entry.unwrap_or_default())
+        .collect()
+}
+
+fn record_iteration_write(
+    active: &HashMap<LocalId, ActiveMutIteration>,
+    pending: &mut HashSet<LocalId>,
+    local: LocalId,
+) -> Result<(), String> {
+    if active.contains_key(&local) {
+        if !pending.insert(local) {
+            return Err(format!(
+                "mut iteration binding {local} is mutated again before its writeback"
+            ));
+        }
+    } else if active.values().any(|metadata| metadata.slot == local) {
+        return Err(format!(
+            "cannot modify active iteration slot {local}; the slot is written only by its IterNext and read by IterWriteBack"
+        ));
+    }
+    Ok(())
 }

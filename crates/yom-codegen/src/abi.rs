@@ -974,7 +974,7 @@ impl RuntimeSymbols {
                 module,
                 target,
                 "yom_array_write_back",
-                &[types::I64; 6],
+                &[types::I64; 7],
                 None,
             )?,
             list_write_back: declare_import(

@@ -4619,13 +4619,15 @@ impl<'a> CodegenContext<'a> {
         let (desc_ptr, desc_len) = self.collection_descriptor_ref(builder, value_ty)?;
         let desc_len_value = builder.ins().iconst(types::I64, desc_len);
         match source {
-            yom_mir::IterSourceKind::Array { .. } => {
+            yom_mir::IterSourceKind::Array { length } => {
+                let length_value = builder.ins().iconst(types::I64, length as i64);
                 let func_id = self.runtime.array_write_back;
                 let func = self.module.declare_func_in_func(func_id, builder.func);
                 builder.ins().call(
                     func,
                     &[
                         root_value,
+                        length_value,
                         slot_value,
                         value_addr,
                         elem_size,

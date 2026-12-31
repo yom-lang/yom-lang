@@ -717,6 +717,26 @@ impl MirFunction {
         }
         &self.name
     }
+
+    /// Returns the locals used as read-only loop bindings by any `IterNext`
+    /// in this function (ADR-041). These bindings share the ordinary
+    /// borrowed-local representation, so verifier and ownership passes use
+    /// this identity to distinguish them from projected borrowed temporaries
+    /// that may still be mutated through a mutable receiver.
+    pub fn read_loop_bindings(&self) -> std::collections::HashSet<LocalId> {
+        self.blocks
+            .iter()
+            .flat_map(|block| block.instructions.iter())
+            .filter_map(|instruction| match &instruction.kind {
+                InstructionKind::IterNext {
+                    dest,
+                    mode: IterMode::Read,
+                    ..
+                } => Some(*dest),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 /// A discovered test declaration and its lowered body function.

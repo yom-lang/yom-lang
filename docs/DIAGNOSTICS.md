@@ -321,7 +321,11 @@ and nested loops are `E2021`; a missing symbolic `Iterator[E]` bound is
 `E2030`; ambiguous multiple-item iterator bounds are `E2031`. Loop invariants
 reuse `E2020` (placement), `E2012` (non-bool predicate), `E2013`/`E2020`
 (impure predicate/call) and `E2019` (`old` misuse). Malformed-MIR iteration
-instructions and scoped-borrow metadata (wrong source/type/mode/root, bad
-writeback pairing or missing writeback, aliasing operands, borrowed-local
-moves/stores/returns/drops/takes) are `E9000` invalid MIR at the offending
-instruction/span, before execution or codegen.
+instructions and scoped-borrow metadata (wrong source/type/mode/root,
+uninitialized array root, live Take destination, found-false-edge or forged
+output use, bad/out-of-order/reused writeback pairing or missing writeback,
+active slot mutation, aliasing operands, destination replacement or
+borrowed-local moves/stores/returns/drops/takes and Read-binding mutations)
+are `E9000` invalid MIR at the offending instruction/span, before execution
+or codegen. Array writeback additionally bounds-checks its verified length
+at runtime.

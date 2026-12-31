@@ -432,7 +432,12 @@ iterable = expr ".." expr | expr ;
 `for`, `in` and `move` stay contextual identifiers: at statement start, `for`
 followed by `[mut]` IDENT `in` begins a loop header; elsewhere those words
 remain ordinary names (and `for`/`move` may be local variables or function
-names). `..` is one token and is meaningful only as the whole iterable source
+names). In the source position, `move` is the consuming prefix only when it
+starts an iterable operand; a following postfix or infix continuation (`.`,
+`?`, a binary operator, or an immediately adjacent `(`/`[`) keeps it as the
+binding `move` (`for x in move.items`, `for x in move(xs)`, `for x in move + 1`,
+while `for x in move [7, 8]` and `for x in move xs` consume the source).
+`..` is one token and is meaningful only as the whole iterable source
 of a `for` header: it denotes an exclusive-next integer range `start..end`,
 has no value type of its own, and cannot be stored, passed or printed
 (`for x in 0..3` is valid; `let r = 0..3` is a syntax error). Inclusive

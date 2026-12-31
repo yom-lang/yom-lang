@@ -4593,10 +4593,12 @@ static void yom_iter_write_back_bytes(uint8_t *slot, const void *value,
     memcpy(slot, value, (size_t)elem_size);
 }
 
-void yom_array_write_back(void *array, int64_t slot_index, const void *value,
-                          uint64_t elem_size, const uint8_t *elem_desc,
+void yom_array_write_back(void *array, int64_t length, int64_t slot_index,
+                          const void *value, uint64_t elem_size,
+                          const uint8_t *elem_desc,
                           uint32_t elem_desc_len) {
-    if (array == NULL || slot_index < 0) {
+    if (array == NULL || length < 0 || slot_index < 0 ||
+        (uint64_t)slot_index >= (uint64_t)length) {
         return;
     }
     uint8_t *slot = (uint8_t *)array + (uint64_t)slot_index * elem_size;

@@ -1509,3 +1509,28 @@ fn array_and_move_iteration_work() {
         "11\n12\n13\na\nb\na\n7\n8\n"
     );
 }
+
+#[test]
+fn mutable_loop_binding_allows_field_store_and_projected_receiver() {
+    let source = concat!(
+        "struct Inner:\n",
+        "    n: int\n",
+        "    fn bump(mut self):\n",
+        "        self.n = self.n + 1\n",
+        "struct Holder:\n",
+        "    inner: Inner\n",
+        "    tag: string\n",
+        "    count: int\n",
+        "fn main():\n",
+        "    var hs: List[Holder] = List[Holder]()\n",
+        "    let first = Holder { inner: Inner { n: 1 }, tag: \"x\", count: 0 }\n",
+        "    hs.push(move first)\n",
+        "    for mut h in hs:\n",
+        "        h.inner.bump()\n",
+        "        h.count = h.count + 2\n",
+        "    for h in hs:\n",
+        "        print(h.inner.n)\n",
+        "        print(h.count)\n",
+    );
+    assert_eq!(run_parity("mut_loop_field", source), "2\n2\n");
+}

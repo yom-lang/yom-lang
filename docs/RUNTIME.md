@@ -123,7 +123,11 @@ The C ABI runtime shim (`crates/yom-runtime/src/runtime.c`) provides:
   `yom_set_iter_next` for array/List/Map/Set steps and
   `yom_array_write_back`/`yom_list_write_back` for mutable element write-back,
   using existing collection descriptors (kinds 10-12) for recursive drop.
-  Read/Mut steps copy the slot into the borrowed loop client without cloning
+  Array writeback receives the verified static array length and rejects
+  negative lengths or out-of-range slot indices before touching the slot
+  (List writeback bounds-checks against the live list length); both helpers
+  are no-ops for such malformed inputs. Read/Mut steps copy the slot into the
+  borrowed loop client without cloning
   a handle; Take zeroes/deletes the taken slot (Map also drops its value once
   and clears the slot; Map/Set decrement length), so the hidden loop owner is
   released by the ordinary guarded drop path at loop exit without double
