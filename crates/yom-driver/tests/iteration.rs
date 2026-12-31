@@ -210,6 +210,7 @@ fn custom_iterator_move_iteration_works() {
         "    n: int\n",
         "impl Iterator[int] for Counter:\n",
         "    fn next(mut self) -> Option[int]:\n",
+        "        ensures self.n >= 0\n",
         "        if self.n > 0:\n",
         "            self.n = self.n - 1\n",
         "            return Option.Some(self.n)\n",
@@ -1480,6 +1481,11 @@ fn map_and_set_iteration_handles_growth_and_cleanup() {
 #[test]
 fn array_and_move_iteration_work() {
     let source = concat!(
+        "fn make_words() -> List[string]:\n",
+        "    var xs: List[string] = List[string]()\n",
+        "    let a = \"a\"\n",
+        "    xs.push(move a)\n",
+        "    return xs\n",
         "fn main():\n",
         "    var values: [int; 3] = [1, 2, 3]\n",
         "    for mut x in values:\n",
@@ -1493,6 +1499,13 @@ fn array_and_move_iteration_work() {
         "    words.push(move b)\n",
         "    for w in move words:\n",
         "        print(w)\n",
+        "    for w in move make_words():\n",
+        "        print(w)\n",
+        "    for x in move [7, 8]:\n",
+        "        print(x)\n",
     );
-    assert_eq!(run_parity("array_move", source), "11\n12\n13\na\nb\n");
+    assert_eq!(
+        run_parity("array_move", source),
+        "11\n12\n13\na\nb\na\n7\n8\n"
+    );
 }

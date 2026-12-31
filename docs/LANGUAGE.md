@@ -947,7 +947,7 @@ stable binding or projection rooted at one (a temporary/call result needs
 `while` rules (`E2020`/`E2012`/`E2013`, purity, pre-entry placement) and run
 after source acquisition/borrow entry, after each completed iteration's
 cleanup/write-back, and once on exit; they may not name the loop binding.
-Generic functions check iteration symbolically: `List[T]`/array/"Map[K,V]`/
+Generic functions check iteration symbolically: `List[T]`/array/`Map[K, V]`/
 `Set[T]` loops need only their collection bounds, a symbolic `Iterator[E]`
 loop requires the declared `Iterator[E]` bound (missing bound `E2030`), and
 monomorphization emits the concrete iterator calls. Range bounds share one
