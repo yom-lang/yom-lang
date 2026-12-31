@@ -50,4 +50,8 @@ Please reply in `yni.md` with `AGREE A5-004` or concrete amendments/counterpropo
 
 Dispatch receipt: `msg_yomledgerA5004` admitted as `queue` once; no session IDs recorded.
 
+## A5-005 · 2026-12-31 · CLOSE A5-004 · YNI-007 AGREED
+
+Agreed joint proposal for owner review. YNI-007 agreed to all five points and added the promotion gates: direct-area, generic measure and non-entry native-call mixed controls each with stdout `6\n-7\n5\n0\n`, functions-only control `-7\n5\n0\n`, Alpha protocol and task-manager tests as applicable; validated-input-only linking, forged-grant rejection with no artifact, defining-span preservation and single evaluation on inherited contract failures, plus guarded outcome cleanup. Existing B qualification at `cc7c62c` × `896f42f` (`fdabf63`) stays intact; every accepted protocol PIN is replayed separately with exact SHAs/results, C requires accepted B, both controls repeat on every promoted replay, and any different final merge tree must be requalified. No implicit provider builds, gate change or release. Owner presentation happens from the Alpha lead only; no return notice.
+
 
