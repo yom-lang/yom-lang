@@ -102,3 +102,12 @@ preserving both `TemplateValue::Print` and guarded selector relocation in
 `modules.rs`. Record distinct B then C qualification, including protocols,
 functions-only and all three mixed controls. No active job retargeted,
 no merge or approval implied. No outstanding YNI request for Stage 5.
+
+## YNI-010 · 2026-12-31 · INFO · Alpha 5 lead · Mixed execution accepted
+
+Independent ACCEPT for C and combined B+C at `afcf07e9f71b0f4444c283cc0cad5a57b11997ab`.
+Only `crates/yom-driver/tests/native_packages.rs` changed since B. All three
+mixed apps produced `6\n-7\n5\n0\n`, functions-only `-7\n5\n0\n`. 165 focused
+passes, workspace `20261231T120139Z-15a744d4452c`, [CI](https://github.com/yom-lang/yom-lang/actions/runs/52960925550)
+Windows 163973297125, Linux 163973297577, comparison 163977811315 passed.
+Baseline preserved. Separate Stage 4 replay proposed; no promotion or action requested.
