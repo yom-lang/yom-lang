@@ -524,11 +524,14 @@ fn meet_active_iterations(
 
 /// CFG components used by the structural active-iteration analysis.
 ///
-/// The first component root is entry block 0. Unreachable lowered code
-/// forms separate components rooted at blocks with no predecessors (or at
-/// an arbitrary block when a disconnected component is a pure cycle), so
-/// valid dead-code loops receive the same region analysis as reachable
-/// loops instead of defaulting to an empty active state.
+/// Component 0 is the entry block's forward-reachable component, rooted at
+/// block 0; its dominance ignores incoming edges from unreachable blocks.
+/// Every unreachable block shares component 1, whose roots are all
+/// predecessor-free unreachable blocks plus an arbitrary uncovered block for
+/// each unreachable cycle source. Treating the roots like a virtual super
+/// root ensures every unreachable path participates in dominance and active
+/// state merges, so valid dead-code loops verify while cross-root bypasses
+/// cannot launder forged writebacks.
 struct CfgComponents {
     roots: Vec<usize>,
     component: Vec<usize>,
@@ -543,7 +546,7 @@ fn cfg_components(function: &MirFunction) -> CfgComponents {
         };
     }
     let mut successors = vec![Vec::new(); block_count];
-    let mut has_predecessor = vec![false; block_count];
+    let mut predecessors = vec![Vec::new(); block_count];
     for (block_index, block) in function.blocks.iter().enumerate() {
         for successor in terminator_successors(&block.terminator) {
             if successor >= block_count {
@@ -551,38 +554,67 @@ fn cfg_components(function: &MirFunction) -> CfgComponents {
             }
             if !successors[block_index].contains(&successor) {
                 successors[block_index].push(successor);
+                predecessors[successor].push(block_index);
             }
-            has_predecessor[successor] = true;
         }
     }
-    let mut component = vec![usize::MAX; block_count];
-    let mut roots = Vec::new();
-    let assign = |root: usize, id: usize, component: &mut Vec<usize>| {
+    let mut reachable = vec![false; block_count];
+    let mut stack = vec![0usize];
+    reachable[0] = true;
+    while let Some(block_index) = stack.pop() {
+        for &successor in &successors[block_index] {
+            if !reachable[successor] {
+                reachable[successor] = true;
+                stack.push(successor);
+            }
+        }
+    }
+    let component: Vec<usize> = reachable
+        .iter()
+        .map(|is_reachable| usize::from(!is_reachable))
+        .collect();
+    let mut roots = vec![0usize];
+    if reachable.iter().all(|is_reachable| *is_reachable) {
+        return CfgComponents { roots, component };
+    }
+
+    // Only unreachable-to-unreachable predecessors make an unreachable
+    // block non-root; incoming edges from the reachable component are
+    // impossible by forward closure, and edges into the reachable
+    // component do not affect unreachable roots.
+    let has_unreachable_predecessor: Vec<bool> = predecessors
+        .iter()
+        .enumerate()
+        .map(|(block_index, block_predecessors)| {
+            !reachable[block_index]
+                && block_predecessors
+                    .iter()
+                    .any(|predecessor| !reachable[*predecessor])
+        })
+        .collect();
+    let mut covered = reachable;
+    let add_root = |root: usize, roots: &mut Vec<usize>, covered: &mut Vec<bool>| {
+        roots.push(root);
         let mut stack = vec![root];
-        component[root] = id;
+        covered[root] = true;
         while let Some(block_index) = stack.pop() {
             for &successor in &successors[block_index] {
-                if component[successor] == usize::MAX {
-                    component[successor] = id;
+                if !covered[successor] {
+                    covered[successor] = true;
                     stack.push(successor);
                 }
             }
         }
     };
-
-    roots.push(0);
-    assign(0, 0, &mut component);
-    let mut next_component = 1usize;
-    while component.contains(&usize::MAX) {
-        let root = (0..block_count)
-            .find(|block_index| {
-                component[*block_index] == usize::MAX && !has_predecessor[*block_index]
-            })
-            .or_else(|| (0..block_count).find(|block_index| component[*block_index] == usize::MAX))
-            .expect("an uncovered block exists while the loop condition holds");
-        roots.push(root);
-        assign(root, next_component, &mut component);
-        next_component += 1;
+    for block_index in 0..block_count {
+        if !covered[block_index] && !has_unreachable_predecessor[block_index] {
+            add_root(block_index, &mut roots, &mut covered);
+        }
+    }
+    for block_index in 0..block_count {
+        if !covered[block_index] {
+            add_root(block_index, &mut roots, &mut covered);
+        }
     }
     CfgComponents { roots, component }
 }

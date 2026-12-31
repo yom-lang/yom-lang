@@ -2631,3 +2631,185 @@ fn unreachable_forged_iteration_writes_are_rejected() {
         "mutated while its iteration is not active",
     );
 }
+
+#[test]
+fn unreachable_cross_root_iteration_merges_are_checked() {
+    let mut locals = list_iter_locals();
+    locals[1] = borrowed(Type::int(), true);
+
+    // One zero-predecessor unreachable root reaches the writeback through an
+    // active body, while a second root reaches the same block without any
+    // active iteration. The bypass path must clear active status.
+    let cross_root_bypass = module(
+        vec![list_struct(0, Type::int())],
+        function_blocks(
+            "main",
+            0,
+            Vec::new(),
+            locals.clone(),
+            vec![
+                block(Vec::new(), TerminatorKind::Return { value: None }),
+                block(
+                    vec![iter_next(
+                        1,
+                        0,
+                        2,
+                        3,
+                        4,
+                        IterSourceKind::List,
+                        IterMode::Mut,
+                    )],
+                    TerminatorKind::Branch {
+                        condition: yom_mir::Operand::Local(lid(4)),
+                        then_block: yom_mir::BlockId::from_index(3),
+                        else_block: yom_mir::BlockId::from_index(5),
+                    },
+                ),
+                block(
+                    Vec::new(),
+                    TerminatorKind::Goto {
+                        target: yom_mir::BlockId::from_index(4),
+                    },
+                ),
+                block(
+                    Vec::new(),
+                    TerminatorKind::Goto {
+                        target: yom_mir::BlockId::from_index(4),
+                    },
+                ),
+                block(
+                    vec![
+                        const_int(1, 7),
+                        iter_write_back(1, 0, 3, IterSourceKind::List),
+                    ],
+                    TerminatorKind::Return { value: None },
+                ),
+                block(Vec::new(), TerminatorKind::Return { value: None }),
+            ],
+            Type::void(),
+        ),
+    );
+    expect_invalid(
+        &cross_root_bypass,
+        "mutated while its iteration is not active",
+    );
+
+    // Both roots are active but for different bindings; the merge still has
+    // no single binding active on every path.
+    let mut mismatch_locals = locals.clone();
+    mismatch_locals.push(borrowed(Type::int(), true));
+    let mismatched_roots = module(
+        vec![list_struct(0, Type::int())],
+        function_blocks(
+            "main",
+            0,
+            Vec::new(),
+            mismatch_locals,
+            vec![
+                block(Vec::new(), TerminatorKind::Return { value: None }),
+                block(
+                    vec![iter_next(
+                        1,
+                        0,
+                        2,
+                        3,
+                        4,
+                        IterSourceKind::List,
+                        IterMode::Mut,
+                    )],
+                    TerminatorKind::Branch {
+                        condition: yom_mir::Operand::Local(lid(4)),
+                        then_block: yom_mir::BlockId::from_index(3),
+                        else_block: yom_mir::BlockId::from_index(4),
+                    },
+                ),
+                block(
+                    vec![iter_next(
+                        5,
+                        0,
+                        2,
+                        3,
+                        4,
+                        IterSourceKind::List,
+                        IterMode::Mut,
+                    )],
+                    TerminatorKind::Branch {
+                        condition: yom_mir::Operand::Local(lid(4)),
+                        then_block: yom_mir::BlockId::from_index(3),
+                        else_block: yom_mir::BlockId::from_index(4),
+                    },
+                ),
+                block(
+                    vec![
+                        const_int(1, 7),
+                        iter_write_back(1, 0, 3, IterSourceKind::List),
+                    ],
+                    TerminatorKind::Return { value: None },
+                ),
+                block(Vec::new(), TerminatorKind::Return { value: None }),
+            ],
+            Type::void(),
+        ),
+    );
+    expect_invalid(
+        &mismatched_roots,
+        "mutated while its iteration is not active",
+    );
+
+    // Matching active metadata from every root keeps the shared body
+    // legitimately active.
+    let matching_roots = module(
+        vec![list_struct(0, Type::int())],
+        function_blocks(
+            "main",
+            0,
+            Vec::new(),
+            locals,
+            vec![
+                block(Vec::new(), TerminatorKind::Return { value: None }),
+                block(
+                    vec![iter_next(
+                        1,
+                        0,
+                        2,
+                        3,
+                        4,
+                        IterSourceKind::List,
+                        IterMode::Mut,
+                    )],
+                    TerminatorKind::Branch {
+                        condition: yom_mir::Operand::Local(lid(4)),
+                        then_block: yom_mir::BlockId::from_index(3),
+                        else_block: yom_mir::BlockId::from_index(4),
+                    },
+                ),
+                block(
+                    vec![iter_next(
+                        1,
+                        0,
+                        2,
+                        3,
+                        4,
+                        IterSourceKind::List,
+                        IterMode::Mut,
+                    )],
+                    TerminatorKind::Branch {
+                        condition: yom_mir::Operand::Local(lid(4)),
+                        then_block: yom_mir::BlockId::from_index(3),
+                        else_block: yom_mir::BlockId::from_index(4),
+                    },
+                ),
+                block(
+                    vec![
+                        const_int(1, 7),
+                        iter_write_back(1, 0, 3, IterSourceKind::List),
+                    ],
+                    TerminatorKind::Return { value: None },
+                ),
+                block(Vec::new(), TerminatorKind::Return { value: None }),
+            ],
+            Type::void(),
+        ),
+    );
+    verify_module(&matching_roots).expect("matching active roots verify");
+}
