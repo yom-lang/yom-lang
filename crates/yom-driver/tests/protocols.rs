@@ -3,7 +3,7 @@
 use std::fs;
 use std::process::Command;
 
-use yom_diagnostics::DiagnosticCode;
+use yom_diagnostics::{DiagnosticCode, Severity};
 use yom_driver::build_file;
 use yom_lexer::lex;
 use yom_mir::{ExecutionOutcome, Interpreter};
@@ -43,7 +43,10 @@ fn run_parity(label: &str, source: &str) -> String {
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
     let resolved = resolve_module(&parsed.module);
     assert!(
-        resolved.diagnostics.is_empty(),
+        resolved
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.severity != Severity::Error),
         "{:?}",
         resolved.diagnostics
     );
@@ -397,6 +400,258 @@ fn protocol_impl_contract_clauses_are_runtime_enforced() {
         "    print(s)\n",
     );
     assert_eq!(run_parity("protocol_impl_contract", source), "s3\n");
+}
+
+#[test]
+fn protocol_impl_requires_is_rejected_and_additive_ensures_is_accepted() {
+    let required = checked(concat!(
+        "struct S:\n",
+        "    n: int\n",
+        "impl Display for S:\n",
+        "    fn to_text(self) -> string:\n",
+        "        requires self.n > 0\n",
+        "        return \"x\"\n",
+        "fn show[T: Display](x: T):\n",
+        "    print(x)\n",
+        "fn main():\n",
+        "    show(S { n: 0 })\n",
+    ));
+    assert_eq!(codes(&required), ["E2029"], "{:?}", required.diagnostics);
+    let additive = checked(concat!(
+        "struct S:\n",
+        "    n: int\n",
+        "impl Display for S:\n",
+        "    fn to_text(self) -> string:\n",
+        "        ensures result != \"\"\n",
+        "        return \"s\" + to_string(self.n)\n",
+        "fn show[T: Display](x: T):\n",
+        "    print(x)\n",
+        "fn main():\n",
+        "    show(S { n: 2 })\n",
+    ));
+    assert!(!additive.has_errors(), "{:?}", additive.diagnostics);
+}
+
+#[test]
+fn generic_display_rejects_unrelated_to_text_traits() {
+    for source in [
+        concat!(
+            "trait Score:\n",
+            "    fn to_text(self) -> int\n",
+            "struct S:\n",
+            "    n: int\n",
+            "impl Score for S:\n",
+            "    fn to_text(self) -> int:\n",
+            "        return self.n\n",
+            "fn show[T: Score](x: T):\n",
+            "    print(x)\n",
+            "fn main():\n",
+            "    show(S { n: 4 })\n",
+        ),
+        concat!(
+            "trait Text:\n",
+            "    fn to_text(self) -> string\n",
+            "struct S:\n",
+            "    n: int\n",
+            "impl Text for S:\n",
+            "    fn to_text(self) -> string:\n",
+            "        return \"text\"\n",
+            "fn show[T: Text](x: T) -> string:\n",
+            "    return to_string(x)\n",
+            "fn main():\n",
+            "    show(S { n: 1 })\n",
+        ),
+    ] {
+        let result = checked(source);
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED),
+            "{source:?}: {:?}",
+            result.diagnostics
+        );
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.code != DiagnosticCode::INTERNAL_ERROR),
+            "{source:?}: {:?}",
+            result.diagnostics
+        );
+    }
+}
+
+#[test]
+fn concrete_display_selection_uses_protocol_identity() {
+    for (other_first, expected_order) in
+        [(true, "display\ndisplay\n"), (false, "display\ndisplay\n")]
+    {
+        let impls = if other_first {
+            concat!(
+                "impl Other for S:\n",
+                "    fn to_text(self) -> string:\n",
+                "        return \"other\"\n",
+                "impl Display for S:\n",
+                "    fn to_text(self) -> string:\n",
+                "        return \"display\"\n",
+            )
+        } else {
+            concat!(
+                "impl Display for S:\n",
+                "    fn to_text(self) -> string:\n",
+                "        return \"display\"\n",
+                "impl Other for S:\n",
+                "    fn to_text(self) -> string:\n",
+                "        return \"other\"\n",
+            )
+        };
+        let source = format!(
+            "trait Other:\n    fn to_text(self) -> string\nstruct S:\n    n: int\n{impls}fn main():\n    let s = S {{ n: 1 }}\n    print(s)\n    print(to_string(s))\n"
+        );
+        assert_eq!(run_parity("display_identity", &source), expected_order);
+    }
+}
+
+#[test]
+fn generic_shadowed_print_and_to_string_stay_user_calls() {
+    let expression = concat!(
+        "fn print[T](x: T) -> int:\n",
+        "    return 7\n",
+        "fn to_string[T](x: T) -> string:\n",
+        "    return \"user\"\n",
+        "fn use[T](x: T) -> int:\n",
+        "    let y = print(x)\n",
+        "    return y\n",
+        "fn text[T](x: T) -> string:\n",
+        "    let s = to_string(x)\n",
+        "    return s\n",
+        "fn main():\n",
+        "    assert use(1) == 7\n",
+        "    assert text(true) == \"user\"\n",
+    );
+    assert_eq!(run_parity("shadow_generic_display", expression), "");
+    let statement = concat!(
+        "fn print[T](x: T):\n",
+        "    return\n",
+        "fn touch[T](x: T):\n",
+        "    print(x)\n",
+        "fn main():\n",
+        "    touch(1)\n",
+    );
+    assert_eq!(run_parity("shadow_generic_print_stmt", statement), "");
+}
+
+#[test]
+fn protocol_supertraits_accept_compiler_conformance() {
+    let source = concat!(
+        "trait Show extends Equatable:\n",
+        "    fn label(self) -> string\n",
+        "impl Show for int:\n",
+        "    fn label(self) -> string:\n",
+        "        return \"i\"\n",
+        "trait Shown extends Display:\n",
+        "    fn label(self) -> string\n",
+        "impl Shown for string:\n",
+        "    fn label(self) -> string:\n",
+        "        return \"s\"\n",
+        "trait Marker extends Copy:\n",
+        "    fn mark(self) -> int\n",
+        "struct P:\n",
+        "    n: int\n",
+        "impl Marker for P:\n",
+        "    fn mark(self) -> int:\n",
+        "        return self.n\n",
+        "trait Repeater extends Clone:\n",
+        "    fn mark(self) -> int\n",
+        "struct Q:\n",
+        "    s: string\n",
+        "impl Repeater for Q:\n",
+        "    fn mark(self) -> int:\n",
+        "        return 3\n",
+        "fn main():\n",
+        "    assert 1.label() == \"i\"\n",
+        "    assert \"x\".label() == \"s\"\n",
+        "    assert P { n: 2 }.mark() == 2\n",
+        "    assert Q { s: \"q\" }.mark() == 3\n",
+    );
+    assert_eq!(run_parity("protocol_supertrait_conformance", source), "");
+    let missing = checked(concat!(
+        "trait Marker extends Copy:\n",
+        "    fn mark(self) -> int\n",
+        "struct Q:\n",
+        "    s: string\n",
+        "impl Marker for Q:\n",
+        "    fn mark(self) -> int:\n",
+        "        return 1\n",
+        "fn main():\n",
+        "    print(0)\n",
+    ));
+    assert_eq!(codes(&missing), ["E2029"], "{:?}", missing.diagnostics);
+}
+
+#[test]
+fn protocol_generic_bounds_deduplicate_by_arguments() {
+    let preamble = concat!(
+        "struct C:\n",
+        "    n: int\n",
+        "impl Iterator[int] for C:\n",
+        "    fn next(mut self) -> Option[int]:\n",
+        "        return Option.None\n",
+    );
+    for bounds in [
+        "Iterator[int] + Iterator[string]",
+        "Iterator[string] + Iterator[int]",
+    ] {
+        let source = format!(
+            "{preamble}fn both[T: {bounds}](x: T) -> int:\n    return 0\nfn main():\n    print(both(C {{ n: 0 }}))\n"
+        );
+        let result = checked(&source);
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED),
+            "{source:?}: {:?}",
+            result.diagnostics
+        );
+    }
+    let duplicate = checked(&format!(
+        "{preamble}fn both[T: Iterator[int] + Iterator[int]](x: T) -> int:\n    return 0\nfn main():\n    print(both(C {{ n: 0 }}))\n"
+    ));
+    assert!(!duplicate.has_errors(), "{:?}", duplicate.diagnostics);
+}
+
+#[test]
+fn clone_bound_uses_existing_cloneability_rules() {
+    let sealed = checked(concat!(
+        "fn accept_clone[T: Clone](x: T) -> int:\n",
+        "    return 1\n",
+        "fn args_ok(x: Arguments) -> int:\n",
+        "    return accept_clone(x)\n",
+        "fn out_ok(x: ProcessOutput) -> int:\n",
+        "    return accept_clone(x)\n",
+        "fn json_ok(x: JsonValue) -> int:\n",
+        "    return accept_clone(x)\n",
+        "fn child_bad(x: Child) -> int:\n",
+        "    return accept_clone(x)\n",
+        "fn main():\n",
+        "    print(0)\n",
+    ));
+    assert_eq!(codes(&sealed), ["E2030"], "{:?}", sealed.diagnostics);
+    let resource = checked(concat!(
+        "fn accept_clone[T: Clone](x: T) -> int:\n",
+        "    return 1\n",
+        "resource R:\n",
+        "    n: int\n",
+        "    fn close(mut self):\n",
+        "        print(0)\n",
+        "fn bad(x: R) -> int:\n",
+        "    return accept_clone(x)\n",
+        "fn main():\n",
+        "    print(0)\n",
+    ));
+    assert_eq!(codes(&resource), ["E2030"], "{:?}", resource.diagnostics);
 }
 
 #[test]

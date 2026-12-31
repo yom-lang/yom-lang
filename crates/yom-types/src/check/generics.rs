@@ -82,6 +82,14 @@ struct BoundMethod {
     method: yom_ast::TraitMethod,
 }
 
+struct TemplateMethodSite<'a> {
+    value: &'a Expr,
+    object: &'a Expr,
+    field: &'a Ident,
+    args: &'a [Expr],
+    required_protocol: Option<Protocol>,
+}
+
 #[derive(Clone, Copy)]
 enum CompilerConstructor {
     Option,
@@ -1226,14 +1234,35 @@ impl<'m> TypeChecker<'_, 'm> {
                     if print || self.fixed_expression(expr, None) {
                         self.check_statement(statement);
                     } else if let ExprKind::Member { object, field } = &callee.kind {
-                        self.check_template_method_call(f, body, expr, object, field, args)?;
+                        self.check_template_method_call(
+                            f,
+                            body,
+                            TemplateMethodSite {
+                                value: expr,
+                                object,
+                                field,
+                                args,
+                                required_protocol: None,
+                            },
+                        )?;
                     } else if self.is_builtin_callee(callee)
                         && matches!(&callee.kind, ExprKind::Name(id) if id.name == "print")
                         && args.len() == 1
                         && let Some(receiver) = self.template_display_receiver(body, &args[0])
                     {
                         let method = Ident::new("to_text", expr.span);
-                        self.check_template_method_call(f, body, expr, receiver, &method, &[])?;
+                        let _ = self.check_template_method_call(
+                            f,
+                            body,
+                            TemplateMethodSite {
+                                value: expr,
+                                object: receiver,
+                                field: &method,
+                                args: &[],
+                                required_protocol: Some(Protocol::Display),
+                            },
+                        )?;
+                        self.info.mark_template_display_print(expr.span);
                     } else {
                         self.check_forwarding(f, body, expr, None)?;
                     }
@@ -1849,11 +1878,15 @@ impl<'m> TypeChecker<'_, 'm> {
         &mut self,
         f: &Function,
         body: &mut TemplateBody,
-        value: &Expr,
-        object: &Expr,
-        field: &Ident,
-        args: &[Expr],
+        site: TemplateMethodSite<'_>,
     ) -> Option<GenericSlot> {
+        let TemplateMethodSite {
+            value,
+            object,
+            field,
+            args,
+            required_protocol,
+        } = site;
         let receiver_slot = self.template_operand(f, body, object, None)?;
         let GenericSlot::Parameter(param_index) = receiver_slot else {
             let found = match receiver_slot {
@@ -1874,7 +1907,26 @@ impl<'m> TypeChecker<'_, 'm> {
             );
             return None;
         };
-        let candidates = self.find_bound_methods(f, param_index, &field.name);
+        let mut candidates = self.find_bound_methods(f, param_index, &field.name);
+        if let Some(required) = required_protocol {
+            candidates
+                .retain(|candidate| self.protocol_trait(candidate.trait_symbol) == Some(required));
+            if candidates.is_empty() {
+                self.error(
+                    DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED,
+                    format!(
+                        "type parameter `{}` does not satisfy protocol bound `{}` required by `{}`; add a `{}` bound or implement `{}`",
+                        f.type_params[param_index].name,
+                        required.name(),
+                        field.name,
+                        required.name(),
+                        required.name(),
+                    ),
+                    value.span,
+                );
+                return None;
+            }
+        }
         if candidates.is_empty() {
             self.error(
                 DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED,
@@ -1966,6 +2018,16 @@ impl<'m> TypeChecker<'_, 'm> {
         };
         let result_slot = GenericSlot::from_result(&result_pattern)
             .or_else(|| result_pattern.slot(&mut body.layouts))?;
+        if required_protocol == Some(Protocol::Display)
+            && result_slot != GenericSlot::Fixed(Primitive::String)
+        {
+            self.error(
+                DiagnosticCode::TYPE_MISMATCH,
+                "`Display.to_text` must return `string`",
+                value.span,
+            );
+            return None;
+        }
         body.method_calls.push(TemplateMethodCall {
             span: value.span,
             trait_symbol: candidate.trait_symbol,
@@ -2119,7 +2181,17 @@ impl<'m> TypeChecker<'_, 'm> {
         } = &value.kind
             && let ExprKind::Member { object, field } = &callee.kind
         {
-            self.check_template_method_call(f, body, value, object, field, args)?
+            self.check_template_method_call(
+                f,
+                body,
+                TemplateMethodSite {
+                    value,
+                    object,
+                    field,
+                    args,
+                    required_protocol: None,
+                },
+            )?
         } else if let ExprKind::Call {
             callee,
             args,
@@ -2132,7 +2204,17 @@ impl<'m> TypeChecker<'_, 'm> {
             && self.template_parameter_slot(body, &args[0]).is_some()
         {
             let method = Ident::new("to_text", value.span);
-            self.check_template_method_call(f, body, value, &args[0], &method, &[])?
+            self.check_template_method_call(
+                f,
+                body,
+                TemplateMethodSite {
+                    value,
+                    object: &args[0],
+                    field: &method,
+                    args: &[],
+                    required_protocol: Some(Protocol::Display),
+                },
+            )?
         } else if matches!(value.kind, ExprKind::Call { .. }) {
             self.check_forwarding(f, body, value, expected)?
         } else {

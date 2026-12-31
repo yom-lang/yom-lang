@@ -266,18 +266,12 @@ impl TypeChecker<'_, '_> {
         self.protocol_traits.get(&symbol).copied()
     }
 
-    pub(super) fn is_protocol_symbol(&self, symbol: SymbolId) -> bool {
-        self.protocol_traits.contains_key(&symbol)
-    }
-
     /// Returns whether a concrete type satisfies a compiler-derived or
     /// primitive protocol without an explicit user implementation.
     pub(super) fn protocol_primitive_satisfies(&self, protocol: Protocol, ty: Type) -> bool {
         match ty {
             Type::Primitive(primitive) => protocol.primitive_conforms(primitive),
-            Type::Array { .. } | Type::Struct(_) | Type::Enum(_)
-                if matches!(protocol, Protocol::Copy | Protocol::Clone) =>
-            {
+            _ if matches!(protocol, Protocol::Copy | Protocol::Clone) => {
                 if protocol == Protocol::Copy {
                     self.info.is_copy_type(ty)
                 } else {
@@ -466,18 +460,28 @@ impl TypeChecker<'_, '_> {
         )
     }
 
-    /// Resolves the user implementation method symbol for `Display.to_text`
-    /// during `print`/`to_string` lowering.
+    /// Resolves the `Display` implementation method symbol for `to_text`
+    /// during `print`/`to_string` lowering, never another trait's method.
     pub(super) fn resolve_display_method(
         &mut self,
         ty: Type,
         span: SourceSpan,
     ) -> Option<SymbolId> {
+        let display = self.ensure_protocol_trait("Display", span)?;
         if let Type::Struct(id) = ty {
             let _ = self.attach_impl_method(id, "to_text", span);
         }
-        self.receiver_method(ty, "to_text")
-            .map(|method| method.symbol)
+        let candidates = self
+            .trait_method_candidates
+            .get(&(ty, "to_text".to_owned()))?;
+        let mut display_methods = candidates
+            .iter()
+            .filter(|(trait_symbol, _)| *trait_symbol == display);
+        let (_, method) = display_methods.next()?;
+        if display_methods.next().is_some() {
+            return None;
+        }
+        Some(method.symbol)
     }
 
     /// Records the user method target for `print(x)` / `to_string(x)` when

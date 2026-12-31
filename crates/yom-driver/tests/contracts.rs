@@ -593,6 +593,52 @@ fn inherited_trait_contracts_run_once_with_trait_spans_and_impl_name() {
 }
 
 #[test]
+fn protocol_impl_additive_ensures_runs_for_concrete_and_generic_calls() {
+    let concrete = concat!(
+        "struct S:\n",
+        "    n: int\n",
+        "impl Display for S:\n",
+        "    fn to_text(self) -> string:\n",
+        "        ensures result != \"bad\"\n",
+        "        return \"bad\"\n",
+        "fn main():\n",
+        "    let s = S { n: 1 }\n",
+        "    print(s)\n",
+    );
+    assert_native_contract_failure(
+        concrete,
+        "protocol-ensures-concrete",
+        "",
+        "postcondition",
+        "S.to_text",
+        5,
+        9,
+    );
+    let generic = concat!(
+        "struct S:\n",
+        "    n: int\n",
+        "impl Display for S:\n",
+        "    fn to_text(self) -> string:\n",
+        "        ensures result != \"bad\"\n",
+        "        return \"bad\"\n",
+        "fn show[T: Display](x: T) -> string:\n",
+        "    return to_string(x)\n",
+        "fn main():\n",
+        "    let s = S { n: 1 }\n",
+        "    print(show(s))\n",
+    );
+    assert_native_contract_failure(
+        generic,
+        "protocol-ensures-generic",
+        "",
+        "postcondition",
+        "S.to_text",
+        5,
+        9,
+    );
+}
+
+#[test]
 fn inherited_trait_contracts_check_fixed_fields_of_generic_structs() {
     let source = concat!(
         "struct Box[T]:\n",

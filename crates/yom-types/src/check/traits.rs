@@ -692,14 +692,11 @@ impl<'m> TypeChecker<'_, 'm> {
                 continue;
             };
             let bounds = bounds.get(index).map(Vec::as_slice).unwrap_or_default();
-            let mut seen_protocols: HashSet<String> = HashSet::new();
+            let mut seen_protocols: HashSet<(String, Vec<Type>)> = HashSet::new();
             let mut seen_traits: HashSet<(SymbolId, Vec<Type>)> = HashSet::new();
             for bound in bounds {
                 let name = bound.name.name.as_str();
                 if is_protocol_trait_name(name) {
-                    if !seen_protocols.insert(name.to_owned()) {
-                        continue;
-                    }
                     let Some(protocol) = Protocol::from_name(name) else {
                         self.error(
                             DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED,
@@ -727,6 +724,9 @@ impl<'m> TypeChecker<'_, 'm> {
                         .iter()
                         .map(|arg| self.resolve_type_with(arg, false, &bindings))
                         .collect::<Vec<_>>();
+                    if !seen_protocols.insert((name.to_owned(), bound_args.clone())) {
+                        continue;
+                    }
                     let implemented =
                         match self.protocol_bound_proof(protocol, target, &bound_args, span) {
                             Proof::Proven => true,
@@ -1251,6 +1251,21 @@ impl<'m> TypeChecker<'_, 'm> {
                     RequiredSupertrait::Protocol(name, args) => (name, args, None),
                 };
                 if let Some(super_symbol) = user_symbol {
+                    if let Some(protocol) = self.protocol_trait(super_symbol) {
+                        match self.protocol_bound_proof(
+                            protocol,
+                            header.target_type,
+                            &super_args,
+                            implementation.span,
+                        ) {
+                            Proof::Proven => continue,
+                            Proof::Limit => {
+                                valid_headers[index] = false;
+                                continue;
+                            }
+                            Proof::Missing => {}
+                        }
+                    }
                     if declared_impls.contains(&(
                         super_symbol,
                         super_args.clone(),

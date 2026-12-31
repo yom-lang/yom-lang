@@ -492,15 +492,19 @@ impl Lowerer<'_> {
         if let ExprKind::Call { callee, args, .. } = &expr.kind
             && request.targets.contains_key(&expr.span)
         {
-            if matches!(&callee.kind, ExprKind::Name(name) if name.name == "print")
-                && args.len() == 1
-            {
+            if self.type_info.is_template_display_print(expr.span) && args.len() == 1 {
                 let receiver = if let ExprKind::Call {
                     callee: inner,
                     args: inner_args,
                     type_args: None,
                 } = &args[0].kind
-                    && matches!(&inner.kind, ExprKind::Name(name) if name.name == "to_string")
+                    && let ExprKind::Name(name) = &inner.kind
+                    && name.name == "to_string"
+                    && self
+                        .resolution
+                        .symbol_at(name.span)
+                        .and_then(|symbol| self.resolution.symbols().get(symbol))
+                        .is_some_and(|entry| entry.kind == SymbolKind::Builtin)
                     && inner_args.len() == 1
                 {
                     &inner_args[0]

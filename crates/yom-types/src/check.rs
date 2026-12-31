@@ -1086,6 +1086,7 @@ pub struct TypeInfo {
     method_targets: Vec<(SourceSpan, SymbolId)>,
     protocol_functions: Vec<ProtocolPrimitiveFunction>,
     display_targets: Vec<(SourceSpan, SymbolId)>,
+    template_display_prints: HashSet<SourceSpan>,
     /// Number of compiler-interned enum and generic instance/parameter
     /// symbols allocated past the resolution symbol
     /// table (P3.08/P3.09, ADR-016). The driver adds this to the
@@ -1138,6 +1139,16 @@ impl TypeInfo {
             .rev()
             .find(|(recorded, _)| *recorded == span)
             .map(|(_, symbol)| *symbol)
+    }
+
+    fn mark_template_display_print(&mut self, span: SourceSpan) {
+        self.template_display_prints.insert(span);
+    }
+
+    /// Returns whether a generic `print(x)` call is the builtin Display
+    /// printing form rather than a shadowing user function.
+    pub fn is_template_display_print(&self, span: SourceSpan) -> bool {
+        self.template_display_prints.contains(&span)
     }
 
     /// Returns the inferred/declared type of a local, parameter or symbol.

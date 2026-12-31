@@ -202,7 +202,8 @@ fn report[T](item: T, count: int):
 ```
 
 Here `count` has a known printable type. Printing `item` needs a `Display`
-bound (`[T: Display]`) or an explicit `to_text` method.
+bound (`[T: Display]`); a concrete receiver with `Display` also provides
+`.to_text()`.
 
 Private module functions can return one parameter directly. Parameters
 and results can use declared type parameters and concrete primitives. For example:
@@ -639,9 +640,11 @@ coherence and static dispatch:
 
 `Copy` and `Clone` are compiler-derived markers; manual `impl Copy` or
 `impl Clone` is rejected (`E2029`). The other protocol traits may be
-implemented explicitly for local user structs, enums and generic nominal
-types with the trait's exact method signatures; `Hashable` and `Ordered`
+implemented explicitly for local user structs, enums and generic structs
+with the trait's exact method signatures; `Hashable` and `Ordered`
 implementations require an `Equatable` implementation for the same type.
+Primitive `Hashable` methods currently return a deterministic constant
+integer, which is law-compliant because unequal values may collide.
 Protocol traits cannot be manually implemented for primitives (package
 locality), whose conformance is compiler-provided:
 
