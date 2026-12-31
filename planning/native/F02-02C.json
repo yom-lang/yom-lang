@@ -1,6 +1,7 @@
 {
-  "id":"F02-02C","phase":4,"required_phase_gate":"P3","status":"in_progress","title":"Mixed project dispatch with public Point and native bytecount","owner":"Lead","review_required":true,
+  "id":"F02-02C","phase":4,"required_phase_gate":"P3","status":"testing","title":"Mixed project dispatch with public Point and native bytecount","owner":"Lead","review_required":true,
   "dispatch":"Ready 69b2fd9; one test-only builder on ni/alpha5-yni. Lead owns YomYNI01 validation.",
+  "preliminary":"fdabf63 plus uncommitted 145-line native_packages.rs insertion: rbuild 20261231T115846Z-f8101a0c0284 passed; --no-sync --profile fmt 20261231T115909Z-451b79ffec09 failed four layout checks returned to builder; --no-sync cargo test --locked -p yom-driver --test native_packages mixed_point passed 3/3 20261231T115922Z-ddd441f58a15. Repeat on corrected snapshot.",
   "base":"896f42f","alpha":"cc7c62c","dependencies":["F02-02B"],
   "interface":"Combined design ACCEPT at 144155d. B independently accepted, P3 approved. No unresolved semantics.",
   "candidate_base":"fdabf6359c0cc0501424e437c294450f273b38bf",
