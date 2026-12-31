@@ -43,7 +43,8 @@ and [dual-host qualification](https://github.com/yom-lang/yom-lang/actions/runs/
 at `9be9995`. [Functions-only mixed package execution](native/F02-02A.json)
 passed all 34 focused tests, independent implementation review and the
 final synced remote workspace check at `b90844e`. [Both CI hosts](https://github.com/yom-lang/yom-lang/actions/runs/52946927299)
-passed; final acceptance review pending.
+passed. Final independent review accepted the functions-only control with no
+blocking findings; F02-02A is complete.
 `cc7c62c` × `b90844e` still conflicts only in `pipeline.rs` (simulation tree
 `f0cae2bc90077d0b095374061c8926b8d0323a14`). Rerun the same test on integrated sources.
 The sole textual conflict is `public_exports`. The automatically combined

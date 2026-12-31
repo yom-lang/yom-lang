@@ -1,5 +1,6 @@
 {
-  "id":"F02-02A","title":"Freeze functions-only mixed source and native execution before dispatcher integration","phase":4,"required_phase_gate":"P3","status":"review","dependencies":["F02-01A","F01-01"],"base":"d24c2b9","alpha":"cc7c62c","owner":"Lead","review_required":true,
+  "id":"F02-02A","title":"Freeze functions-only mixed source and native execution before dispatcher integration","phase":4,"required_phase_gate":"P3","status":"completed","dependencies":["F02-01A","F01-01"],"base":"d24c2b9","alpha":"cc7c62c","owner":"Lead","review_required":true,
+  "acceptance":"Fresh independent final ACCEPT for b90844e and evidence through 6875c12; no blocking findings. Lead accepts the functions-only control. Integrated replay, merged routing, native input cardinality and G1 remain open.",
   "qualification":"b90844efa445daa58df0ca81214a3285a5bdf09c https://github.com/yom-lang/yom-lang/actions/runs/52946927299 passed Linux 163926721031 and Windows 163926721354.",
   "handoff":"Initial YomYNI01 20261231T101804Z-ad5e1d42adbf passed 15 native_packages and 19 project_modules. After restoring the blank separator before main in both concat! calls, final rerun 20261231T101946Z-f7949b9e63be passed all 34 including functions_only_relay_and_native_leaf_run_together.",
   "dispatch":"Independent interface ACCEPT 85c030b; ready then dispatched to Lead.",
