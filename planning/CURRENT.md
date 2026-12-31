@@ -30,7 +30,8 @@ passed remote tests and independent review at `392047b` (arithmetic only).
 [both hosts](https://github.com/yom-lang/yom-lang/actions/runs/52917928839)
 at `4d6cc12`; all three preparations rejected the `/MD` control.
 C passed independent design review at `809071b`, completing all six opening
-slices. The Alpha delta awaits interface review before G1 integration.
+slices. The Alpha delta passed interface review at `d8fcaea` and is underway.
+The [per-child measurement collector](native/F01-04B.json) awaits interface review.
 
 [YNI-01](native/YNI-01.json) mixed native
 signatures passed Linux and Windows qualification and independent review.
