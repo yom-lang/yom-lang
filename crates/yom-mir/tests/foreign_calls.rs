@@ -395,8 +395,43 @@ fn multiple_string_borrows_end_in_reverse_order_after_a_scalar_call() {
     );
     let verify = |m: &MirModule| verify_module_with_grants(m, None, &grants);
     verify(&module).expect("distinct read positions may borrow the same local");
+    // Foreign parameters are read-only. Structural marker validation
+    // must reject this forged exclusive access even before alias analysis.
+    let mut exclusive = module.clone();
+    exclusive.functions[0].blocks[0].instructions[3].kind = InstructionKind::BorrowMut {
+        arg_index: 1,
+        local: lid(0),
+    };
+    expect_e9000(
+        &verify(&exclusive).unwrap_err(),
+        "borrow markers before call do not match the callee signature",
+    );
     module.functions[0].blocks[0].instructions.swap(5, 6);
     expect_e9000(&verify(&module).unwrap_err(), "EndBorrow markers");
+}
+
+#[test]
+fn signed_grant_identity_and_arity_are_independent() {
+    use yom_mir::ForeignSignature;
+
+    let module = valid_call_module();
+    let verify = |key, signature| {
+        let grants = ForeignGrants::typed([(key, signature)]);
+        verify_module_with_grants(&module, None, &grants)
+    };
+    let signed = ForeignSignature::signed(&[Primitive::String]).unwrap();
+    let verified = verify(target_span(), signed).unwrap();
+    assert_eq!(verified.foreign_signature(target_span()), Some(signed));
+
+    expect_e9000(
+        &verify(span(500, 510), signed).unwrap_err(),
+        "ungranted foreign",
+    );
+    let wrong = ForeignSignature::signed(&[Primitive::String, Primitive::Int]).unwrap();
+    expect_e9000(
+        &verify(target_span(), wrong).unwrap_err(),
+        "foreign call expects",
+    );
 }
 
 #[test]

@@ -36,8 +36,9 @@ its simulation with `4d6cc12` still conflicts only in `pipeline.rs`.
 The [per-child measurement collector](native/F01-04B.json) passed interface
 review at `0967bac`, all 10 remote Linux controls and [both CI hosts](https://github.com/yom-lang/yom-lang/actions/runs/52922152163)
 at `484623a`. Independent implementation review passed; paired collection remains outstanding.
-Next compiler correction: [pending generic contract selector relocation](native/F05-03A.json).
-Parallel [typed grant and marker controls](native/F03-02A.json) await interface review.
+[Generic contract selector relocation](native/F05-03A.json) passed the red/green
+HIR regression and [typed grant and marker controls](native/F03-02A.json)
+passed focused verification. Both are in qualification.
 Alpha `68b6226` adds trait contract checking and lowering; its simulation
 with `f14aece` still conflicts only in `pipeline.rs` (tree
 `f1fd570bb9be1675f4318026399c6b156b2a36d2`). Reconcile inherited clause
