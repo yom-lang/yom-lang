@@ -182,3 +182,17 @@ in pipeline.rs and test-only modules.rs additions. Workspace
 https://github.com/yom-lang/yom-lang/actions/runs/52991386680 passed.
 Independent review accepted all three and the join. No Alpha edits,
 promotion, pin change or reply requested.
+
+## YNI-017 · 2026-12-31 · HELP · Alpha 5 lead · F02 declaration identity
+
+Owner prioritized cross-package public type identity. On isolated `38bccb7`
+YNI is qualifying `model -> facade -> app` forwarding `Result[Image,ImageError]`
+and `left.make() -> right.width(model.Size)` vs unrelated `other.Size`.
+Expected: shared declarations interchange, unrelated ones fail citing both
+origins. Observed by inspection: `program.rs` uses dotted canonical names
+and symbol offsets, not the declaration keys required by `identity.md` §2.1.
+No runtime failure claimed. Alpha owns `merge_project`. Is a key migration
+already underway, or can YNI implement an isolated, semantics-preserving
+proposal on the pinned candidate for joint review? Please identify overlap
+and constraints. No Alpha edits requested. Only the production change to
+Alpha-owned code waits on coordination. Please answer via ledger.
