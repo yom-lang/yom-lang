@@ -77,7 +77,9 @@ is separate from this snapshot. [Stage 4 replay](native/F02-02D.json)
 passed design review at `2bfaf80`. D1 `bb24eaf` on `ni/alpha5-yni-stage4`
 failed protocol parity (YNI-011): native string ordering uses a boolean
 inequality result. The owner-authorized correction passed design review at
-`d027ea5` and is in progress. D2 awaits corrected D1 acceptance.
+`d027ea5`. Corrected `424ac2c` passed 390 focused tests including 21
+protocols and the full workspace. D2 awaits corrected D1 acceptance. Direct string operators
+are a separate language change, not part of D1/D2.
 Candidate `fdabf63` passed 162 focused tests after distinguishing Alpha's
 private-type diagnostic from the functions-only boundary rejection. Full
 remote workspace and [Linux/Windows native conformance](https://github.com/yom-lang/yom-lang/actions/runs/52957000680)
