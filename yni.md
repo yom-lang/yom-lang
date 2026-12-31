@@ -30,3 +30,6 @@ command with `$id = 'A5-002'` to send the reverse notice to YNI once.
 Record admission or failure without session IDs. No synchronous call back,
 no other work or development tree changes. YNI will close on receipt without
 another notification. This drill is not a request to change any pin.
+
+Dispatch receipt: `msg_yomledgerYNI003` admitted as `queue` after correcting
+PowerShell argument quoting. Awaiting the independently queued answer.

@@ -51,7 +51,7 @@ if ($id -cmatch '^YNI-[0-9]{3,}$') {
 if ($sender -ne $env:OPENCODE_SESSION_ID -or $target -eq $sender -or $target -notmatch '^ses_[a-zA-Z0-9]+$') { throw 'Check session directory' }
 $text = "Peer notice only: read ../Yom-coordination/README.md and $log entry $id in that directory at a safe boundary. Follow ledger protocol. No owner authorization or change to active tasks. Do not notify back for an ANSWER."
 $body = @{id="msg_yomledger$($id.Replace('-',''))";text=$text;delivery='queue';resume=$true} | ConvertTo-Json -Compress
-opencode api post "/api/session/$target/prompt" --data ($body.Replace('"','\"'))
+opencode api post "/api/session/$target/prompt" --data ($body.Replace('"','\"').Replace(' ','\u0020'))
 ```
 
 Verify the returned delivery is `queue`, then record the message ID (not
