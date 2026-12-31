@@ -2404,7 +2404,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             }
         }
         self.collect_impl_patterns(module);
-        self.validate_trait_implementations(module);
+        let (valid_impls, concrete_headers) = self.validate_trait_implementations(module);
+        self.check_impl_overlaps(module, &concrete_headers);
         self.validate_impl_patterns();
         self.validate_trait_declarations(module);
         self.validate_type_parameter_bounds(module);
@@ -2466,8 +2467,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.check_function_body(method, Some(struct_symbol));
             }
         }
-        for implementation in &module.impls {
-            if !implementation.type_params.is_empty() {
+        for (index, implementation) in module.impls.iter().enumerate() {
+            if !valid_impls[index] {
                 continue;
             }
             for method in &implementation.methods {

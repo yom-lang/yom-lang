@@ -850,6 +850,116 @@ fn bound_declarations_validate_trait_names_and_arity() {
 }
 
 #[test]
+fn generic_impl_self_bounds_resolve_to_the_target_pattern() {
+    let source = concat!(
+        "trait Probe[T]:\n    fn probe(self) -> int\n",
+        "trait Marker:\n    fn mark(self) -> int\n",
+        "trait Nested:\n    fn nested(self) -> int\n",
+        "trait Base[P]:\n    fn check(self) -> int\n",
+        "trait Derived[P: Base[Self]]:\n    fn derived(self) -> int\n",
+        "struct Box[T]:\n    value: T\nstruct Wrap[T]:\n    value: T\n",
+        "struct S:\n    n: int\n",
+        "impl Probe[Box[S]] for S:\n    fn probe(self) -> int:\n        return 7\n",
+        "impl Probe[Box[Box[S]]] for S:\n    fn probe(self) -> int:\n        return 8\n",
+        "impl[T: Probe[Self]] Marker for Box[T]:\n    fn mark(self) -> int:\n",
+        "        return self.value.probe()\n",
+        "impl[T: Probe[Box[Self]]] Nested for Box[T]:\n    fn nested(self) -> int:\n",
+        "        return self.value.probe()\n",
+        "impl Base[Wrap[int]] for int:\n    fn check(self) -> int:\n        return 9\n",
+        "impl[T: Base[Self]] Derived[T] for Wrap[T]:\n    fn derived(self) -> int:\n",
+        "        return self.value.check()\n",
+        "fn main():\n    let b = Box { value: S { n: 1 } }\n",
+        "    print(b.mark())\n    print(b.nested())\n",
+        "    let w = Wrap { value: 4 }\n    print(w.derived())\n",
+    );
+    assert_eq!(run_parity("impl_self_bounds", source), "7\n8\n9\n");
+    let unsatisfied = checked(&source.replace(
+        "impl Probe[Box[Box[S]]] for S:\n    fn probe(self) -> int:\n        return 8\n",
+        "",
+    ));
+    assert!(
+        !unsatisfied
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("unknown type `Self`")),
+        "{:?}",
+        unsatisfied.diagnostics
+    );
+    assert!(
+        unsatisfied
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED),
+        "{:?}",
+        unsatisfied.diagnostics
+    );
+    let missing_requirement = checked(&source.replace(
+        "impl[T: Base[Self]] Derived[T] for Wrap[T]:",
+        "impl[T] Derived[T] for Wrap[T]:",
+    ));
+    assert!(
+        missing_requirement.diagnostics.iter().any(|d| {
+            d.code == DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED
+                && d.message.contains("implementation requires `Base`")
+        }),
+        "{:?}",
+        missing_requirement.diagnostics
+    );
+    assert!(
+        !missing_requirement
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("unknown type `Self`")),
+        "{:?}",
+        missing_requirement.diagnostics
+    );
+}
+
+#[test]
+fn invalid_trait_impl_headers_emit_one_root_diagnostic() {
+    let prefix = concat!(
+        "trait Shape:\n    fn area(self) -> int\n",
+        "trait Tag[A]:\n    fn tag(self) -> int\n",
+        "struct Circle:\n    radius: int\nstruct Box[T]:\n    value: T\n",
+        "enum Choice[T]:\n    Value(T)\n",
+    );
+    for (impl_block, code) in [
+        (
+            "impl Missing for Box[int]:\n    fn area(self) -> int:\n        return 1\n",
+            "E2029",
+        ),
+        (
+            "impl Tag for Box[int]:\n    fn tag(self) -> int:\n        return 1\n",
+            "E2032",
+        ),
+        (
+            "impl Shape for Unknown:\n    fn area(self) -> int:\n        return 1\n",
+            "E2006",
+        ),
+        (
+            "impl Shape for Circle[int]:\n    fn area(self) -> int:\n        return 1\n",
+            "E2006",
+        ),
+        (
+            "impl Shape for Choice[int]:\n    fn area(self) -> int:\n        return 1\n",
+            "E2029",
+        ),
+        (
+            "impl[T] Shape for Box[T]:\n    fn area() -> int:\n        return 1\n",
+            "E2029",
+        ),
+    ] {
+        let result = checked(&format!("{prefix}{impl_block}fn main():\n    print(0)\n"));
+        assert_eq!(
+            codes(&result),
+            [code],
+            "{impl_block}: {:?}",
+            result.diagnostics
+        );
+    }
+}
+
+#[test]
 fn primitive_and_enum_receivers_use_the_same_resolved_trait_calls() {
     let source = concat!(
         "trait Score:\n    fn score(self) -> int\n",

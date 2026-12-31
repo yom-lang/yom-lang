@@ -2,6 +2,7 @@
 
 use super::*;
 mod implementations;
+pub(super) use implementations::ConcreteImplHeader;
 pub(super) use implementations::ImplHeader;
 pub(super) use implementations::ImplProof;
 
@@ -2037,17 +2038,30 @@ impl<'m> TypeChecker<'_, 'm> {
     }
 
     fn template_bound_key(&mut self, bound: &TypeExpr, params: &[Ident]) -> Option<BoundKey> {
+        let no_self = Pattern::Known(Type::Error);
+        self.trait_bound_key(bound, params, &no_self)
+    }
+
+    fn trait_bound_key(
+        &mut self,
+        bound: &TypeExpr,
+        params: &[Ident],
+        self_pattern: &Pattern,
+    ) -> Option<BoundKey> {
         let kind = if is_protocol_trait_name(&bound.name.name) {
             BoundKind::Protocol(bound.name.name.clone())
         } else {
             BoundKind::Trait(self.trait_symbols.get(&bound.name.name).copied()?)
         };
+        let identity = (0..params.len())
+            .map(Pattern::Parameter)
+            .collect::<Vec<_>>();
         let args = bound
             .type_args
             .as_deref()
             .unwrap_or_default()
             .iter()
-            .map(|arg| self.pattern(arg, params, false))
+            .map(|arg| self.trait_pattern(arg, params, &identity, self_pattern, false))
             .collect();
         Some(BoundKey { kind, args })
     }

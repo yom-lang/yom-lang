@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::generics::{BoundContext, Pattern};
+use super::generics::{BoundContext, ConcreteImplHeader, Pattern};
 use super::*;
 
 /// Parameter types, modes, names and return type of an implementation method.
@@ -856,7 +856,10 @@ impl<'m> TypeChecker<'_, 'm> {
         required
     }
 
-    pub(super) fn validate_trait_implementations(&mut self, module: &Module) {
+    pub(super) fn validate_trait_implementations(
+        &mut self,
+        module: &'m Module,
+    ) -> (Vec<bool>, Vec<Option<ConcreteImplHeader>>) {
         struct ImplementationHeader {
             trait_symbol: SymbolId,
             trait_ref_span: SourceSpan,
@@ -865,8 +868,10 @@ impl<'m> TypeChecker<'_, 'm> {
             target_type: Type,
         }
         let mut headers: Vec<Option<ImplementationHeader>> = Vec::with_capacity(module.impls.len());
+        let mut concrete: Vec<Option<ConcreteImplHeader>> =
+            (0..module.impls.len()).map(|_| None).collect();
         let mut declared_impls = HashSet::new();
-        for implementation in &module.impls {
+        for (index, implementation) in module.impls.iter().enumerate() {
             if !implementation.type_params.is_empty() {
                 headers.push(None);
                 continue;
@@ -891,17 +896,26 @@ impl<'m> TypeChecker<'_, 'm> {
                 headers.push(None);
                 continue;
             };
+            let diagnostics_before = self.diagnostics.len();
             let target_type = self.resolve_type(&implementation.target, false);
-            if !(matches!(target_type, Type::Struct(_) | Type::Primitive(_))
-                || matches!(target_type, Type::Enum(_))
-                    && self
-                        .enum_symbols
-                        .contains_key(&implementation.target.name.name))
-            {
+            if self.diagnostics.len() > diagnostics_before || target_type.is_error() {
+                headers.push(None);
+                continue;
+            }
+            let supported_target = match target_type {
+                Type::Struct(_) => true,
+                Type::Primitive(Primitive::Void) => false,
+                Type::Primitive(_) => true,
+                Type::Enum(id) => {
+                    self.enum_symbols.get(&implementation.target.name.name) == Some(&id)
+                }
+                _ => false,
+            };
+            if !supported_target {
                 self.error(
                     DiagnosticCode::INVALID_TRAIT_IMPL,
                     format!(
-                        "trait implementation target `{}` must be a struct, user enum or primitive",
+                        "trait implementation target `{}` must be a struct, concrete user enum or non-void primitive",
                         implementation.target.name.name
                     ),
                     implementation.target.span,
@@ -947,6 +961,11 @@ impl<'m> TypeChecker<'_, 'm> {
                 .map(|arg| self.resolve_type_with(arg, false, &trait_bindings))
                 .collect::<Vec<_>>();
             declared_impls.insert((trait_symbol, trait_args.clone(), target_type));
+            concrete[index] = Some(ConcreteImplHeader {
+                trait_id: trait_symbol,
+                target: target_type,
+                args: trait_args.clone(),
+            });
             headers.push(Some(ImplementationHeader {
                 trait_symbol,
                 trait_ref_span: implementation.trait_ref.span,
@@ -1084,6 +1103,7 @@ impl<'m> TypeChecker<'_, 'm> {
                         self.display_type(header.target_type)
                     )
                 };
+                valid_headers[index] = false;
                 self.error(
                     DiagnosticCode::INVALID_TRAIT_IMPL,
                     message,
@@ -1244,5 +1264,11 @@ impl<'m> TypeChecker<'_, 'm> {
                 }
             }
         }
+        let valid_body = headers
+            .iter()
+            .enumerate()
+            .map(|(index, header)| header.is_some() && valid_headers[index])
+            .collect();
+        (valid_body, concrete)
     }
 }

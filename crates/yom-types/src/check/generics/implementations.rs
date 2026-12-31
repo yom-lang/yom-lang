@@ -3,10 +3,19 @@ use super::*;
 
 #[derive(Clone)]
 pub(in crate::check) struct ImplHeader<'m> {
+    index: usize,
     decl: &'m yom_ast::ImplDecl,
+    bounds: Vec<Vec<TypeExpr>>,
     trait_id: SymbolId,
     target: Pattern,
     args: Vec<Pattern>,
+}
+
+/// A concrete implementation header that resolved to using types.
+pub(in crate::check) struct ConcreteImplHeader {
+    pub(in crate::check) trait_id: SymbolId,
+    pub(in crate::check) target: Type,
+    pub(in crate::check) args: Vec<Type>,
 }
 
 // Variables on opposite sides have independent identities. Keep substitutions
@@ -111,12 +120,9 @@ pub(in crate::check) struct ImplProof {
 impl<'m> TypeChecker<'_, 'm> {
     pub(in crate::check) fn collect_impl_patterns(&mut self, module: &'m Module) {
         let mut headers = Vec::<ImplHeader>::new();
-        for decl in &module.impls {
+        for (index, decl) in module.impls.iter().enumerate() {
             let params = &decl.type_params;
-            if params.is_empty()
-                && (decl.target.type_args.is_none()
-                    || self.enum_symbols.contains_key(&decl.target.name.name))
-            {
+            if params.is_empty() {
                 continue;
             }
             let Some(&trait_id) = self.trait_symbols.get(&decl.trait_ref.name.name) else {
@@ -167,36 +173,100 @@ impl<'m> TypeChecker<'_, 'm> {
                 );
                 continue;
             }
-            let header = ImplHeader {
+            let mut bounds = decl.type_param_bounds.clone();
+            for bounds in &mut bounds {
+                for bound in bounds {
+                    bound.expand_self(&decl.target);
+                }
+            }
+            headers.push(ImplHeader {
+                index,
                 decl,
+                bounds,
                 trait_id,
                 target,
                 args,
-            };
-            if let Some(prior) = headers.iter().find(|p| {
-                (!params.is_empty() || !p.decl.type_params.is_empty()) && overlaps(p, &header)
+            });
+        }
+        self.generic_impls = headers;
+    }
+
+    fn pattern_from_type(&self, ty: Type) -> Pattern {
+        match ty {
+            Type::Enum(_) if self.option_spec_payload(ty).is_some() => {
+                let inner = self.option_spec_payload(ty).expect("checked above");
+                Pattern::Option(Box::new(self.pattern_from_type(inner)))
+            }
+            Type::Enum(_) if self.result_spec_pair(ty).is_some() => {
+                let (ok, err) = self.result_spec_pair(ty).expect("checked above");
+                Pattern::Result(
+                    Box::new(self.pattern_from_type(ok)),
+                    Box::new(self.pattern_from_type(err)),
+                )
+            }
+            Type::Struct(id) | Type::Enum(id) if self.nominal_arguments.contains_key(&id) => {
+                let (template, args) = &self.nominal_arguments[&id];
+                Pattern::Nominal(
+                    *template,
+                    args.iter()
+                        .map(|arg| self.pattern_from_type(*arg))
+                        .collect(),
+                )
+            }
+            Type::Array { element, length } => {
+                Pattern::Array(Box::new(self.pattern_from_type(element.to_type())), length)
+            }
+            other => Pattern::Known(other),
+        }
+    }
+
+    pub(in crate::check) fn check_impl_overlaps(
+        &mut self,
+        module: &'m Module,
+        concrete: &[Option<ConcreteImplHeader>],
+    ) {
+        let mut headers = Vec::with_capacity(module.impls.len());
+        for (index, decl) in module.impls.iter().enumerate() {
+            if !decl.type_params.is_empty() {
+                if let Some(header) = self.generic_impls.iter().find(|h| h.index == index) {
+                    headers.push(header.clone());
+                }
+            } else if let Some(header) = concrete.get(index).and_then(Option::as_ref) {
+                headers.push(ImplHeader {
+                    index,
+                    decl,
+                    bounds: Vec::new(),
+                    trait_id: header.trait_id,
+                    target: self.pattern_from_type(header.target),
+                    args: header
+                        .args
+                        .iter()
+                        .map(|arg| self.pattern_from_type(*arg))
+                        .collect(),
+                });
+            }
+        }
+        for (index, header) in headers.iter().enumerate() {
+            if let Some(prior) = headers[..index].iter().find(|prior| {
+                (!prior.decl.type_params.is_empty() || !header.decl.type_params.is_empty())
+                    && overlaps(prior, header)
             }) {
                 self.diagnostics.push(
                     Diagnostic::error(
                         DiagnosticCode::INVALID_TRAIT_IMPL,
                         format!(
                             "overlapping implementations of trait `{}`",
-                            decl.trait_ref.name.name
+                            header.decl.trait_ref.name.name
                         ),
                     )
-                    .with_span(decl.span)
+                    .with_span(header.decl.span)
                     .with_related(RelatedDiagnostic::new(
                         "first implementation here",
                         Some(prior.decl.span),
                     )),
                 );
             }
-            headers.push(header);
         }
-        self.generic_impls = headers
-            .into_iter()
-            .filter(|h| !h.decl.type_params.is_empty())
-            .collect();
     }
 
     pub(in crate::check) fn validate_impl_patterns(&mut self) {
@@ -205,7 +275,7 @@ impl<'m> TypeChecker<'_, 'm> {
             let tr = self.trait_declarations[&h.trait_id];
             let context = BoundContext {
                 type_params: &d.type_params,
-                type_param_bounds: &d.type_param_bounds,
+                type_param_bounds: &h.bounds,
             };
             self.validate_type_expr_bounds(
                 &d.trait_ref,
@@ -225,6 +295,14 @@ impl<'m> TypeChecker<'_, 'm> {
             let mut provided = HashSet::new();
             for method in &d.methods {
                 let name = &method.name.name;
+                if !provided.insert(name) {
+                    self.error(
+                        DiagnosticCode::INVALID_TRAIT_IMPL,
+                        format!("duplicate method or signature mismatch for `{name}`"),
+                        method.name.span,
+                    );
+                    continue;
+                }
                 let Some(expected) = tr.methods.iter().find(|m| m.name.name == *name) else {
                     self.error(
                         DiagnosticCode::INVALID_TRAIT_IMPL,
@@ -252,8 +330,7 @@ impl<'m> TypeChecker<'_, 'm> {
                     .map_or(Pattern::Known(Type::void()), |ty| {
                         self.trait_pattern(ty, &tr.type_params, &h.args, &h.target, true)
                     });
-                if !provided.insert(name)
-                    || expected.receiver.map(|r| r.mode) != method.receiver.map(|r| r.mode)
+                if expected.receiver.map(|r| r.mode) != method.receiver.map(|r| r.mode)
                     || expected.params.len() != method.params.len()
                     || result != sig.output
                     || expected
@@ -414,9 +491,9 @@ impl<'m> TypeChecker<'_, 'm> {
         let mut known = HashMap::new();
         // Every parameter occurs strictly below the target constructor, so
         // nested bound checks descend to a strictly smaller receiver.
-        for (index, bounds) in d.type_param_bounds.iter().enumerate() {
+        for (index, bounds) in h.bounds.iter().enumerate() {
             for bound in bounds {
-                let mut key = self.template_bound_key(bound, &d.type_params)?;
+                let mut key = self.trait_bound_key(bound, &d.type_params, &h.target)?;
                 key.args = key
                     .args
                     .iter()
