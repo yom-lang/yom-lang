@@ -1,0 +1,62 @@
+{
+  "id": "INT-01",
+  "title": "Assemble the accepted YNI stack and Alpha Stage 5 collections replay into one shared integration candidate",
+  "phase": 4,
+  "required_phase_gate": "P3",
+  "status": "testing",
+  "owner": "Lead",
+  "review_required": true,
+  "owner_authorization": "Owner directed starting the integration lane now so accepted work is not kept in isolated branches. No dx/alpha5 merge, release, ABI freeze or phase-gate approval is implied; Stage 6 remains Alpha-owned and A5-012 still defers declaration-key adoption until after Stage 6 acceptance.",
+  "inputs": [
+    "Accepted YNI stack a7d4a91bd1ddb32ca67c672b817550d316b7c3d7 (F02-03B declaration identity, F03-03A trusted foreign Result verification, F02-04A checker-backed canonical projection, F08-02A atomic native plan normalization).",
+    "Accepted isolated Stage 5 replay 89509ce6c3eb9353f5c71abef93efcff585a5d79 (38bccb7 x a53f01d, counted string hash correction, collection tests).",
+    "Common base 38bccb772d675214c6aeca3fd8fa3faea1806cc3; Alpha Stage 5 code pin a53f01d5fd72bae81eef6a1b83f0a53ea4bcf991."
+  ],
+  "scope": "One shared integration candidate on branch ni/alpha5-yni-integration. Merge the accepted Stage 5 replay delta into the accepted YNI stack and resolve only the resulting integration conflict. No new semantics, ABI, provider, API, workflow or roadmap changes. Preserve all prior accepted tests and checks.",
+  "allowed_files": [
+    "crates/yom-types/src/check.rs",
+    "planning/phase-04/P4.05.json",
+    "planning/phase-04/P4.06.json",
+    "planning/CURRENT.md"
+  ],
+  "merge_resolution": "Merge of 89509ce into a7d4a91 uses common base 38bccb7. Automatic merge changes are accepted inputs. Only conflict is crates/yom-types/src/check.rs, resolved by keeping both TypeInfo fields: builtin_enums from F02-04A and collection_calls from Alpha Stage 5. No other source edits.",
+  "deliverables": [
+    "Single integration commit efc386c1bbb905839068befabf4f603af9340687 on ni/alpha5-yni-integration.",
+    "Combined qualification on YomYNI01 and GitHub Actions, followed by fresh independent review of the combined revision.",
+    "Coordination entry YNI-025 recording the accepted candidate and Stage 6 handoff requirement."
+  ],
+  "fixtures": [
+    "Existing accepted F02-03B project_modules and os_enums tests, F03-03A foreign_calls and signed_grant_tail tests, F02-04A canonical_identity tests and F08-02A native_plan tests.",
+    "Existing Stage 5 release collections (27), protocols (22), MIR collections (11), project collection, mixed package and ownership tests, plus workspace full suite.",
+    "No new fixture is required for a union-only merge; interaction failures must be reported and fixed as a follow-up task rather than waived."
+  ],
+  "acceptance_criteria": [
+    "Combined candidate passes formatting, Clippy, focused integration suites, release collections/protocols, MIR/ownership driver checks, CLI build, SDK check and full workspace.",
+    "Linux and Windows native conformance plus cross-platform comparison pass on the exact integration SHA.",
+    "Fresh independent review accepts the combined delta and confirms no semantic regression or weakened checks.",
+    "Alpha Stage 6 accepted head is brought into the integration lane and independently qualified before any merge to dx/alpha5, with owner authorization for that merge."
+  ],
+  "out_of_scope": [
+    "No direct edit to the active dx/alpha5 checkout or Alpha Stage 6 work in progress.",
+    "No merge into dx/alpha5 until Stage 6 is accepted and the combined candidate is requalified on the accepted Stage 6 head.",
+    "No F04 conversion semantic changes, F06 binary work, F08 new ABI transport, F09 structured returns, Stage 6 acceptance, phase gate, release or production deployment."
+  ],
+  "validation_commands": [
+    "Lead exclusively YomYNI01 on clean ni/alpha5-yni-integration at efc386c; checkout-index snapshot and dedicated config.",
+    "rbuild --profile check",
+    "rbuild --profile fmt",
+    "rbuild cargo test --locked -p yom-types --lib --test os_enums canonical_identity",
+    "rbuild cargo test --locked -p yom-driver --lib native_plan",
+    "rbuild cargo test --locked -p yom-driver --release --test collections --test protocols",
+    "rbuild cargo test --locked -p yom-mir --release --test collections",
+    "rbuild cargo test --locked -p yom-driver --lib synthetic_non_entry_guarded_clause_relocates_on_merge",
+    "rbuild cargo test --locked -p yom-driver --lib non_generic_collection_exports_run_in_interpreter",
+    "rbuild cargo test --locked -p yom-driver --test native_packages --test project_modules --test project_traits --test result_contracts",
+    "rbuild cargo test --locked -p yom-mir --test foreign_calls --test verify",
+    "rbuild cargo test --locked -p yom-ownership --test borrow_flags",
+    "rbuild cargo build --locked -p yom-cli",
+    "rbuild python3 native-lab/sdk/yni/check.py",
+    "gh workflow run windows-native.yml -R yom-lang/yom-lang --ref ni/alpha5-yni-integration; verify Linux, Windows and comparison jobs."
+  ],
+  "rollback": "Delete ni/alpha5-yni-integration worktree/branch; no accepted source revisions or Alpha branch are modified."
+}

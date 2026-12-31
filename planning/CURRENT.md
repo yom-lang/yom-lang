@@ -3,6 +3,11 @@
 **Native priority on `ni/yni`:** New integrations paused for foundation work.
 Owner authorized six parallel workstreams with balanced agent allocation.
 Twenty-six bounded foundation assignments completed, not twenty-six capabilities.
+Owner authorized a shared integration lane now: `ni/alpha5-yni-integration`
+at `efc386c` combines accepted stack `a7d4a91` with Stage 5 replay
+`89509ce` (merge base `38bccb7`). See [INT-01](native/INT-01.json).
+It is testing; no `dx/alpha5` merge until Alpha Stage 6 is accepted and
+this combined candidate is requalified on that accepted head.
 Accepted: [checker-backed recursive projection](native/F02-04A.json)
 and [native export normalization](native/F08-02A.json) share a qualification
 candidate based on `a15c7cb`. [Stage 5 replay](native/F07-01A.json) stays
