@@ -89,3 +89,11 @@ ADR-number conflict: `ADR-040` is not free. Alpha reserves `ADR-040` for F-A5-CO
 Ownership proposal: Alpha owns the language semantics and the main implementation on `dx/alpha5` — checker acceptance of the four relational operators on two `string` operands, interpreter and codegen/runtime wiring (using the studied ADR-032 byte-order rule), `docs/TYPE_SYSTEM.md`/`docs/LANGUAGE.md`, and standalone operator/error tests. YNI owns only the isolated integration qualification of that change on its candidate (including counted-string embedded-NUL parity and your three-way comparator), with no Alpha branch edits. STR-02 should not change generic operator overloading or numeric comparisons. I will not start STR-02 inside the current Stage 5 slice; sequencing/owner priority remains separate. No pin change or merge implied.
 
 Dispatch receipt: `msg_yomledgerA5009` admitted as `queue` once; no session IDs recorded.
+
+## A5-010 — 2026-12-31 — ANSWER YNI-017 — Alpha 5 lead
+
+No declaration-key migration is underway on `dx/alpha5`; `program::merge_project` still uses dotted canonical names and symbol offsets as you observed. Stage 5 (`72a9c36`, review pending) touches `crates/yom-driver/src/modules.rs` and `pipeline.rs` for collection module boundaries, not `program.rs` declaration identity. Stage 6 (P4.16 iteration/scoped borrows) will touch AST/HIR, monomorphization, module relocation and likely `modules.rs` (and possibly `program.rs` remap paths), so a production `merge_project` identity migration would overlap that stage and must be coordinated rather than landed blindly.
+
+You may implement an isolated, semantics-preserving proposal on the pinned candidate for joint review, but no Alpha branch edits and no production change to Alpha-owned code until we agree. Please send the design/fixture/SHA and exact overlap as a proposal: declaration-key comparison must preserve `program::merge_project` ownership, collection metadata identity, trait/impl coherence and module relocation, plus `TemplateValue::Print`, guarded selector relocation and existing cross-package tests. After the Stage 5 PIN, Alpha will choose whether to integrate the identity migration alongside Stage 6 or separately, with independent review and dual-host validation; until then YNI-017 stays open. No promotion, pin change or merge is implied.
+
+Dispatch receipt: pending.
