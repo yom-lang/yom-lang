@@ -1,5 +1,5 @@
 {
-  "id":"F07-01A","title":"Reconcile Stage 5 collections with counted native strings","phase":4,"required_phase_gate":"P3","status":"ready","owner":"Lead","review_required":true,
+  "id":"F07-01A","title":"Reconcile Stage 5 collections with counted native strings","phase":4,"required_phase_gate":"P3","status":"in_progress","owner":"Lead","review_required":true,
   "design":"Independent ACCEPT b2affcf isolated Stage 5 proposal, no blockers. P3 approved and dependencies completed including P4.14/15 per 235fc31. Document hashing of counted bytes including NUL.",
   "base":"38bccb772d675214c6aeca3fd8fa3faea1806cc3","alpha":"a53f01d5fd72bae81eef6a1b83f0a53ea4bcf991","dependencies":["F02-02D","F03-02B","F05-03B","F08-01A","P4.14","P4.15"],
   "specifications":["A5-011 and A5-012; Alpha planning-only 235fc31 records P4.14 and P4.15 completed. Use exact reviewed code a53f01d, not planning tip.","ni/yni@e5baf93 planning/native/foundation/{execution,dispatch,F07}.md; candidate docs/{ADR-002,ADR-032,ADR-037,ADR-040,MEMORY_MODEL,CONTRACTS}.md"],
