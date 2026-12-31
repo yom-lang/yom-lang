@@ -97,8 +97,21 @@ https://github.com/yom-lang/yom-lang/actions/runs/52999947173 passed at
 job 164103366046, comparison job 164109746123). Independent re-review returned
 ACCEPT at `a53f01d` with B1-B8 resolved and no blocking findings; P4.14 and
 P4.15 are completed (implementation review verdict only; no phase gate or
-release is implied). Next is Stage 6 P4.16 iteration/scoped borrows under
-ADR-041.
+release is implied).
+**Stage 6 iteration:** [P4.16](phase-04/P4.16.json) iteration and scoped loop
+borrows under [ADR-041](../docs/ADR-041.md) are implemented at
+`cb6af3e` with independent review ACCEPT: read/mut/move `for` over ranges,
+arrays, `List`, `Map` keys, `Set` and owned `Iterator[T]`; scoped borrow
+rules, writeback and early-exit cleanup; loop invariants; generic/module
+relocation; interpreter/native parity; malformed-MIR and dead-code lexical
+context checks. Validation at `cb6af3e`: full debug gate
+`20261231T233912Z-2963e02f7b97`, release-focused iteration job
+`20261231T234302Z-473b38e0515c` (driver 31/31, MIR 19/19, ownership 9/9,
+runtime 1/1), and native CI
+https://github.com/yom-lang/yom-lang/actions/runs/53057139744 (Linux
+`164293045276`, Windows `164293045632`, comparison `164296904965`).
+P4.16 is completed in the task ledger; no phase gate or release is implied.
+Next is Stage 7, the Alpha 5 task-manager acceptance application.
 [P4.05](phase-04/P4.05.json) trait declarations, concrete/generic trait
 implementations, primitive and user-enum receivers, and module-qualified
 cross-package project types/traits/bounds are implemented at `859ec98`, with
@@ -274,11 +287,12 @@ passed `rbuild --profile check` (`20261229T142801Z-05c9bd9a18b6`) and
 accepted the implementation with no blocking findings. Formal P5.15 acceptance
 awaits P5.14 and P4. Next: [project-aware editor support](phase-05/editor-project.md).
 
-**rbuild flagship:** The owner authorized [RB.01–06](phase-04/RB.01-06.json)
-as one planning package for Yom v0.1.0. No port, replacement or change to
+**rbuild flagship:** The owner authorized [RB.01–06](phase-10/RB.01-06.json)
+as one planning package for Yom v0.1.0 and moved it from Phase 4 into the
+dedicated Phase 10 (rbuild flagship). No port, replacement or change to
 the P5.22 subset or phase gates is authorized by this design work.
 
-**Progress:** 120/257 tasks completed. The owner approved Phase 3 on 2026-12-29
+**Progress:** 121/257 tasks completed. The owner approved Phase 3 on 2026-12-29
 after all 40 tasks passed. Phase 4 opens with seven [DX work orders](../docs/PHASES.md#phase-35--developer-experience).
 The Phase 4 exit gate is pending.
 
