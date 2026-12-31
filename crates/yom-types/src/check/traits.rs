@@ -164,6 +164,7 @@ impl<'m> TypeChecker<'_, 'm> {
             }
             let mut seen_methods: HashMap<String, SourceSpan> = HashMap::new();
             for method in &declaration.methods {
+                let diagnostics_before = self.diagnostics.len();
                 if let Some(previous) =
                     seen_methods.insert(method.name.name.clone(), method.name.span)
                 {
@@ -198,13 +199,23 @@ impl<'m> TypeChecker<'_, 'm> {
                     args: &[],
                     validate_only: true,
                 };
+                let mut param_types = Vec::with_capacity(method.params.len());
                 for param in &method.params {
-                    let _ = self.resolve_type_with(&param.ty, false, &bindings);
+                    let ty = self.resolve_type_with(&param.ty, false, &bindings);
+                    param_types.push(ty);
                     self.validate_trait_method_type_bounds(&param.ty, declaration);
                 }
-                if let Some(return_type) = &method.return_type {
-                    let _ = self.resolve_type_with(return_type, true, &bindings);
+                let return_type = if let Some(return_type) = &method.return_type {
+                    let ty = self.resolve_type_with(return_type, true, &bindings);
                     self.validate_trait_method_type_bounds(return_type, declaration);
+                    ty
+                } else {
+                    Type::void()
+                };
+                self.trait_method_types
+                    .insert(method.name.span, (param_types, return_type));
+                if self.diagnostics.len() > diagnostics_before {
+                    self.invalid_trait_methods.insert(method.name.span);
                 }
             }
             for supertrait in &declaration.supertraits {

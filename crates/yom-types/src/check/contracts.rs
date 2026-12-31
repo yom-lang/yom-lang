@@ -89,29 +89,31 @@ impl TypeChecker<'_, '_> {
     /// Type-check trait method contracts in their universal declaration
     /// context. Expressions depending on generic/Self values are rejected
     /// because they cannot be proved valid for every implementation.
+    fn trait_contract_type(&self, ty: Type) -> Type {
+        match ty {
+            Type::Error => Type::Error,
+            Type::Enum(symbol) if symbol.index() == u32::MAX as usize => Type::Error,
+            Type::Struct(symbol) if self.struct_templates.contains_key(&symbol) => Type::Error,
+            Type::Enum(symbol) if self.enum_templates.contains_key(&symbol) => Type::Error,
+            other => other,
+        }
+    }
+
     pub(super) fn check_trait_contracts(&mut self, declaration: &yom_ast::TraitDecl) {
         for method in &declaration.methods {
-            if method.contracts.is_empty() {
+            if method.contracts.is_empty() || self.invalid_trait_methods.contains(&method.name.span)
+            {
                 continue;
             }
-            let bindings = TypeBindings {
-                self_type: Some(Type::Error),
-                params: &declaration.type_params,
-                args: &[],
-                validate_only: false,
+            let Some((param_types, raw_return_type)) =
+                self.trait_method_types.get(&method.name.span).cloned()
+            else {
+                continue;
             };
-            let return_type = method
-                .return_type
-                .as_ref()
-                .map(|ty| self.resolve_type_with(ty, true, &bindings))
-                .unwrap_or_else(Type::void);
-            let mut param_types = Vec::with_capacity(method.params.len());
-            for param in &method.params {
-                let ty = self.resolve_type_with(&param.ty, false, &bindings);
-                param_types.push((param, ty));
-            }
+            let return_type = self.trait_contract_type(raw_return_type);
             self.begin_context(return_type, None);
-            for (param, ty) in param_types {
+            for (param, raw_ty) in method.params.iter().zip(param_types) {
+                let ty = self.trait_contract_type(raw_ty);
                 if ty.is_error() {
                     continue;
                 }
@@ -121,11 +123,46 @@ impl TypeChecker<'_, '_> {
                 }
             }
             let fixed_result = !return_type.is_error();
+            let compiler_result_return = method.return_type.as_ref().is_some_and(|ty| {
+                ty.array.is_none()
+                    && ty.qualifier.is_none()
+                    && ty.name.name == "Result"
+                    && !self.struct_symbols.contains_key("Result")
+                    && !self.enum_symbols.contains_key("Result")
+                    && ty.type_args.as_deref().is_some_and(|args| args.len() == 2)
+            });
             for clause in &method.contracts {
-                if let Some(selector) = &clause.selector
-                    && self.reject_invalid_result_selector(clause.kind, selector)
-                {
-                    continue;
+                if let Some(selector) = &clause.selector {
+                    if clause.kind != ContractKind::Ensures {
+                        self.error(
+                            DiagnosticCode::SYNTAX_ERROR,
+                            "`Result.<tag>:` outcome selectors are only allowed in `ensures` clauses",
+                            selector.span,
+                        );
+                        continue;
+                    }
+                    if selector.tag.name != "Ok" && selector.tag.name != "Err" {
+                        self.error(
+                            DiagnosticCode::INVALID_RESULT_SELECTOR,
+                            format!(
+                                "unknown `Result` outcome selector `Result.{}`; the allowed tags are `Result.Ok` and `Result.Err`",
+                                selector.tag.name
+                            ),
+                            selector.span,
+                        );
+                        continue;
+                    }
+                    if !compiler_result_return {
+                        self.error(
+                            DiagnosticCode::INVALID_RESULT_SELECTOR,
+                            format!(
+                                "`Result.{}:` selectors require the method to return a compiler-known `Result[T, E]`",
+                                selector.tag.name
+                            ),
+                            selector.span,
+                        );
+                        continue;
+                    }
                 }
                 let before = self.diagnostics.len();
                 let previous = self.in_ensures;
@@ -172,6 +209,14 @@ impl TypeChecker<'_, '_> {
                 let Some(method_symbol) = self.resolution.symbol_at(method.name.span) else {
                     continue;
                 };
+                if implementation.type_params.is_empty()
+                    && !self
+                        .trait_method_symbols
+                        .values()
+                        .any(|symbol| *symbol == method_symbol)
+                {
+                    continue;
+                }
                 let Some(trait_method) = declaration
                     .methods
                     .iter()

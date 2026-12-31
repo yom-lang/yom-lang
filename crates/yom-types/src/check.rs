@@ -1487,6 +1487,8 @@ struct TypeChecker<'a, 'm> {
     enum_templates: HashMap<SymbolId, (&'m yom_ast::EnumDecl, Vec<u32>)>,
     trait_symbols: HashMap<String, SymbolId>,
     trait_declarations: HashMap<SymbolId, &'m yom_ast::TraitDecl>,
+    trait_method_types: HashMap<SourceSpan, (Vec<Type>, Type)>,
+    invalid_trait_methods: HashSet<SourceSpan>,
     /// Primitive and enum receivers have no inherent struct method table.
     non_struct_methods: HashMap<Type, HashMap<String, MethodInfo>>,
     /// Trait-provided methods by concrete receiver and name, for import visibility.
@@ -1642,6 +1644,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             enum_templates: HashMap::new(),
             trait_symbols: HashMap::new(),
             trait_declarations: HashMap::new(),
+            trait_method_types: HashMap::new(),
+            invalid_trait_methods: HashSet::new(),
             non_struct_methods: HashMap::new(),
             trait_method_candidates: HashMap::new(),
             file_imports: HashMap::new(),

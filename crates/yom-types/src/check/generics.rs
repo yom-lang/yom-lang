@@ -958,7 +958,7 @@ impl<'m> TypeChecker<'_, 'm> {
                         Some(SymbolKind::Result) => Some(self.current_return),
                         _ => None,
                     };
-                    matches!(ty, Some(Type::Struct(id)) if self.struct_templates.contains_key(&id))
+                    matches!(ty, Some(Type::Struct(id)) if self.struct_templates.contains_key(&id) || self.info.struct_by_symbol(id).is_some())
                 })
             }
             ExprKind::Name(name) => {

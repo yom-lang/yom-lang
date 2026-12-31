@@ -920,6 +920,91 @@ fn trait_contracts_type_check_and_reject_strengthened_preconditions() {
         "{:?}",
         generic_result.diagnostics
     );
+    for source in [
+        concat!(
+            "trait Boxed[T]:\n",
+            "    fn get(self) -> T\n",
+            "        ensures Result.Ok: true\n",
+            "fn main():\n",
+            "    print(0)\n",
+        ),
+        concat!(
+            "trait Owned:\n",
+            "    fn get(self) -> Self\n",
+            "        ensures Result.Err: true\n",
+            "fn main():\n",
+            "    print(0)\n",
+        ),
+        concat!(
+            "trait Boxed[T]:\n",
+            "    fn get(self) -> Option[T]\n",
+            "        ensures Result.Ok: true\n",
+            "fn main():\n",
+            "    print(0)\n",
+        ),
+        concat!(
+            "enum Choice[T]:\n",
+            "    Value(T)\n",
+            "trait Boxed[T]:\n",
+            "    fn get(self) -> Choice[T]\n",
+            "        ensures Result.Ok: true\n",
+            "fn main():\n",
+            "    print(0)\n",
+        ),
+        concat!(
+            "enum Result[T]:\n",
+            "    Value(T)\n",
+            "trait Boxed[T]:\n",
+            "    fn get(self) -> Result[T]\n",
+            "        ensures Result.Ok: true\n",
+            "fn main():\n",
+            "    print(0)\n",
+        ),
+    ] {
+        let result = checked(source);
+        assert!(
+            codes(&result).contains(&"E2027".to_owned()),
+            "{source:?}: {:?}",
+            result.diagnostics
+        );
+    }
+    let unknown_signature = checked(concat!(
+        "trait Bad:\n",
+        "    fn f(self, x: UnknownType) -> int\n",
+        "        requires true\n",
+        "fn main():\n",
+        "    print(0)\n",
+    ));
+    assert_eq!(
+        codes(&unknown_signature),
+        ["E2006"],
+        "{:?}",
+        unknown_signature.diagnostics
+    );
+    let self_dependent = checked(concat!(
+        "trait Positive:\n",
+        "    fn check(self) -> int\n",
+        "        requires self > 0\n",
+        "fn main():\n",
+        "    print(0)\n",
+    ));
+    assert!(
+        codes(&self_dependent).contains(&"E2032".to_owned()),
+        "{:?}",
+        self_dependent.diagnostics
+    );
+    let self_field = checked(concat!(
+        "trait Positive:\n",
+        "    fn check(self) -> int\n",
+        "        requires self.value > 0\n",
+        "fn main():\n",
+        "    print(0)\n",
+    ));
+    assert!(
+        codes(&self_field).contains(&"E2032".to_owned()),
+        "{:?}",
+        self_field.diagnostics
+    );
     let strengthened = checked(concat!(
         "trait Scored:\n",
         "    fn score(self, bonus: int) -> int\n",
@@ -957,6 +1042,25 @@ fn trait_contracts_type_check_and_reject_strengthened_preconditions() {
         "    print(0)\n",
     ));
     assert_eq!(codes(&added), ["E2029"], "{:?}", added.diagnostics);
+    let operand_order = checked(concat!(
+        "trait Scored:\n",
+        "    fn score(self, bonus: int) -> int\n",
+        "        requires bonus + 1 > 0\n",
+        "struct Exam:\n",
+        "    correct: int\n",
+        "impl Scored for Exam:\n",
+        "    fn score(self, delta: int) -> int:\n",
+        "        requires 1 + delta > 0\n",
+        "        return self.correct\n",
+        "fn main():\n",
+        "    print(0)\n",
+    ));
+    assert_eq!(
+        codes(&operand_order),
+        ["E2029"],
+        "{:?}",
+        operand_order.diagnostics
+    );
 }
 
 #[test]
@@ -978,6 +1082,7 @@ fn trait_contracts_allow_checked_helpers_matching_clauses_and_selectors() {
         "        ensures result >= delta\n",
         "        return self.correct + delta\n",
         "    fn check(self, n: int) -> Result[int, string]:\n",
+        "        ensures Result.Ok: n > 0\n",
         "        return Result.Ok(n)\n",
         "fn main():\n",
         "    let exam = Exam { correct: 7 }\n",
@@ -992,6 +1097,27 @@ fn trait_contracts_allow_checked_helpers_matching_clauses_and_selectors() {
 }
 
 #[test]
+fn trait_contracts_allow_fixed_fields_of_concrete_struct_results() {
+    let source = concat!(
+        "struct Point:\n",
+        "    x: int\n",
+        "    y: int\n",
+        "trait Origin:\n",
+        "    fn make(self, seed: int) -> Point\n",
+        "        ensures result.x >= seed\n",
+        "struct Builder:\n",
+        "    base: int\n",
+        "impl Origin for Builder:\n",
+        "    fn make(self, seed: int) -> Point:\n",
+        "        return Point { x: self.base + seed, y: 0 }\n",
+        "fn main():\n",
+        "    let builder = Builder { base: 4 }\n",
+        "    print(builder.make(3).x)\n",
+    );
+    assert_eq!(run_parity("trait_contract_result_field", source), "7\n");
+}
+
+#[test]
 fn trait_contracts_preserve_old_and_result_symbol_mapping() {
     let source = concat!(
         "trait Increment:\n",
@@ -1002,12 +1128,35 @@ fn trait_contracts_preserve_old_and_result_symbol_mapping() {
         "    base: int\n",
         "impl Increment for Inc:\n",
         "    fn bump(self, amount: int) -> int:\n",
+        "        ensures result == old(amount) + 1\n",
         "        return amount + 1\n",
         "fn main():\n",
         "    let inc = Inc { base: 0 }\n",
         "    print(inc.bump(4))\n",
     );
     assert_eq!(run_parity("trait_old_contract", source), "5\n");
+}
+
+#[test]
+fn trait_contracts_allow_fixed_fields_of_concrete_struct_parameters() {
+    let source = concat!(
+        "struct Point:\n",
+        "    x: int\n",
+        "    y: int\n",
+        "trait Band:\n",
+        "    fn clamp(self, p: Point) -> int\n",
+        "        requires p.x >= 0\n",
+        "        ensures result >= p.x\n",
+        "struct Reader:\n",
+        "    base: int\n",
+        "impl Band for Reader:\n",
+        "    fn clamp(self, point: Point) -> int:\n",
+        "        return self.base + point.x\n",
+        "fn main():\n",
+        "    let reader = Reader { base: 4 }\n",
+        "    print(reader.clamp(Point { x: 3, y: 9 }))\n",
+    );
+    assert_eq!(run_parity("trait_contract_field", source), "7\n");
 }
 
 #[test]
