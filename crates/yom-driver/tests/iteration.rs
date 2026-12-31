@@ -1598,6 +1598,39 @@ fn returning_a_copy_aggregate_from_a_read_loop_snapshots_an_owned_value() {
 }
 
 #[test]
+fn unreachable_mut_loops_verify_and_execute() {
+    let source = concat!(
+        "fn dead_after_return():\n",
+        "    return\n",
+        "    var xs: List[int] = List[int]()\n",
+        "    for mut x in xs:\n",
+        "        x += 1\n",
+        "fn dead_after_break():\n",
+        "    var xs: List[int] = List[int]()\n",
+        "    xs.push(1)\n",
+        "    for mut x in xs:\n",
+        "        break\n",
+        "        var ys: List[int] = List[int]()\n",
+        "        for mut y in ys:\n",
+        "            y += 2\n",
+        "fn dead_after_continue():\n",
+        "    var xs: List[int] = List[int]()\n",
+        "    xs.push(1)\n",
+        "    for mut x in xs:\n",
+        "        continue\n",
+        "        var ys: List[int] = List[int]()\n",
+        "        for mut y in ys:\n",
+        "            y += 3\n",
+        "fn main():\n",
+        "    dead_after_return()\n",
+        "    dead_after_break()\n",
+        "    dead_after_continue()\n",
+        "    print(0)\n",
+    );
+    assert_eq!(run_parity("unreachable_mut_loops", source), "0\n");
+}
+
+#[test]
 fn mut_loop_conditional_and_match_arm_returns_execute() {
     let conditional = concat!(
         "fn pick(mut xs: List[int]) -> int:\n",

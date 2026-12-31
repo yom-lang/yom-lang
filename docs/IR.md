@@ -99,7 +99,10 @@ and precede the next mutation, iteration advance or terminator; `Call` and
 `EnumUnpack` destinations count as mutations, active slots are read-only, and
 active status is propagated through the CFG region dominated by the
 found-true successor and ends on found-false/exit or any path bypassing the
-body entry); rejection is `E9000`. Ownership/verifier keep rejecting moves,
+body entry; dominance and active-state dataflow run separately for every CFG
+component, with disconnected unreachable components rooted at an empty state
+so dead-code loops verify while forged unreachable writes still reject);
+rejection is `E9000`. Ownership/verifier keep rejecting moves,
 takes, returns (including Copy aggregate borrowed views), stores, drops,
 destination replacement, in-place stores, `buffer_push`, and enum unpacking
 of borrowed loop locals and transitive Read-derived views (including taint

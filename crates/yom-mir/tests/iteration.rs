@@ -2506,3 +2506,128 @@ fn lowered_conditional_and_match_returns_in_mut_loops_verify() {
     );
     verify_module(&lower_source(matched)).expect("lowered match-arm mut loop verifies");
 }
+
+#[test]
+fn lowered_unreachable_mut_loops_verify() {
+    let source = concat!(
+        "fn dead_after_return():\n",
+        "    return\n",
+        "    var xs: List[int] = List[int]()\n",
+        "    for mut x in xs:\n",
+        "        x += 1\n",
+        "fn dead_after_break():\n",
+        "    var xs: List[int] = List[int]()\n",
+        "    xs.push(1)\n",
+        "    for mut x in xs:\n",
+        "        break\n",
+        "        var ys: List[int] = List[int]()\n",
+        "        for mut y in ys:\n",
+        "            y += 2\n",
+        "fn dead_after_continue():\n",
+        "    var xs: List[int] = List[int]()\n",
+        "    xs.push(1)\n",
+        "    for mut x in xs:\n",
+        "        continue\n",
+        "        var ys: List[int] = List[int]()\n",
+        "        for mut y in ys:\n",
+        "            y += 3\n",
+    );
+    let module = lower_source(source);
+    assert!(
+        module
+            .functions
+            .iter()
+            .flat_map(|function| function.blocks.iter())
+            .flat_map(|block| block.instructions.iter())
+            .any(|instruction| matches!(instruction.kind, InstructionKind::IterWriteBack { .. })),
+        "dead loops should lower with writebacks"
+    );
+    verify_module(&module).expect("lowered unreachable mut loops verify");
+}
+
+#[test]
+fn unreachable_forged_iteration_writes_are_rejected() {
+    let forged_writeback = module(
+        vec![list_struct(0, Type::int())],
+        function_blocks(
+            "main",
+            0,
+            Vec::new(),
+            vec![
+                local(Type::Struct(SymbolId::from_index(0)), true),
+                borrowed(Type::int(), true),
+                local(Type::int(), true),
+                local(Type::int(), true),
+                local(Type::bool(), true),
+            ],
+            vec![
+                block(Vec::new(), TerminatorKind::Return { value: None }),
+                block(
+                    vec![iter_write_back(1, 0, 3, IterSourceKind::List)],
+                    TerminatorKind::Return { value: None },
+                ),
+            ],
+            Type::void(),
+        ),
+    );
+    expect_invalid(
+        &forged_writeback,
+        "does not match a `for mut` iteration binding",
+    );
+
+    let unreachable_post_exit_mutation = module(
+        vec![list_struct(0, Type::int())],
+        function_blocks(
+            "main",
+            0,
+            Vec::new(),
+            vec![
+                local(Type::Struct(SymbolId::from_index(0)), true),
+                borrowed(Type::int(), true),
+                local(Type::int(), true),
+                local(Type::int(), true),
+                local(Type::bool(), true),
+            ],
+            vec![
+                block(Vec::new(), TerminatorKind::Return { value: None }),
+                block(
+                    vec![iter_next(
+                        1,
+                        0,
+                        2,
+                        3,
+                        4,
+                        IterSourceKind::List,
+                        IterMode::Mut,
+                    )],
+                    TerminatorKind::Branch {
+                        condition: yom_mir::Operand::Local(lid(4)),
+                        then_block: yom_mir::BlockId::from_index(2),
+                        else_block: yom_mir::BlockId::from_index(4),
+                    },
+                ),
+                block(
+                    Vec::new(),
+                    TerminatorKind::Goto {
+                        target: yom_mir::BlockId::from_index(3),
+                    },
+                ),
+                block(
+                    Vec::new(),
+                    TerminatorKind::Goto {
+                        target: yom_mir::BlockId::from_index(1),
+                    },
+                ),
+                block(
+                    vec![const_int(1, 7)],
+                    TerminatorKind::Return { value: None },
+                ),
+            ],
+            Type::void(),
+        ),
+    );
+    expect_invalid(
+        &unreachable_post_exit_mutation,
+        "mutated while its iteration is not active",
+    );
+}

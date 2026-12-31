@@ -522,10 +522,75 @@ fn meet_active_iterations(
         .collect()
 }
 
-/// Computes standard CFG dominator sets: `dominators[block][dominator]`
-/// is true when every path from the entry block to `block` passes
-/// through `dominator`.
-fn compute_dominators(function: &MirFunction) -> Vec<Vec<bool>> {
+/// CFG components used by the structural active-iteration analysis.
+///
+/// The first component root is entry block 0. Unreachable lowered code
+/// forms separate components rooted at blocks with no predecessors (or at
+/// an arbitrary block when a disconnected component is a pure cycle), so
+/// valid dead-code loops receive the same region analysis as reachable
+/// loops instead of defaulting to an empty active state.
+struct CfgComponents {
+    roots: Vec<usize>,
+    component: Vec<usize>,
+}
+
+fn cfg_components(function: &MirFunction) -> CfgComponents {
+    let block_count = function.blocks.len();
+    if block_count == 0 {
+        return CfgComponents {
+            roots: Vec::new(),
+            component: Vec::new(),
+        };
+    }
+    let mut successors = vec![Vec::new(); block_count];
+    let mut has_predecessor = vec![false; block_count];
+    for (block_index, block) in function.blocks.iter().enumerate() {
+        for successor in terminator_successors(&block.terminator) {
+            if successor >= block_count {
+                continue;
+            }
+            if !successors[block_index].contains(&successor) {
+                successors[block_index].push(successor);
+            }
+            has_predecessor[successor] = true;
+        }
+    }
+    let mut component = vec![usize::MAX; block_count];
+    let mut roots = Vec::new();
+    let assign = |root: usize, id: usize, component: &mut Vec<usize>| {
+        let mut stack = vec![root];
+        component[root] = id;
+        while let Some(block_index) = stack.pop() {
+            for &successor in &successors[block_index] {
+                if component[successor] == usize::MAX {
+                    component[successor] = id;
+                    stack.push(successor);
+                }
+            }
+        }
+    };
+
+    roots.push(0);
+    assign(0, 0, &mut component);
+    let mut next_component = 1usize;
+    while component.contains(&usize::MAX) {
+        let root = (0..block_count)
+            .find(|block_index| {
+                component[*block_index] == usize::MAX && !has_predecessor[*block_index]
+            })
+            .or_else(|| (0..block_count).find(|block_index| component[*block_index] == usize::MAX))
+            .expect("an uncovered block exists while the loop condition holds");
+        roots.push(root);
+        assign(root, next_component, &mut component);
+        next_component += 1;
+    }
+    CfgComponents { roots, component }
+}
+
+/// Computes standard CFG dominator sets per component:
+/// `dominators[block][dominator]` is true when every path from the
+/// component root to `block` passes through `dominator`.
+fn compute_dominators(function: &MirFunction, components: &CfgComponents) -> Vec<Vec<bool>> {
     let block_count = function.blocks.len();
     if block_count == 0 {
         return Vec::new();
@@ -538,37 +603,30 @@ fn compute_dominators(function: &MirFunction) -> Vec<Vec<bool>> {
             }
         }
     }
-    let mut reachable = vec![false; block_count];
-    let mut stack = vec![0usize];
-    reachable[0] = true;
-    while let Some(block_index) = stack.pop() {
-        for successor in terminator_successors(&function.blocks[block_index].terminator) {
-            if successor < block_count && !reachable[successor] {
-                reachable[successor] = true;
-                stack.push(successor);
-            }
-        }
-    }
+    let mut is_root = vec![false; block_count];
     let mut dominators = vec![vec![false; block_count]; block_count];
-    dominators[0][0] = true;
-    for block_index in 1..block_count {
-        if reachable[block_index] {
-            dominators[block_index].fill(true);
-        }
-        dominators[block_index][block_index] = true;
+    for dominators_row in &mut dominators {
+        dominators_row.fill(true);
+    }
+    for &root in &components.roots {
+        is_root[root] = true;
+        dominators[root].fill(false);
+        dominators[root][root] = true;
     }
     loop {
         let mut changed = false;
-        for block_index in 1..block_count {
-            if !reachable[block_index] {
+        for block_index in 0..block_count {
+            if is_root[block_index] {
                 continue;
             }
-            let reachable_predecessors: Vec<usize> = predecessors[block_index]
+            let component_predecessors: Vec<usize> = predecessors[block_index]
                 .iter()
                 .copied()
-                .filter(|predecessor| reachable[*predecessor])
+                .filter(|predecessor| {
+                    components.component[*predecessor] == components.component[block_index]
+                })
                 .collect();
-            let mut next = if let Some((first, rest)) = reachable_predecessors.split_first() {
+            let mut next = if let Some((first, rest)) = component_predecessors.split_first() {
                 let mut set = dominators[*first].clone();
                 for predecessor in rest {
                     for dominator in 0..block_count {
@@ -598,12 +656,15 @@ fn iteration_entry_states(function: &MirFunction) -> Vec<HashMap<LocalId, Active
     if block_count == 0 {
         return Vec::new();
     }
-    let dominators = compute_dominators(function);
-    entries[0] = Some(HashMap::new());
+    let components = cfg_components(function);
+    let dominators = compute_dominators(function, &components);
     let mut queue = VecDeque::new();
-    queue.push_back(0usize);
     let mut queued = vec![false; block_count];
-    queued[0] = true;
+    for &root in &components.roots {
+        entries[root] = Some(HashMap::new());
+        queued[root] = true;
+        queue.push_back(root);
+    }
     while let Some(block_index) = queue.pop_front() {
         queued[block_index] = false;
         let Some(entry) = entries[block_index].clone() else {
@@ -633,7 +694,9 @@ fn iteration_entry_states(function: &MirFunction) -> Vec<HashMap<LocalId, Active
             _ => None,
         };
         for successor in terminator_successors(&block.terminator) {
-            if successor >= block_count || successor == 0 {
+            if successor >= block_count
+                || components.component[successor] != components.component[block_index]
+            {
                 continue;
             }
             let mut incoming = active.clone();
