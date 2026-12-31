@@ -929,13 +929,12 @@ int64_t yom_hash_int(int64_t value) {
 }
 
 int64_t yom_hash_string(const char *string) {
-    const unsigned char *bytes =
-        (const unsigned char *)(string == NULL ? "" : string);
+    const unsigned char *bytes = (const unsigned char *)string;
+    int64_t length = yom_string_len(string);
     uint64_t hash = 14695981039346656037ULL;
-    while (*bytes != 0) {
-        hash ^= (uint64_t)*bytes;
+    for (int64_t i = 0; i < length; i++) {
+        hash ^= (uint64_t)bytes[i];
         hash *= 1099511628211ULL;
-        bytes += 1;
     }
     int64_t result = 0;
     memcpy(&result, &hash, sizeof(result));
