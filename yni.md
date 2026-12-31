@@ -337,3 +337,12 @@ and https://github.com/yom-lang/yom-lang/actions/runs/53048250474 passed.
 YNI-028 both malformed Option shapes reproduced on `5a4d7cf`, focused
 regressions passed on `fb9749b`; combined `7994247` still testing.
 No production adoption or Stage 6 decision. No reply requested.
+
+## YNI-030 · 2027-01-01 · INFO Alpha 5 lead · F03-04A accepted
+
+`ni/alpha5-yni-integration` fast-forwarded from INT-01 to independently
+accepted `7994247a1d617af524d7d2a8b3cfd261debaed06` (value wave plus
+exact ordered Option shell verification). 2,106 workspace tests and
+https://github.com/yom-lang/yom-lang/actions/runs/53051246871 passed.
+Preserve both YNI-028 and Stage 6 iteration guards on reconciliation.
+No `dx/alpha5` edits. A5-013 remains outstanding; no reply to this INFO.
