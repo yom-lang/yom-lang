@@ -1215,6 +1215,63 @@ fn trait_contracts_allow_generic_trait_fields_in_concrete_impls() {
 }
 
 #[test]
+fn trait_contracts_allow_nested_generic_struct_fixed_fields() {
+    let source = concat!(
+        "struct Inner[T]:\n",
+        "    value: T\n",
+        "struct Outer[T]:\n",
+        "    tag: int\n",
+        "    item: T\n",
+        "trait Nested[T]:\n",
+        "    fn read(self, o: Outer[Inner[T]]) -> int\n",
+        "        requires o.tag >= 0\n",
+        "        ensures result >= o.tag\n",
+        "    fn pass(self, take o: Outer[Inner[T]]) -> Outer[Inner[T]]\n",
+        "        requires o.tag >= 0\n",
+        "        ensures result.tag >= 0\n",
+        "struct Reader:\n",
+        "    base: int\n",
+        "impl Nested[int] for Reader:\n",
+        "    fn read(self, o: Outer[Inner[int]]) -> int:\n",
+        "        return o.tag\n",
+        "    fn pass(self, take o: Outer[Inner[int]]) -> Outer[Inner[int]]:\n",
+        "        return o\n",
+        "struct Holder[U]:\n",
+        "    base: int\n",
+        "impl[U] Nested[U] for Holder[U]:\n",
+        "    fn read(self, o: Outer[Inner[U]]) -> int:\n",
+        "        return o.tag\n",
+        "    fn pass(self, take o: Outer[Inner[U]]) -> Outer[Inner[U]]:\n",
+        "        return o\n",
+        "trait FixedNested:\n",
+        "    fn read(self, o: Outer[Inner[int]]) -> int\n",
+        "        requires o.tag >= 0\n",
+        "        ensures result >= o.tag\n",
+        "struct Direct:\n",
+        "    base: int\n",
+        "impl FixedNested for Direct:\n",
+        "    fn read(self, o: Outer[Inner[int]]) -> int:\n",
+        "        return o.tag\n",
+        "fn main():\n",
+        "    let reader = Reader { base: 0 }\n",
+        "    let holder: Holder[int] = Holder { base: 0 }\n",
+        "    let direct = Direct { base: 0 }\n",
+        "    let o = Outer { tag: 1, item: Inner { value: 3 } }\n",
+        "    print(reader.read(o))\n",
+        "    print(holder.read(o))\n",
+        "    print(direct.read(o))\n",
+        "    let first = Outer { tag: 1, item: Inner { value: 3 } }\n",
+        "    print(reader.pass(move first).tag)\n",
+        "    let second = Outer { tag: 1, item: Inner { value: 3 } }\n",
+        "    print(holder.pass(move second).tag)\n",
+    );
+    assert_eq!(
+        run_parity("trait_contract_nested_generic_field", source),
+        "1\n1\n1\n1\n1\n"
+    );
+}
+
+#[test]
 fn trait_contracts_reject_dependent_generic_struct_fields_and_self_fields() {
     let dependent_param = checked(concat!(
         "struct Box[T]:\n",
@@ -1260,6 +1317,23 @@ fn trait_contracts_reject_dependent_generic_struct_fields_and_self_fields() {
         codes(&self_field).contains(&"E2032".to_owned()),
         "{:?}",
         self_field.diagnostics
+    );
+    let nested_dependent = checked(concat!(
+        "struct Inner[T]:\n",
+        "    value: T\n",
+        "struct Outer[T]:\n",
+        "    tag: int\n",
+        "    item: T\n",
+        "trait Band[T]:\n",
+        "    fn pick(self, o: Outer[Inner[T]]) -> int\n",
+        "        requires o.item.value > 0\n",
+        "fn main():\n",
+        "    print(0)\n",
+    ));
+    assert!(
+        codes(&nested_dependent).contains(&"E2032".to_owned()),
+        "{:?}",
+        nested_dependent.diagnostics
     );
 }
 

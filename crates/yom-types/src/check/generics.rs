@@ -949,8 +949,19 @@ impl<'m> TypeChecker<'_, 'm> {
         ty: &TypeExpr,
         declaration: &yom_ast::TraitDecl,
     ) -> Type {
+        self.trait_contract_type_for(ty, declaration).0
+    }
+
+    /// Returns the contract type and whether it is concrete enough to intern a
+    /// nominal layout; a preserved template argument is not an error but is
+    /// still trait-dependent, so enclosing templates must also stay uninterned.
+    fn trait_contract_type_for(
+        &mut self,
+        ty: &TypeExpr,
+        declaration: &yom_ast::TraitDecl,
+    ) -> (Type, bool) {
         if ty.array.is_some() {
-            return Type::Error;
+            return (Type::Error, false);
         }
         if ty.name.name == "Self"
             || declaration
@@ -958,39 +969,44 @@ impl<'m> TypeChecker<'_, 'm> {
                 .iter()
                 .any(|param| param.name == ty.name.name)
         {
-            return Type::Error;
+            return (Type::Error, false);
         }
         if let Some(&symbol) = self.struct_symbols.get(&ty.name.name) {
             let Some(&decl) = self.struct_templates.get(&symbol) else {
-                return Type::Struct(symbol);
+                return (Type::Struct(symbol), true);
             };
             let args = ty.type_args.as_deref().unwrap_or_default();
             if args.len() != decl.type_params.len() {
-                return Type::Error;
+                return (Type::Error, false);
             }
             let mut types = Vec::with_capacity(args.len());
             let mut concrete = true;
             for arg in args {
-                let resolved = self.trait_contract_type(arg, declaration);
-                concrete &= !resolved.is_error();
+                let (resolved, arg_concrete) = self.trait_contract_type_for(arg, declaration);
+                concrete &= arg_concrete && !resolved.is_error();
                 types.push((resolved, arg.span));
             }
             if concrete {
-                return self.intern_nominal(symbol, types, ty.span);
+                let resolved = self.intern_nominal(symbol, types, ty.span);
+                let concrete = !resolved.is_error();
+                return (resolved, concrete);
             }
-            return Type::Struct(symbol);
+            return (Type::Struct(symbol), false);
         }
         if let Some(&symbol) = self.enum_symbols.get(&ty.name.name) {
             return if self.enum_templates.contains_key(&symbol) {
-                Type::Error
+                (Type::Error, false)
             } else {
-                Type::Enum(symbol)
+                (Type::Enum(symbol), true)
             };
         }
         if let Some(primitive) = Primitive::from_name(&ty.name.name) {
-            return Type::Primitive(primitive);
+            return (Type::Primitive(primitive), true);
         }
-        sealed_type_from_name(&ty.name.name).unwrap_or(Type::Error)
+        match sealed_type_from_name(&ty.name.name) {
+            Some(ty) => (ty, true),
+            None => (Type::Error, false),
+        }
     }
 
     // Only operations independent of the substitution are available before
