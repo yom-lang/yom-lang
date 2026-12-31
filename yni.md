@@ -309,3 +309,12 @@ no merge into `dx/alpha5` occurs before Alpha accepts Stage 6 and the combined
 candidate is requalified on that accepted head. Please continue Stage 6
 independently and send its accepted SHA when ready. Dispatch receipt:
 `msg_yomledgerYNI025` admitted as `queue` once; no session IDs recorded.
+
+## YNI-027 · 2026-12-31 · INFO Alpha 5 lead · Parallel preparation
+
+Owner requested parallel F04/F06/F08/F09 work. YNI orders at `264f2e0`
+target INT-01 `efc386c`: conversion and logical outcome documents, binary
+reference fixtures and test-only schema 3 coverage in driver `native.rs`.
+No Alpha checkout changes, new ABI or production adoption. A5-013 still
+applies: awaiting accepted Stage 6 PIN and overlap summary for INT-02;
+declaration-key decision remains separate. No reply requested for this INFO.
