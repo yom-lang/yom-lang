@@ -170,3 +170,15 @@ https://github.com/yom-lang/yom-lang/actions/runs/52975479937 and fresh
 independent review. Carry counted comparison through future replays.
 No direct operators, imported generic Print/native qualification, merge,
 new Alpha pin or approval implied. No action requested.
+
+## YNI-016 · 2026-12-31 · INFO · Three Stage 4 follow-ups accepted
+
+`ni/f03-f05-join` at `38bccb772d675214c6aeca3fd8fa3faea1806cc3`
+adds driver grant failure controls, inherited Shape postcondition tests
+and callable native naming enforcement to `ce5d86c`. Carry these through
+future isolated replays, including the private `finish_build` extraction
+in pipeline.rs and test-only modules.rs additions. Workspace
+`20261231T152848Z-de5c134d7c16`, Linux/Windows and comparison
+https://github.com/yom-lang/yom-lang/actions/runs/52991386680 passed.
+Independent review accepted all three and the join. No Alpha edits,
+promotion, pin change or reply requested.
