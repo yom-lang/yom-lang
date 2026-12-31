@@ -1,10 +1,13 @@
 {
-  "id":"F12-01","status":"ready","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
-  "specifications":["foundation/F12.md"],
-  "scope":"Lane E design only. Map actual build recipes to CRT and archive qualification checks.",
+  "id":"F12-01","title":"CRT and multi-archive qualification design","status":"pending","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "specifications":["planning/native/foundation/execution.md","planning/native/foundation/F12.md","docs/ADR-034.md","docs/ADR-035.md","docs/ADR-036.md","docs/ADR-037.md","docs/ADR-038.md"],
+  "scope":["E: ni/yni design for preparation, link and distribution gates."],
+  "out_of_scope":["Changing flags, publishing archives, new integrations."],
   "allowed_files":["planning/native/foundation/portability.md"],
-  "inputs":["native-lab/{png,zlib,http_body}/check.py","crates/yom-driver/src/linker.rs",".agents/skills/yom-yni/qualification.md"],
-  "acceptance_criteria":"12a/b expected directives, private code/data collision cases, exact preparation and clean consumer separation. Distinguish source flags from measured objects.",
-  "validation_commands":["Independent source and prior CI evidence review."],
-  "rollback":"Withdraw proposal; no flags changed."
+  "inputs":["native-lab/{png,zlib,http_body,bytecount}/check.py","native-lab/http_body/{Cargo.toml,Cargo.lock,src/lib.rs,src/provider.rs}","native-lab/bytecount/provider.rs","native-lab/sdk/yni/generate.py","crates/yom-driver/src/{native,linker}.rs",".agents/skills/yom-yni/qualification.md"],
+  "deliverables":["portability.md: distinguish recipe flags, expected directives and measured objects; specify architecture, runtime, allocator, panic, libraries, provenance and private defined/unresolved code/data checks."],
+  "fixtures":["12a: PNG + standalone zlib + http_body must run in both manifest orders; http_body + bytecount Rust staticlib deterministic or explicit pre-link incompatibility in either order; clean offline archive consumer, zero preparation.","12b: private code/data collision including z_errmsg, wrong CRT, cycle, wrong target, post-validation tamper, path escape, missing notice."],
+  "acceptance_criteria":["Map each vector to exact checks, expected outcome and responsible gate, name both collision owners. No reliance on link order or inference of Rust compatibility from C flags."],
+  "validation_commands":["Independent desk review against named recipes, archive checks and Actions run 52858371823; identify unmeasured properties."],
+  "rollback":"Withdraw design before flag changes."
 }

@@ -1,10 +1,13 @@
 {
-  "id":"F02-01","status":"ready","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
-  "specifications":["foundation/F02.md","foundation/F03.md","foundation/F05.md","../../docs/ADR-032.md","../../docs/ADR-039.md"],
-  "scope":"Lane C design only. Reconcile Alpha 5 module merge with public identity, loan/drop and inherited clause requirements.",
+  "id":"F02-01","title":"Reconcile project identity with native verification","status":"pending","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "specifications":["planning/native/foundation/execution.md","planning/native/foundation/F02.md","planning/native/foundation/F03.md","planning/native/foundation/F05.md","docs/ADR-032.md","docs/ADR-039.md"],
+  "scope":["C: design one ni/yni integration path for project identity, grants, loans, drops and clauses."],
+  "out_of_scope":["Branch merge, production edits, claims of integrated acceptance."],
   "allowed_files":["planning/native/foundation/identity.md"],
-  "inputs":["1918f5d driver module merge and tests","62c56ff driver pipeline, verifier and HIR"],
-  "acceptance_criteria":"Locate conflict and propose single integration path. Map 02a-e, 03b-c, 05a-c to preserved vs missing behavior. Include independent nominal and ownership counterexamples. No branch merge.",
-  "validation_commands":["git merge-tree --write-tree --name-only 1918f5d 62c56ff","Independent source and fixture review"],
+  "inputs":["Both pins, brace expansion: crates/yom-driver/src/{modules,pipeline}.rs, crates/yom-{resolve/src/resolve,types/src/check,hir/src/lower,ownership/src/lib,mir/src/lower,mir/src/verify}.rs, crates/yom-driver/tests/{project_modules,borrows,cleanup_edges,result_contracts,contracts,generics}.rs","1918f5d: crates/yom-driver/src/program.rs and crates/yom-driver/tests/project_traits.rs","62c56ff: crates/yom-driver/src/native.rs, crates/yom-driver/tests/native_packages.rs and crates/yom-mir/tests/foreign_calls.rs"],
+  "deliverables":["identity.md: locate public_exports conflict, trace merge_project remapping, native vs bundled external targets and typed grants through VerifiedMir."],
+  "fixtures":["02a-e, 03a-e, 05a-d in named specifications; reject same-layout foreign nominal substitution, forged Copy and move during live loan; only active outcome checked and destroyed once."],
+  "acceptance_criteria":["For every ID map preserved vs missing behavior at each pin to source, positive and adversarial case, oracle and future integration gate. Include loops, dead blocks, inactive variants, every cleanup edge and generic Ok/Err clause forwarding."],
+  "validation_commands":["git merge-tree --write-tree --name-only 1918f5d 62c56ff","Independent source review: trace each matrix row and counterexample; conflict simulation alone is insufficient."],
   "rollback":"Withdraw proposal; preserve both branches."
 }

@@ -1,10 +1,13 @@
 {
-  "id":"F12-04","status":"ready","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
-  "specifications":["foundation/F12.md","foundation/F09.md"],
-  "scope":"Lane F design only. Full PNG instrumentation and failure injection protocol independent of normal archives.",
+  "id":"F12-04","title":"Instrumented PNG stack and fault injection protocol","status":"pending","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "specifications":["planning/native/foundation/execution.md","planning/native/foundation/F12.md","planning/native/foundation/F09.md"],
+  "scope":["F: ni/yni design for isolated full-stack instrumentation and failure accounting."],
+  "out_of_scope":["Build or provider edits, replacement of normal archive qualification."],
   "allowed_files":["planning/native/foundation/instrumentation.md"],
-  "inputs":["native-lab/png/check.py","native-lab/png/provider.c","native-lab/png/probe.c"],
-  "acceptance_criteria":"12c per-object coverage evidence, clean build isolation, acquisition and conversion failure oracle and platform limitations.",
-  "validation_commands":["Independent source review against actual build inputs and cleanup paths."],
+  "inputs":["native-lab/png/{check.py,provider.c,provider.h,probe.c,png.json}","native-lab/sdk/yni/generate.py -> generated/adapter.c","native-lab/png/check.py: upstream(work), LIBPNG_SOURCES and ZLIB_SOURCES, compile_archive, prepare"],
+  "deliverables":["instrumentation.md: specify fresh roots, per-object source/flags/compile log and final link evidence for both upstream lists, provider, adapter and probe. Retain normal archive-only run."],
+  "fixtures":["12c: 200 or more valid/corrupt pairs; inject state, read struct and info allocation failure, contained longjmp, invalid conversion and repeated cleanup."],
+  "acceptance_criteria":["Give exact per-path provider counters, statuses, publication and release oracle. Require Linux sanitizer runtime and leak checks, zero invalid accesses/leaks; incomplete instrumentation inconclusive. Specify supported Windows memory diagnostics and limitations."],
+  "validation_commands":["Independent desk review: enumerate all compile inputs and trace each injected failure through actual provider and adapter cleanup."],
   "rollback":"Withdraw protocol before instrumentation changes."
 }

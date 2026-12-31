@@ -1,10 +1,13 @@
 {
-  "id":"F08-01","status":"ready","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
-  "specifications":["foundation/F08.md","foundation/F10.md"],
-  "scope":"Lane D design only. Keyword and editor expectation matrix before SDK changes.",
+  "id":"F08-01","title":"Public names and editor query expectations","status":"pending","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "specifications":["planning/native/foundation/execution.md","planning/native/foundation/F08.md","planning/native/foundation/F10.md"],
+  "scope":["D: design keyword and editor parity matrix on ni/yni."],
+  "out_of_scope":["Production edits, baseline promotion, descriptor version changes."],
   "allowed_files":["planning/native/foundation/names.md"],
-  "inputs":["Both lexer keyword tables","native-lab/sdk/yni/generate.py","driver native and editor loaders"],
-  "acceptance_criteria":"Inventory hard and contextual names, separate provider naming, direct and transitive query outcomes and 08a/10a-c negative controls. No production edits.",
-  "validation_commands":["Independent comparison against lexer, SDK and descriptor paths."],
+  "inputs":["62c56ff and 1918f5d: crates/yom-lexer/src/token.rs, crates/yom-driver/src/{modules,editor,pipeline}.rs, crates/yom-driver/tests/{editor,project_modules}.rs","62c56ff only: native-lab/sdk/yni/{generate,check}.py, crates/yom-driver/src/native.rs, crates/yom-driver/tests/native_packages.rs"],
+  "deliverables":["names.md: compare hard/contextual names including trait/impl/extends, SDK and descriptor policy; define deterministic C/Rust provider spelling separately from public names."],
+  "fixtures":["08a: requires/test/import rejected, ok callable; legacy incompatibility explicit, no public renaming, reordered keys byte-identical, invalid input publishes nothing.","10a-c: direct and transitive F09 query, unsaved second argument, corrected text, changed result, absent binary, bad digest/version, escape, absent manifest, cancellation, print before native call."],
+  "acceptance_criteria":["Specify fixed outcomes per fixture for CLI and editor, ordered signatures and related spans, one error then cleared, distinct metadata/artifact states, no stale signatures, digest blocks build, zero provider/tool invocation in queries, no interpreter output and exact native effects."],
+  "validation_commands":["Independent source review: compare both lexer tables and trace every vector through generator, descriptor and query loaders."],
   "rollback":"Withdraw matrix without changing baseline."
 }
