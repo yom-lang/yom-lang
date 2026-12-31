@@ -18,8 +18,8 @@ Linux: upstream `-O2` batch, locals `-Wall -Wextra -Werror`, `ar rcs`,
 plain `cc probe.o archive -lm`). The existing Linux ASan run
 (`interop`, case 39) compiles **only `probe.c`** with
 `-fsanitize=address -g` and links that probe to the normal archive.
-Loads/stores inside the 24 upstream objects, `provider.o` and
-`adapter.o` are therefore not instrumented, and no provider counter
+Loads/stores inside the 26 archived objects (24 upstream,
+`provider.o`, `adapter.o`) are therefore not instrumented, and no provider counter
 exists. Structure labels below are for this protocol: oracle-counter
 deltas (exact per §7) are marked **O**; recorded-only diagnostics,
 whose exact values are libpng-internal (chunking, buffering, warning
@@ -42,9 +42,12 @@ calls would be false precision.
 3. Verdicts compose, never substitute:
    12c **PASS** = normal run PASS **and** instrumented protocol
    complete PASS. Missing/failed per-object logs, a missing sanitizer
-   preflight (§4.4), a missing counter record, zero selected cases, or
-   a short stress count = **INCONCLUSIVE** (recorded separately from
-   the normal result). A sanitizer report, counter/status/publication
+   preflight (§4.4), a missing counter record, a short stress count,
+   or **zero selected cases** = **INCONCLUSIVE** (blocking; recorded
+   separately from the normal result). Selection must be nonzero —
+   a nonzero selected count is necessary for any PASS (§7.1, §10) —
+   and zero selection is inconclusive in every section and in the
+   report summary, never a pass and never a silent fail-by-absence. A sanitizer report, counter/status/publication
    mismatch, or non-zero live delta on a completed case = **FAIL**
    with the case retained. A pass of the partial (probe-only) ASan run
    remains what it was: leak/stress evidence, not 12c evidence.
@@ -96,8 +99,11 @@ calls would be false precision.
 ### 4.1 Translation-unit inventory (every object logged)
 
 24 upstream TUs from §3.2, plus `provider.c`, `generated/adapter.c`,
-`probe.c` (28 objects), plus the adapter-only stub TU of §6 in its
-separate binary. No other TU may enter either binary.
+`probe.c` — **27 objects including probe, of which 26 are archived**
+(all except `probe.o`, §4.3). The adapter-only stub TU of §6 is a
+separate diagnostic binary outside this 27-object count and is never
+archived into `libyni_png_instr.a`; its own object is logged with the
+stub link (§6). No other TU may enter either binary.
 
 ### 4.2 Flags (frozen; deviation from normal is diagnostic-only)
 
@@ -127,9 +133,10 @@ stdout/stderr log file, source sha256, object sha256.
 
 ### 4.3 Archive and links (final-link evidence)
 
-- `ar rcsD libyni_png_instr.a` over the 26 objects in normal
-  `compile_archive` order (libpng list, zlib list, `provider`,
-  `adapter`); `probe.o` is not archived. Record archive sha256 and
+- `ar rcsD libyni_png_instr.a` over the 26 archived objects (of the
+  27 compiled including probe) in normal `compile_archive` order
+  (libpng list, zlib list, `provider`, `adapter`); `probe.o` is not
+  archived. Record archive sha256 and
   `nm -g` log; assert: `yni3_png_v1_decode/dimensions/encode` present
   exactly once, no unprefixed zlib symbols (`inflate`, `deflate`,
   `compress`, `compress2`, `crc32`, `adler32`, `zlibVersion`,
@@ -268,7 +275,7 @@ case inconclusive. The harness, not the probe, holds the expected
 tables of §7 (probe internal checks stay limited to the existing
 sentinel protocol, codes 94/95, and its mode codes).
 
-## 7. Fixtures (all under ASan/LSan/UBSan env of §4.4)
+## 7. Fixtures (Linux: all under ASan/LSan/UBSan env of §4.4; Windows per §9)
 
 Status/publication/release shorthand: provider status maps through
 §6 (0→publish, 1→1, 2→2, 3/other→3, no publish). "Unpublished" =
@@ -301,7 +308,9 @@ the path classes: precheck rejection (`bad_sig`, `empty`):
 rejection (`huge100000`, `maxdim` decode): success-prefix delta with
 `published=0, cleanup=1, destroy=1, error_calls=0`, status 2;
 all other failures: §7.3 class. The harness records the selected
-case count; zero selected fails the gate.
+case count; selection must be nonzero, and **zero selected =
+INCONCLUSIVE** (blocking, §2/§10) — the same verdict in this
+section, §2 and the report summary, never a pass.
 
 ### 7.2 Allocation injection (12c-ALLOC-*)
 
@@ -453,7 +462,7 @@ instead of it, CREATE path); every path that created a struct calls
 destroy exactly once (cleanup **or** the INFO early branch, never
 both — `cleanup_exits` at most 1 per call, exactly 1 iff the shared
 cleanup was entered). `live_blocks==0` quiescent, checked by
-snapshot, by LSan at process exit, and (stub binary) by ASan alone
+snapshot, by LSan at process exit (Linux; Windows per §9), and (stub binary) by ASan alone
 with stub counters — three statements, three scopes; none is
 substituted for another. Zero Yom-level
 `live_allocations` delta in the normal consumer (§2) is retained
@@ -472,34 +481,68 @@ status, publication and `live_blocks` oracles. Counter evidence is
 portable C and does not depend on sanitizer availability.
 
 Memory-error instrumentation on Windows is preflight-gated, never
-assumed: compile the §4.4 mini-programs with
-`/fsanitize=address`; only if the toolchain accepts them **and**
-each defect is caught with a nonzero exit may the same tables run
-in an MSVC-ASan build, and then the CRT mode actually used must be
-recorded as a diagnostic deviation (normal evidence stays `/MT` per
-F12-01 lane E, whose CRT decisions this protocol does not pre-empt).
-Explicit limitations, recorded in the report either way: MSVC ASan
-has no LSan-equivalent leak verdict (leak oracle on Windows is
-`live_blocks==0` plus, in a `_DEBUG` CRT diagnostic build only,
-`_CrtDumpMemoryLeaks` clean at exit — a build whose CRT differs
-from `/MT` and is labelled as such); there is no UBSan on MSVC;
-PageHeap/Application Verifier are **not** required (runner setup
-cost) and crashes are detected only as unexpected exit codes.
-If the MSVC-ASan preflight fails, the Windows memory-error
-sub-verdict is **INCONCLUSIVE/NOT RUN** with that limitation stated;
-it does not block the Linux gate, and it never upgrades the Windows
-counter pass into a memory-safety pass.
+assumed, and the gate is narrow: the **only supported Windows ASan
+preflight control is the heap-overflow mini-program** (write past a
+16-byte allocation, §4.4 style) compiled with `/fsanitize=address`
+— require a nonzero exit and an `AddressSanitizer` report. Only if
+that single control is accepted and caught may the same tables run
+in an MSVC-ASan build, recording the CRT mode actually used as a
+diagnostic deviation (normal evidence stays `/MT` per F12-01 lane
+E, whose CRT decisions this protocol does not pre-empt). The other
+two §4.4 controls are **NOT RUN on Windows** and must be recorded
+as NOT RUN, not omitted and not passed: the unreachable-leak
+control is unsupported because MSVC ASan has no LSan-equivalent
+leak verdict, and the signed-overflow control is unsupported
+because MSVC has no UBSan. No Windows claim may cite LSan or UBSan
+evidence.
+
+Leak/release evidence on Windows is therefore independent of ASan:
+the instrumented allocator's `live_blocks==0` at every quiescent
+snapshot (§5.4, §8) is the required Windows oracle, applies
+whether or not the ASan preflight passes, and is never replaced by
+a sanitizer claim. CRT leak evidence is **optional and
+supplementary** only: a `_DEBUG` CRT diagnostic build may dump
+`_CrtDumpMemoryLeaks` at exit (its CRT differs from `/MT` and must
+be labelled as such); if run, a leak report fails that
+supplementary evidence and a clean dump credits only the
+supplement, and if not run it is recorded `crt_leak=NOT_RUN`
+(optional) without by itself making the Windows verdict
+inconclusive. PageHeap/Application Verifier are **not** required
+(runner setup cost); crashes are detected only as unexpected exit
+codes.
+
+Missing **supported** checks are **INCONCLUSIVE** (blocking for
+that sub-verdict): (i) incomplete or missing §7 counter/status/
+publication/`live_blocks` tables make the Windows counter
+sub-verdict INCONCLUSIVE; (ii) a missing or failed heap-overflow
+preflight makes any Windows ASan memory-error sub-verdict
+**INCONCLUSIVE/NOT RUN**. LSan, UBSan and the optional CRT check
+are NOT RUN by design above and are not "missing supported
+checks" — they neither pass nor block, they limit the scope of
+any Windows claim. A Windows counter or ASan result never upgrades
+into a Linux sanitizer pass, and no Windows sub-verdict blocks the
+Linux gate.
 
 ## 10. Report format and twin-root rule
 
 One canonical JSON report per root (UTF-8, sorted keys, LF):
 `protocol_version=1, host, compiler{version_text}, roots{normalized},
 sources[]` (§3 digests), `objects[]` §4.2 fields per TU,
-`archive{path,sha256,symbol_log}`, `links[]`, `preflight{…}`,
+`archive{path,sha256,symbol_log}`, `links[]`,
+`preflight{linux:{heap_overflow,leak,ubsan}, windows:{heap_overflow,
+lsan:NOT_RUN, ubsan:NOT_RUN, crt_leak:OPTIONAL}}` (§9),
 `cases[]` = `{id, op, stage, argv, exit, sanitizer_clean,
 delta1…, delta2…, expected{status,published}, result}` for every
-§7 case (zero cases selected = fail), and `summary{counts by
-result}`. Normalization for comparison replaces the root path with
+§7 case, and
+`summary{selected, pass, fail, inconclusive, verdict}`.
+Summary rule (same in §2, §7.1 and here): selection must be
+nonzero; **zero cases selected = verdict INCONCLUSIVE**
+(blocking), regardless of the fail count. For a nonempty selection,
+any failed case yields FAIL; otherwise an incomplete inventory, missing
+required evidence or any inconclusive case yields INCONCLUSIVE.
+PASS requires all required checks and `pass=selected>0`, with
+`fail=inconclusive=0`. Exit 0 for PASS, 1 for FAIL, 2 for INCONCLUSIVE.
+Normalization for comparison replaces the root path with
 `<ROOT>` and host separators; nothing else is normalized away.
 Twin rule: on Linux the two roots' reports must be byte-equal after
 normalization including object/archive sha256 (prefix maps §4.2);
@@ -531,7 +574,8 @@ to run evidence: (a) UBSan cleanliness of the pinned upstream under
 §4.2 flags (gate will reveal; no waiver by suppression); (b) the
 two ACTIVE first-allocation traces of §7.2 (mismatch = inconclusive
 + Lead amendment, §7.2); (c) exact R-field values (twin rule only);
-(d) Windows ASan/CRT-diagnostic availability (§9 preflight);
+(d) Windows ASan heap-overflow preflight availability — LSan and
+UBSan are NOT RUN on Windows by design, CRT leak evidence optional (§9);
 (e) extracted zlib header set pinning (§3.2); (f) report retention
 mechanism (§10). The implementation JSON must allowlist at minimum:
 `native-lab/png/check.py`, `native-lab/png/provider.c`,
