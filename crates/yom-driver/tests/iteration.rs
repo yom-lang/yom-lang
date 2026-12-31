@@ -118,6 +118,22 @@ fn range_for_prints_ascending_values() {
 }
 
 #[test]
+fn range_binding_is_an_owned_copy_value() {
+    let source = concat!(
+        "fn consume(take n: int) -> int:\n",
+        "    return n\n",
+        "fn main():\n",
+        "    var total = 0\n",
+        "    for i in 0..4:\n",
+        "        let alias = i\n",
+        "        total += consume(move alias)\n",
+        "        total += consume(move i)\n",
+        "    print(total)\n",
+    );
+    assert_eq!(run_parity("range_owned", source), "12\n");
+}
+
+#[test]
 fn list_read_and_mut_iteration_work() {
     let source = concat!(
         "struct Counter:\n",

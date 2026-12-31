@@ -2417,7 +2417,8 @@ impl<'a> FunctionLowerer<'a> {
                 let Some(end_operand) = self.lower_expr(end)? else {
                     return Err(self.internal(span, "void range end"));
                 };
-                let cursor = self.add_local(*ty, name, Some(span), LocalFlags::local(true));
+                let cursor =
+                    self.add_local(*ty, "$for_cursor", Some(span), LocalFlags::local(true));
                 self.emit(
                     InstructionKind::Copy {
                         dest: cursor,
@@ -2434,8 +2435,9 @@ impl<'a> FunctionLowerer<'a> {
                     },
                     span,
                 );
+                let binding = self.add_local(*ty, name, Some(span), LocalFlags::local(false));
                 self.emit_drop_temps(span);
-                self.symbols.insert(symbol, cursor);
+                self.symbols.insert(symbol, binding);
                 let head = self.new_block(span);
                 let body_block = self.new_block(span);
                 let back_check = self.new_block(span);
@@ -2469,6 +2471,13 @@ impl<'a> FunctionLowerer<'a> {
                     span,
                 );
                 self.set_current(body_block);
+                self.emit(
+                    InstructionKind::Copy {
+                        dest: binding,
+                        source: Operand::Local(cursor),
+                    },
+                    span,
+                );
                 let scope_depth = self.scopes.len();
                 self.loops.push(LoopTargets {
                     break_block: exit_check,

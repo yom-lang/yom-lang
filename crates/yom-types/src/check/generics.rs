@@ -2056,7 +2056,7 @@ impl<'m> TypeChecker<'_, 'm> {
             self.local_types.insert(binding_symbol, ty);
             self.info.record_symbol(binding_symbol, ty);
         }
-        let access = if move_source {
+        let access = if move_source || kind == ForSourceKind::Range {
             LoopBindingAccess::Owned
         } else if binding_mutable {
             LoopBindingAccess::Mut
