@@ -1035,3 +1035,121 @@ fn entry_tests_can_use_a_local_dependency() {
     assert_eq!(report.passed, 1);
     assert_eq!(report.failed, 0);
 }
+
+// F02-03A 02b/02e (shadow + reorder portion): two facade paths to the
+// one `model.Size` declaration interchange, while an equal-shaped
+// `other.Size` and the app's own local `Size` stay distinct nominal
+// types. `left` reaches `model` by a relative dependency path and
+// `right` by the canonical absolute path; reversing import and
+// dependency order under a different root must not change identity.
+fn write_public_nominal_project(
+    root: &TempDir,
+    reversed: bool,
+    include_other: bool,
+    argument: &str,
+) -> PathBuf {
+    root.write("model/yom.toml", &library_manifest("model"));
+    root.write("model/src/lib.yom", "pub struct Size:\n    width: int\n");
+    root.write("other/yom.toml", &library_manifest("other"));
+    root.write("other/src/lib.yom", "pub struct Size:\n    width: int\n");
+    root.write(
+        "left/yom.toml",
+        &(library_manifest("left") + "\n[dependencies]\nmodel = { path = \"../model\" }\n"),
+    );
+    root.write(
+        "left/src/lib.yom",
+        "import model\n\npub fn make() -> model.Size:\n    return model.Size { width: 7 }\n",
+    );
+    let model_absolute = root.join("model").to_string_lossy().replace('\\', "/");
+    root.write(
+        "right/yom.toml",
+        &format!(
+            "{}\n[dependencies]\nmodel = {{ path = \"{model_absolute}\" }}\n",
+            library_manifest("right")
+        ),
+    );
+    root.write(
+        "right/src/lib.yom",
+        "import model\n\npub fn width(s: model.Size) -> int:\n    return s.width\n",
+    );
+    let mut dependencies = vec![("left", "../left"), ("right", "../right")];
+    if include_other {
+        dependencies.push(("other", "../other"));
+    }
+    if reversed {
+        dependencies.reverse();
+    }
+    let dependency_lines: String = dependencies
+        .iter()
+        .map(|(name, path)| format!("{name} = {{ path = \"{path}\" }}\n"))
+        .collect();
+    let imports: String = dependencies
+        .iter()
+        .map(|(name, _)| format!("import {name}\n"))
+        .collect();
+    root.write(
+        "app/yom.toml",
+        &format!(
+            "{}\n[dependencies]\n{dependency_lines}",
+            library_manifest("app")
+        ),
+    );
+    root.write(
+        "app/src/lib.yom",
+        &format!(
+            "{imports}\nstruct Size:\n    width: int\n\nfn main():\n    print(right.width({argument}))\n"
+        ),
+    )
+}
+
+#[test]
+fn public_nominal_02b_diamond_identity_both_orders() {
+    for reversed in [false, true] {
+        let root = TempDir::new("public-nominal-02b");
+        let app = write_public_nominal_project(&root, reversed, false, "left.make()");
+        let checked = check_file(&app);
+        assert!(!checked.internal, "{:?}", checked.diagnostics);
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+        assert_eq!(
+            checked.sources.len(),
+            4,
+            "app plus left plus right plus the one shared model"
+        );
+        let executable = root.join(&executable_name("program"));
+        let built = build_file(&app, &executable);
+        assert!(!built.internal, "{:?}", built.diagnostics);
+        assert_eq!(built.artifact.as_deref(), Some(executable.as_path()));
+        let output = Command::new(&executable).output().expect("native runs");
+        assert_eq!(output.status.code(), Some(0), "{:?}", output.status);
+        assert_eq!(String::from_utf8(output.stdout).expect("utf8"), "7\n");
+        assert!(output.stderr.is_empty());
+    }
+}
+
+#[test]
+fn public_nominal_02b_shadow_and_reorder_mismatches() {
+    for reversed in [false, true] {
+        for (argument, include_other, found) in [
+            ("other.Size { width: 7 }", true, "other.Size"),
+            ("Size { width: 7 }", false, "Size"),
+        ] {
+            let root = TempDir::new("public-nominal-02b-shadow");
+            let app = write_public_nominal_project(&root, reversed, include_other, argument);
+            let app_text = fs::read_to_string(&app).expect("app source");
+            let executable = root.join(&executable_name("program"));
+            let built = build_file(&app, &executable);
+            assert!(!built.internal, "{argument}: {:?}", built.diagnostics);
+            assert_eq!(built.artifact, None, "{argument}: no artifact");
+            assert!(!executable.exists(), "{argument}: no executable file");
+            assert_eq!(built.diagnostics.len(), 1, "{argument}: {:?}", built.diagnostics);
+            let diagnostic = &built.diagnostics[0];
+            assert_eq!(diagnostic.code, DiagnosticCode::TYPE_MISMATCH, "{argument}");
+            assert_eq!(
+                diagnostic.message,
+                format!("expected `model.Size`, found `{found}`"),
+                "{argument}"
+            );
+            assert_eq!(span_text(&app_text, diagnostic), argument, "{argument}");
+        }
+    }
+}

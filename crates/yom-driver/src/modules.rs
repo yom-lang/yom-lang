@@ -4514,6 +4514,221 @@ mod tests {
     fn inherited_area_provenance_generic_negative() {
         assert_inherited_area_case("generic-negative", "arithmetic.measure(p)", "-3", true);
     }
+
+    // F02-03A 02a: one public `Result[Image, ImageError]` value travels
+    // model -> facade -> app with one declaration identity, on both the
+    // interpreter and native backends. The printed live-allocation
+    // deltas around each `show` call must be zero; the exact physical
+    // allocator deltas across `show(true)` are predicted at 4 alloc /
+    // 4 free (buffer handle + storage, Image, Result) and asserted in
+    // the program itself so the specified stdout stays exact.
+    const PUBLIC_NOMINAL_MODEL_SOURCE: &str = concat!(
+        "pub struct Image:\n",
+        "    width: int\n",
+        "    pixels: buffer\n\n",
+        "pub enum ImageError:\n",
+        "    Invalid\n\n",
+        "pub fn load(valid: bool) -> Result[Image, ImageError]:\n",
+        "    if valid:\n",
+        "        let bytes = buffer_new()\n",
+        "        let zero: u8 = 0\n",
+        "        let high: u8 = 255\n",
+        "        buffer_push(bytes, zero)\n",
+        "        buffer_push(bytes, high)\n",
+        "        return Result.Ok(Image { width: 2, pixels: bytes })\n",
+        "    return Result.Err(ImageError.Invalid)\n",
+    );
+
+    const PUBLIC_NOMINAL_FACADE_SOURCE: &str = concat!(
+        "import model\n\n",
+        "pub fn load(valid: bool) -> Result[model.Image, model.ImageError]:\n",
+        "    return model.load(valid)\n",
+    );
+
+    fn public_nominal_manifest(name: &str, dependencies: &str) -> String {
+        let mut text = format!(
+            "schema_version = 1\n\n[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\
+             entry = \"src/lib.yom\"\n"
+        );
+        if !dependencies.is_empty() {
+            text.push_str(&format!("\n[dependencies]\n{dependencies}"));
+        }
+        text
+    }
+
+    static PUBLIC_NOMINAL_COUNTER: std::sync::atomic::AtomicU64 =
+        std::sync::atomic::AtomicU64::new(0);
+
+    struct PublicNominalProject {
+        root: std::path::PathBuf,
+        app_source: std::path::PathBuf,
+    }
+
+    impl PublicNominalProject {
+        fn new(label: &str, app_source_text: &str) -> Self {
+            use std::sync::atomic::Ordering;
+
+            let counter = PUBLIC_NOMINAL_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let root = std::env::temp_dir().join(format!(
+                "yom-driver-modules-public-nominal-{label}-{}-{counter}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).expect("temp project creates");
+            let app_source = root.join("app/src/lib.yom");
+            let project = Self { root, app_source };
+            project.write("model/yom.toml", &public_nominal_manifest("model", ""));
+            project.write("model/src/lib.yom", PUBLIC_NOMINAL_MODEL_SOURCE);
+            project.write(
+                "facade/yom.toml",
+                &public_nominal_manifest("facade", "model = { path = \"../model\" }\n"),
+            );
+            project.write("facade/src/lib.yom", PUBLIC_NOMINAL_FACADE_SOURCE);
+            project.write(
+                "app/yom.toml",
+                &public_nominal_manifest(
+                    "app",
+                    "model = { path = \"../model\" }\nfacade = { path = \"../facade\" }\n",
+                ),
+            );
+            project.write("app/src/lib.yom", app_source_text);
+            project
+        }
+
+        fn write(&self, relative: &str, text: &str) {
+            let path = self.root.join(relative);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("temp project parent creates");
+            }
+            std::fs::write(&path, text).expect("fixture writes");
+        }
+    }
+
+    impl Drop for PublicNominalProject {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn public_nominal_02a_public_result_identity_both_backends() {
+        use std::process::Command;
+
+        use crate::pipeline::{analyze_path, build_file};
+        use yom_mir::{ExecutionOutcome, Interpreter};
+
+        let project = PublicNominalProject::new(
+            "02a",
+            concat!(
+                "import model\n",
+                "import facade\n\n",
+                "fn show(valid: bool):\n",
+                "    let outcome: Result[model.Image, model.ImageError] = facade.load(valid)\n",
+                "    match outcome:\n",
+                "        case Result.Ok(image):\n",
+                "            print(image.width)\n",
+                "            print(buffer_len(image.pixels))\n",
+                "            print(buffer_get(image.pixels, 0))\n",
+                "            print(buffer_get(image.pixels, 1))\n",
+                "        case Result.Err(error):\n",
+                "            match error:\n",
+                "                case model.ImageError.Invalid:\n",
+                "                    print(-1)\n\n",
+                "fn main():\n",
+                "    let base_live = live_allocations()\n",
+                "    let base_alloc = alloc_count()\n",
+                "    let base_free = free_count()\n",
+                "    show(true)\n",
+                "    assert alloc_count() - base_alloc == 4\n",
+                "    assert free_count() - base_free == 4\n",
+                "    print(live_allocations() - base_live)\n",
+                "    let before_false = live_allocations()\n",
+                "    show(false)\n",
+                "    print(live_allocations() - before_false)\n",
+            ),
+        );
+        let analysis = analyze_path(&project.app_source);
+        assert!(
+            analysis.diagnostics.is_empty() && !analysis.internal,
+            "02a: {:?}",
+            analysis.diagnostics
+        );
+        assert_eq!(analysis.sources.len(), 3, "app plus facade plus model");
+        let verified = analysis.verified.expect("verified MIR");
+        let interpreted = Interpreter::new().run_main(&verified);
+        assert_eq!(
+            interpreted.outcome,
+            ExecutionOutcome::Exited { code: 0 },
+            "02a: interpreter exit"
+        );
+        assert_eq!(interpreted.stdout, "2\n2\n0\n255\n0\n-1\n0\n", "02a: interpreter");
+        let executable = project.root.join(inherited_area_executable_name());
+        let built = build_file(&project.app_source, &executable);
+        assert!(
+            built.diagnostics.is_empty() && !built.internal,
+            "02a: build {:?}",
+            built.diagnostics
+        );
+        assert_eq!(built.artifact, Some(executable.clone()), "02a: artifact");
+        let native = Command::new(&executable)
+            .output()
+            .expect("02a: native executable runs");
+        assert_eq!(native.status.code(), Some(0), "02a: native exit");
+        assert_eq!(native.stdout, b"2\n2\n0\n255\n0\n-1\n0\n".to_vec(), "02a: native");
+        assert!(native.stderr.is_empty(), "02a: native stderr");
+    }
+
+    #[test]
+    fn public_nominal_02a_double_match_reuse_is_rejected() {
+        use crate::pipeline::{analyze_path, build_file};
+
+        let project = PublicNominalProject::new(
+            "02a-negative",
+            concat!(
+                "import model\n",
+                "import facade\n\n",
+                "fn show(valid: bool):\n",
+                "    let outcome: Result[model.Image, model.ImageError] = facade.load(valid)\n",
+                "    match outcome:\n",
+                "        case Result.Ok(image):\n",
+                "            print(image.width)\n",
+                "        case Result.Err(error):\n",
+                "            match error:\n",
+                "                case model.ImageError.Invalid:\n",
+                "                    print(-1)\n",
+                "    match outcome:\n",
+                "        case Result.Ok(image):\n",
+                "            print(image.width)\n",
+                "        case Result.Err(error):\n",
+                "            match error:\n",
+                "                case model.ImageError.Invalid:\n",
+                "                    print(-1)\n\n",
+                "fn main():\n",
+                "    show(true)\n",
+            ),
+        );
+        let analysis = analyze_path(&project.app_source);
+        assert!(!analysis.internal, "02a negative: {:?}", analysis.diagnostics);
+        assert!(analysis.verified.is_none(), "02a negative: no verified MIR");
+        assert!(
+            analysis
+                .diagnostics
+                .iter()
+                .any(|d| d.code.as_str() == "E2001"),
+            "02a negative: {:?}",
+            analysis.diagnostics
+        );
+        let executable = project.root.join(inherited_area_executable_name());
+        let built = build_file(&project.app_source, &executable);
+        assert!(!built.internal, "02a negative: build internal");
+        assert_eq!(built.artifact, None, "02a negative: no artifact");
+        assert!(!executable.exists(), "02a negative: no executable file");
+        assert!(
+            built.diagnostics.iter().any(|d| d.code.as_str() == "E2001"),
+            "02a negative: build {:?}",
+            built.diagnostics
+        );
+    }
 }
 
 #[cfg(test)]
