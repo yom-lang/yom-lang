@@ -1159,40 +1159,69 @@ fn option_enum(symbol: usize, name: &str, payload: Type) -> MirEnum {
     }
 }
 
+fn list_pop_module(name: &str) -> MirModule {
+    let list_string = Type::Struct(SymbolId::from_index(0));
+    let option_ty = Type::Enum(SymbolId::from_index(1));
+    module_full(
+        vec![option_enum(1, name, string_ty())],
+        vec![list_struct(0, string_ty())],
+        vec![function(
+            vec![],
+            vec![local(list_string, true), local(option_ty, true)],
+            vec![
+                collection_call(Some(lid(0)), CollectionOp::New, false, Vec::new()),
+                borrow_mut(0, lid(0)),
+                collection_call(
+                    Some(lid(1)),
+                    CollectionOp::ListPop,
+                    false,
+                    vec![Operand::Local(lid(0))],
+                ),
+                end_borrow(0, lid(0)),
+            ],
+        )],
+    )
+}
+
 #[test]
 fn collection_option_destination_must_be_canonical_shell() {
-    let list_string = Type::Struct(SymbolId::from_index(0));
-    let structs = vec![list_struct(0, string_ty())];
-    let make_module = |name: &str| {
-        let option_sym = SymbolId::from_index(1);
-        let option_ty = Type::Enum(option_sym);
-        module_full(
-            vec![option_enum(1, name, string_ty())],
-            structs.clone(),
-            vec![function(
-                vec![],
-                vec![local(list_string, true), local(option_ty, true)],
-                vec![
-                    collection_call(Some(lid(0)), CollectionOp::New, false, Vec::new()),
-                    borrow_mut(0, lid(0)),
-                    collection_call(
-                        Some(lid(1)),
-                        CollectionOp::ListPop,
-                        false,
-                        vec![Operand::Local(lid(0))],
-                    ),
-                    end_borrow(0, lid(0)),
-                ],
-            )],
-        )
-    };
-    verify_module(&make_module("Option[string]")).expect("canonical Option shell verifies");
+    verify_module(&list_pop_module("Option[string]")).expect("canonical Option shell verifies");
     expect_invalid(
-        &make_module("user.Option[string]"),
+        &list_pop_module("user.Option[string]"),
         "canonical `Option[...]` shell",
     );
     expect_invalid(
-        &make_module("CustomOption"),
+        &list_pop_module("CustomOption"),
         "canonical `Option[...]` shell",
     );
+}
+
+fn expect_invalid_option_shape(module: &MirModule) {
+    let diagnostics = verify_module(module).expect_err("noncanonical Option shape must be rejected");
+    assert!(
+        diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == DiagnosticCode::INVALID_MIR
+                && diagnostic.span == Some(sp())
+                && diagnostic.message.contains("is not the canonical `Option[")
+        }),
+        "expected canonical Option shape diagnostic at pop, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn collection_option_destination_rejects_extra_variant() {
+    let mut module = list_pop_module("Option[string]");
+    module.enums[0].variants.push(MirVariant {
+        name: "Other".to_owned(),
+        discriminant: 2,
+        payload: Vec::new(),
+    });
+    expect_invalid_option_shape(&module);
+}
+
+#[test]
+fn collection_option_destination_rejects_swapped_variants() {
+    let mut module = list_pop_module("Option[string]");
+    module.enums[0].variants.swap(0, 1);
+    expect_invalid_option_shape(&module);
 }
