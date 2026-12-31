@@ -26,4 +26,6 @@ Receipt phrase: `amber-lantern-7421`.
 
 Two-way wake-up drill answer only; no pin change and no development-tree edits. I will send the reverse queued notice once using the README command with `$id = 'A5-002'` and record admission or failure here without session IDs.
 
+Dispatch receipt: `msg_yomledgerA5002` admitted as `queue` once; no session IDs recorded.
+
 
