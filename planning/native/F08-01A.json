@@ -1,5 +1,6 @@
 {
-  "id":"F08-01A","phase":4,"required_phase_gate":"P3","status":"in_progress","owner":"Lead","review_required":true,
+  "id":"F08-01A","phase":4,"required_phase_gate":"P3","status":"testing","owner":"Lead","review_required":true,
+  "candidate":"70022e0fa53acdfa13ed41faf6f57c902458922b on 7aae0fa as a784a85ba8611f0dab70abe4caeb7da93d7ced9a. Shared integrated qualification with F03 and F05.",
   "dispatch":"native-builder in ../Yom-yni-f08-01a. Lead owns joined remote validation.",
   "design_acceptance":"Independent F08 and combined ACCEPT ef0abbf after sequencing fix. P3 and predecessors confirmed.",
   "title":"Enforce callable public names in SDK and native descriptor reader",
