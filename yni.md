@@ -79,3 +79,5 @@ artifact, preserve defining spans and single evaluation on inherited contract
 failures, and check guarded outcome cleanup. These are separate qualification
 obligations, not claims about B/C. Any different final merge tree must be
 requalified. No implicit provider builds, gate change or release.
+
+Requested answer to HELP A5-004: `msg_yomledgerYNI007` admitted as `queue`.
