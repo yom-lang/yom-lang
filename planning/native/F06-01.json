@@ -1,0 +1,10 @@
+{
+  "id":"F06-01","phase":4,"required_phase_gate":"P3","status":"pending","owner":"Lead","review_required":true,
+  "title":"Independent binary codec and file reference fixtures",
+  "contract":"foundation/value-wave.md (binding base, isolation, format, exclusions, gates and rollback); F06 steps 2–3 fixture subset only",
+  "dependencies":["INT-01","F01-01","F02-01","F02-01A"],
+  "allowed_files":["native-lab/foundation/cases/F06/inputs.json","native-lab/foundation/cases/F06/expected.json","native-lab/foundation/cases/F06/check.py"],
+  "fixtures":["06a: read and write signed minimum and unsigned maximum for 16/32/64 LE/BE in width+1 bytes, offset 1 last legal; write into aa fill, preserve prefix. Invalid offsets -1,2,width+1,9223372036854775807 give Bounds, original destination unchanged. Read 78563412 offset 0 u32 LE=305419896 BE=2018915346.","06b: empty, 00ff80 and ascending 00..ff files. 06c: limit 3, empty and 00ff80 succeed; 00ff8001 limit with no returned bytes."],
+  "acceptance_criteria":["Exact cases and failures per shared contract; self-test in memory missing case, wrong endian answer, duplicate key and wrong version. No public errors, injected I/O or bulk semantics adopted."],
+  "validation_commands":["rbuild python3 -O native-lab/foundation/cases/F06/check.py"]
+}

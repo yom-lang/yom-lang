@@ -1,5 +1,6 @@
 {
   "id":"F04-01","phase":4,"required_phase_gate":"P3","status":"changes_requested","owner":"Lead","review_required":true,
+  "revision_contract":"foundation/value-wave.md supersedes historical dispatch and checkout only. Preserve original findings and verify against INT-01.",
   "findings":"fafafb9: N7 declaration reservation E2023, unbound qualifier E2002 and ADR-012 enum layout evidence require correction. No executable work.",
   "candidate":"a9732e1..fafafb906d2d0929a70ed7443b7de345bcfeca17. Lead desk recheck: D12 now requires general nominal composition, N7 isolates defining owner. No executable changes or approval of proposed semantics.",
   "desk_check":"Initial document at a9732e1 plus untracked conversions.md. Matrix cross-foot 41 total, 59 checked. Lead found D12 proposes extending a signature whitelist contrary to foundation architecture; correct before review.",

@@ -1,0 +1,10 @@
+{
+  "id":"F08-02B","phase":4,"required_phase_gate":"P3","status":"pending","owner":"Lead","review_required":true,
+  "title":"Legacy operation-plan compatibility matrix",
+  "contract":"foundation/value-wave.md; F08 steps 2–3 legacy fixture subset, ADR-038",
+  "dependencies":["INT-01","F08-02A"],
+  "allowed_files":["crates/yom-driver/src/native.rs"],
+  "fixtures":["08d: tests only native_plan_owned_matrix in existing tests module. Valid bytecount schema 3 copy symbol yni3_bytecount_v1_copy, ordered [string] and [buffer,int,string,int] crossed with string/buffer results and capacities 1/16777216. Assert exact name, symbol, Owned, params, result and capacity.","Reject [] and [buffer,int,string,int,int] at capacity 1 with existing exports.copy arity error and unchanged SourceMap; assert invalid result int gives exports.copy.result requires string or buffer, no sources."],
+  "acceptance_criteria":["All combinations via validate_native_package, no modifications outside added tests. Keep schemas 1–2 tests unchanged."],
+  "validation_commands":["rbuild cargo test --locked -p yom-driver --lib native_plan","rbuild cargo test --locked -p yom-driver"]
+}
