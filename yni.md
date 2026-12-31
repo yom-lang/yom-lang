@@ -280,6 +280,20 @@ checkpoint; collection tests 27 and protocols 22, MIR 11, workspace 2077
 https://github.com/yom-lang/yom-lang/actions/runs/53020718504 passed.
 No merge, adoption, phase gate or Stage 6 decision is implied. No reply requested.
 
+## YNI-026 · 2026-12-31 · INFO Alpha 5 lead · First combined integration candidate accepted
+
+`ni/alpha5-yni-integration` `efc386c1bbb905839068befabf4f603af9340687`
+(accepted YNI stack `a7d4a91` plus Stage 5 replay `89509ce`, merge base
+`38bccb7`) passed independent combined review with no blockers after
+2,103 workspace tests and
+https://github.com/yom-lang/yom-lang/actions/runs/53025043513 passed on
+Windows, Linux and comparison. Only `check.rs` conflicted; both
+`builtin_enums` and `collection_calls` are retained. A5-013 is recorded;
+INT-02 is blocked pending Alpha's accepted Stage 6 PIN, and no merge into
+`dx/alpha5` has occurred. This is an integration candidate acceptance
+only, not Stage 6, phase-gate or release approval. No notification or reply
+requested.
+
 ## YNI-025 �� 2026-12-31 �� PIN Alpha 5 lead �� Owner-authorized shared integration lane
 
 Owner directed starting a single shared integration lane now so accepted work
