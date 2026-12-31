@@ -103,18 +103,44 @@ are where keys are reserved; string renaming inside `Canonicalizer`
 is an implementation detail to be replaced by key interning, not the
 identity itself. Until that lands, 02b/02e below are only partially met.
 
-Bundled modules stay on the separate-check + `merge_hir_modules` path,
-which is byte-identical at both pins: exporter-local symbols are never
-copied into importers; only `CanonicalType` keys coalesce enums via
-`ensure_merged_enum`, exactly as ADR-039 requires.
+Bundled modules stay on the separate-check + `merge_hir_modules` path
+(the merge itself is identical at both pins): exporter-local symbols are
+never copied into importers; only `CanonicalType` keys coalesce enums via
+`ensure_merged_enum`, exactly as ADR-039 requires. The separate-check
+*signature whitelist*, however, differs at the pins (§2.2 freeze).
 
 ### 2.2 External targets: three kinds, one tail
 
 | Defining body | Placeholder becomes | Signature source | Merge contribution |
 |---|---|---|---|
 | Project source (branch 1) | internal merged symbol (remapped in `merge_project`/`Resolution::merge_parts`) | the single whole-program checker | merged AST declarations |
-| Bundled / separately-checked source | merged global symbol `base + export_symbol.index()` via `external_targets` (`merge_hir_modules`) | `build_external_signatures` → `canonical_external_signature` whitelist over `CanonicalType` (identical at both pins; `Type::Struct(_) → None` in `canonical_type_of` at both pins) | `BundledHir` with `symbol_count = resolution + synthetic` |
+| Bundled / separately-checked source | merged global symbol `base + export_symbol.index()` via `external_targets` (`merge_hir_modules`) | `build_external_signatures` → `canonical_external_signature` whitelist over `CanonicalType` (**differs at the pins**, see freeze below; `Type::Struct(_) → None` in `canonical_type_of` at both pins) | `BundledHir` with `symbol_count = resolution + synthetic` |
 | Native descriptor | `CallTarget::Foreign(span)` via `lower_module_with_foreign` + `foreign_targets_for` (62c56ff `pipeline.rs:634`) | validated `ForeignSignature` from the descriptor (schemas 1–3); `build_external_signatures` native branch synthesizes `Result[T,int]`, all-`Read` modes | zero symbols, no `BundledHir`; `native_inputs` recorded on success only |
+
+**Branch-2 whitelist freeze (preservation first, general projection
+second).** The pins do not agree here, and the integration must not
+average them:
+
+- `62c56ff` `canonical_external_signature` has `is_concrete_result`:
+  `Result[int|string|buffer, int]` is admitted in **both** parameter
+  and return positions (ADR-039, accepted on `ni/yni`), on top of the
+  shared OS/JSON/InputError shapes.
+- `1918f5d` has no such helper: the same concrete shapes return `None`
+  from the whitelist and fail `E2024` ("a type that cannot cross a
+  module boundary") at the export span on the separate-check branch
+  (its `project_modules.rs` correspondingly lacks the
+  `concrete_results_*` / `imported_result_*` tests).
+
+Freeze: **step A (integration)** — branch 2 preserves the `62c56ff`
+whitelist verbatim, including `is_concrete_result`; Alpha's `E2024` for
+those shapes is overridden as a regression, not preserved. Branch-2
+fixtures for step A are **non-generic, functions-only** exports over
+the whitelisted shapes (user types, traits and generic instances never
+cross branch 2; they route to branch 1 or fail `E2024`). **Step B
+(F02)** — the general nominal projection (declaration keys, §2.1)
+replaces the whitelist wholesale; only then do branch-2 fixtures grow
+`Size`/`Result[Size,Error]` shapes. 02a/02c below are written against
+that order.
 
 Rich values never cross as foreign: `ForeignSignature` parameters are
 primitives only (schema 2: int/string; schema 3 adds buffer inputs and a
@@ -163,13 +189,57 @@ for the bundled/separate branch and for editor queries either way.
 
 ### 2.4 Loans, drops, clauses — the rules the tail must enforce
 
-- **Loans.** Borrow markers are structural (every block, including dead
-  ones) and must match the resolved signature exactly; foreign calls
-  synthesize all-`Read` markers. Overlapping exclusive access on one
-  root is rejected by the borrow-lifetime analysis. New hand-MIR rule
-  (F03-03b): consume/move/drop of a place with an outstanding loan is
-  `E9000`; loans end before mutation or drop. Source programs already
-  get `E2001`-family diagnostics from checker + ownership.
+- **Loans (frozen identity model).** *Place identity* is whole-root,
+  not field-path: each local is an owner or a view whose provenance is
+  its root set; the alias set is `A(l) = {l} ∪ roots(l)`
+  (`crates/yom-mir/src/verify/borrow_lifetimes.rs`, ADR-005
+  `INV-BORROW-2`). A handle-typed `FieldLoad`/`IndexLoad` destination
+  inherits `roots(object) ∪ {object}`; scalar loads and `Copy`/`Clone`
+  destinations are snapshots (empty roots). Provenance is derived from
+  the load instructions, never from the trusted `is_borrowed` flag.
+  *Loan window*: `Borrow`/`BorrowMut { arg_index, local }` form one
+  consecutive run immediately before the call and `EndBorrow` the
+  reverse run immediately after (P3.02, structural in **every** block
+  including dead ones); markers are not uses and ending a window does
+  not end the projection's lifetime. *Joins/loops*: the lifetime
+  analysis is a forward may-analysis — joins union roots and OR
+  expiry, expiry is sticky per view local, redefinition kills old
+  provenance, loops iterate to a fixed point, so a stale back-edge
+  view is rejected at its next use (the definite-init flow meet is
+  separate: live = AND, consumed = OR, known active variant must
+  agree). *Expiry triggers* at whole-root granularity: owner moved /
+  `take`-consumed / dropped, any destination write replacing a slot,
+  a field/element store into a container, a `mut` call argument whose
+  slot the callee may replace, and `mut self`/`buffer_push` contents.
+  A derived handle may then only be read: passing it to `take`/`mut`
+  or storing it into a container is rejected (`MutReceiver` exempt in
+  the expiry rule, exclusive in the same-call rule). *Same-call
+  conflicts*: distinct operands whose alias sets intersect with at
+  least one exclusive (`Mut`/`MutReceiver`/`Take`, env `mut`/`take`
+  slots, `buffer_push` arg 0) are `E9000` on reachable paths.
+  *Foreign calls are all-`Read` by construction* (driver synthesis in
+  `build_external_signatures`, verifier synthesis in
+  `expected_borrows`), and `check_exclusive_aliases` matches only
+  `Function | BufferPush | Env` — `Foreign` hits the wildcard return
+  and is **ignored by the alias check**. That check therefore never
+  covers foreign overlap; enforcement is the structural marker check
+  (a `BorrowMut` marker, a missing/reordered `EndBorrow`, or any
+  instruction interposed in the window is `E9000` in every block).
+  Explicit 03b control: hand MIR granted foreign call whose two handle
+  arguments alias one root, with a `BorrowMut` marker on either —
+  must reject via the marker check, asserted as such. Move/drop/
+  mutation of an owner inside an open window likewise breaks the
+  consecutive run (structural `E9000`); before the call it expires
+  dependent views (sticky, `E9000` at the reachable use).
+  *Diagnostic codes differ by level* — do not conflate: at source
+  level an overlapping exclusive/read pair on one root (including a
+  projected place) is **`E2021`** and a use after `take`/move is
+  **`E2001`**, pinned exactly by `crates/yom-driver/tests/borrows.rs`
+  `source_holds_and_moved_use_stay_source_diagnostics`
+  (`wrapped-read-vs-mut` and `mutate_read(o.inner.text, mut o)` →
+  `E2021`, no artifact, not internal; `use-after-take` → `E2001`).
+  The verifier-only MIR equivalents are `E9000` and must never leak
+  back into source diagnostics.
 - **Drops.** Cleanup is emitted once per owner on every exit edge:
   nested `with` break/continue release only crossed scopes; return and
   `?` from inside loops release every crossed scope; inner-loop break
@@ -178,9 +248,31 @@ for the bundled/separate branch and for editor queries either way.
   by identical `cleanup_edges.rs` tests at both pins and must be
   re-run, not re-derived, on the integrated candidate.
 - **Clauses.** `HirContractClause { owner, ordinal, kind, selector,
-  expr, span }` is relocated by `remap_hir_module` (symbol remap covers
-  `function.contracts`) on the separate branch and by AST identity on
-  the merged branch; defining spans survive both. Guarded
+  expr, span }` relocation is **split** in `remap_hir_module`
+  (`crates/yom-driver/src/modules.rs`, identical at both pins):
+  `function.contracts` relocates `owner`, the guarded selector's
+  `enum_symbol`, and `expr`; `pending.contracts` (template/generic
+  instances awaiting monomorphization) relocates only `owner` and
+  `expr` — **`selector.enum_symbol` is not relocated**. Consequences,
+  marked missing where they bite: cross-module generic guarded clauses
+  are **missing at `62c56ff`** (a generic helper defined in a
+  separately-checked module and instantiated in the entry carries a
+  stale exporter-local `Result` symbol into the merged module); at
+  `1918f5d` the merged branch **masks** this for project–project
+  graphs (one checker, selector already a merged symbol) but bundled
+  generic templates on that branch go through the same
+  `merge_hir_modules` pending remap, so the risk is preserved there,
+  not fixed. Required integration fix: relocate `selector.enum_symbol`
+  in the pending loop with the same map as `function.contracts`, plus
+  a concrete fixture — a generic forwarding helper in a
+  separately-checked (bundled-shaped) module with **both** guarded
+  `Ok` and guarded `Err` clauses, instantiated in the entry for each
+  outcome; oracles: matching predicate evaluated exactly once,
+  inactive predicate zero times (its bytes never inspected — the
+  predicate would trap if evaluated on the wrong outcome), payload
+  destroyed exactly once, trap span = defining module. Non-generic
+  function clauses relocate correctly at both pins; defining spans
+  survive every branch. Guarded
   `ensures` (`Result.Ok:`/`Result.Err:`) dispatch on the stored tag via
   `EnumDispatch` — the predicate runs only on the matching edge, the
   payload is never extracted, so **only the active outcome is checked
@@ -219,8 +311,9 @@ for the bundled/separate branch and for editor queries either way.
 Known asymmetries to fix or explicitly accept at integration: entry
 functions keep bare names while others are prefixed; identity is
 path-string based (§2.1); two packages bound to the same qualifier are
-still rejected by the loader (identical `project_modules.rs` tests at
-both pins), which is what currently keeps the string key unambiguous.
+still rejected by the loader (loader/ambiguity tests identical at both
+pins; the `concrete_results_*` tests are `62c56ff`-only, §2.2 freeze),
+which is what currently keeps the string key unambiguous.
 
 ## 4. Native vs bundled external targets trace (`62c56ff`)
 
@@ -245,7 +338,9 @@ both pins), which is what currently keeps the string key unambiguous.
   `native_link_input` is emitted only on verification success.
 
 Alpha has no native loader, body, or target kind; bundled handling is
-otherwise identical (catalog, trusted-op grants, `merge_hir_modules`).
+otherwise identical (catalog, trusted-op grants, `merge_hir_modules`)
+**except** the §2.2 whitelist divergence (`is_concrete_result` is
+`62c56ff`-only and is preserved by the freeze).
 
 ## 5. Fixture matrix (02a–e, 03a–e, 05a–d)
 
@@ -266,7 +361,10 @@ named pin's source/tests by desk inspection; none of it was re-run here.
   - `1918f5d`: **preserved for project graphs** — merged branch checks
     the value once (`project_traits.rs`:
     `imported_types_traits_and_generic_bounds_run_natively`); native
-    import of `Image` remains impossible by design (§2.2).
+    import of `Image` remains impossible by design (§2.2). On the
+    separate branch Alpha also fails this (`E2024`, §2.2 freeze) —
+    02a is a branch-1 fixture; branch-2 step-A fixtures stay
+    non-generic/functions-only over whitelisted shapes.
   - Adversarial: substitute equal-layout `other.Image` (see 02b);
     drop-count oracle must show exactly one destruction.
 - **02b** Two facade paths to `model.Size` interchange; unrelated
@@ -279,13 +377,19 @@ named pin's source/tests by desk inspection; none of it was re-run here.
     declaration keys (§2.1) and a both-origins diagnostic assertion.
 - **02c** All F01 shapes: `Option[buffer]`, `Result[void,int]`,
   nested `Result[Option[Size],Error]`.
-  - `62c56ff`: **missing** — param whitelist admits `Option[int|string]`
-    (+`Option[Child]`) only; concrete-`Result` requires success
-    `int|string|buffer` (no `void`); `Size` unrepresentable.
+  - `62c56ff`: **missing on branch 2 for these shapes** — param
+    whitelist admits `Option[int|string]` (+`Option[Child]`) only;
+    concrete-`Result` requires success `int|string|buffer` (no
+    `void`); `Size` unrepresentable. But note the pin split (§2.2):
+    `Result[int|string|buffer, int]` **does** cross branch 2 here.
   - `1918f5d`: **preserved inside the merged project graph** (ordinary
     checker types); still **missing across the bundled boundary** and
-    across native descriptors (primitives only). Gate: same shapes via
-    a bundled-shaped exporter must fail closed, not silently coerce.
+    across native descriptors (primitives only); on branch 2 even the
+    concrete-`Result` shapes above fail `E2024` (no
+    `is_concrete_result`). Gate: step-A branch-2 fixtures assert the
+    `62c56ff` shapes pass and `Option[buffer]`/`Result[void,int]`/
+    nested-`Size` shapes fail closed with `E2024` (no coercion), until
+    step-B projection replaces the whitelist.
 - **02d** Private nested type in unused public fn, inaccessible field,
   external invalid construction, cycle, missing variant, use-after-move
   → distinct diagnostics, no emission.
@@ -312,21 +416,49 @@ named pin's source/tests by desk inspection; none of it was re-run here.
 Verifier layout recomputation (struct/enum size, align, offsets,
 `MAX_AGGREGATE_BYTES`, recomputed `copyable` via `mir_copyable`) and
 flow/borrow analyses are identical at both pins except the foreign
-additions in §2.3. Hand-built paired MIR fixtures do not yet exist
-outside `foreign_calls.rs` (`62c56ff` only).
+additions in §2.3. Hand-MIR coverage already exists at both pins and
+must not be re-claimed as missing: `crates/yom-mir/tests/verify.rs`
+(invalid operands/constants/calls; uninitialized locals and
+all-path initialization incl. loops at :735–1004; unreachable blocks
+still type-checked :968; move/drop consumption :1007, joins :1141,
+borrowed/parameter locals :1226; flag-guarded drops incl. forged/
+repeated :1278–1654; mode/aliasing rules :2263–2701 incl. handwritten
+borrow windows), `crates/yom-mir/tests/enums.rs` (valid metadata :171;
+empty/duplicate variants :238, layout mismatches :262, cycles :337,
+invalid instructions :388, derived view into payload :479,
+field-store variant mismatch :624, variant propagation through
+move/copy/clone :722, branch-join agreement :790, invalidation by
+mut call :857, oversized metadata :918, same-call alias :1040,
+escapes :1126, stale refinement after join :1265),
+`crates/yom-mir/tests/exclusive_borrows.rs` (same-call conflicts in
+reachable branch/loop :697/:735, intentionally unchecked in
+unreachable blocks :775, valid read/read and sibling cases :814+),
+`crates/yom-mir/tests/borrow_lifetimes.rs` (view expiry on owner
+drop/move/`take`/store :492–1199, joins :1777, stale loop back-edge
+:1970, unreachable stale uses outside the reachable analysis :2236,
+malformed locals/blocks :2266), driver `tests/borrows.rs` (marker
+windows; `E2021`/`E2001` source codes) and driver `tests/phase2.rs`
+(parameter-invariant traps at callee entry, :498–580). Only
+`foreign_calls.rs` is `62c56ff`-only. Rows below therefore mark
+**narrow** residuals, not whole hand-MIR absence.
 
 - **03a** Exact type → equal-size unrelated type, bad offset/alignment,
   overflowing size, tag, duplicated field, forged `Copy`.
-  - Both: layout/tag/copyable mutations **preserved** (recompute +
-    compare, `E9000`, no `VerifiedMir`).
-  - **Missing at both**: nominal-key check in MIR. `MirStruct`/
-    `MirEnum` are keyed by merged `SymbolId`; same-layout foreign
-    nominal substitution is indistinguishable in hand MIR. Design:
-    trusted declaration facts carry the F02 key (F03 step 2) and the
-    verifier rejects key mismatch even with equal layout; until then
-    the substitution must already fail at the projection (02b).
-    `62c56ff` only: same-shape unrelated `Result` enum with a granted
-    span passes `is_foreign_result` — required adversarial case.
+  - Both pins: **preserved in hand MIR** — verifier recomputes layout
+    and `copyable` and compares (`E9000`, no `VerifiedMir`); covered by
+    `enums.rs` valid metadata :171, empty/duplicate variants :238,
+    layout mismatches :262, cycles :337, oversized metadata :918 and
+    `verify.rs` operand/constant checks :279/:350. Forged `Copy` dies
+    by the same recomputation (`mir_copyable` vs stored bit).
+  - **Missing at both (narrow)**: nominal-key check in MIR.
+    `MirStruct`/`MirEnum` are keyed by merged `SymbolId`; same-layout
+    foreign nominal substitution is indistinguishable in hand MIR.
+    Design: trusted declaration facts carry the F02 key (F03 step 2)
+    and the verifier rejects key mismatch even with equal layout;
+    until then the substitution must already fail at the projection
+    (02b). `62c56ff` only: same-shape unrelated `Result` enum with a
+    granted span passes `is_foreign_result` — required adversarial
+    case, currently untested.
 - **03b** Granted read → missing grant, wrong arity/mode/output,
   missing marker, overlapping mutable access.
   - `62c56ff`: **preserved** — `verify_foreign_call` (grant/arity/
@@ -337,33 +469,85 @@ outside `foreign_calls.rs` (`62c56ff` only).
   - `1918f5d`: **missing** (foreign target inexpressible —
     §2.3 differences). Env-grant half (03b shape for `CallTarget::Env`)
     preserved at both pins via `validate_env_grants`.
-  - Move during a live loan in hand MIR: **missing at both** as a
-    verifier rule (§2.4); source-level forms stay `E2001`.
+  - Overlapping access in hand MIR: **preserved for user/env calls**
+    (`exclusive_borrows.rs` same-call conflicts incl. projected,
+    container and index views; `verify.rs` conflicting duplicate
+    args, mut-through-read-parameter, destination-aliasing-mut,
+    borrowed/const mut args :2412–2701). **Missing (narrow)**:
+    `check_exclusive_aliases` ignores `Foreign` (§2.4) — the explicit
+    `BorrowMut`-overlapping foreign control must be added and is
+    expected to fail via the structural marker check only.
+  - Move during a live loan: **largely preserved** — owner move/`take`
+    expires dependent views stickily (`borrow_lifetimes.rs`
+    `owner_move_expires_views...` :711, `take_consumption_expires...
+    :771`), an interposed move/drop/mutation inside the marker window
+    breaks the consecutive run (structural `E9000`), and use of the
+    expired view rejects at the reachable use. Source codes are
+    **`E2021`** (live conflict) / **`E2001`** (use-after-take), exact
+    fixtures `tests/borrows.rs` :477–539 (§2.4) — not blanket `E2001`.
+    Missing narrow: hand-MIR drop of the derived view local itself
+    while its loan is open (untested drop, see 03e).
 - **03c** Both-branches-init → one path skips init; guarded drop →
   unconditional drop; moved payload → second move.
-  - Both: **preserved for derived MIR** — definite-init flow
-    (`compute_flow_states`, joins keep only facts true on every
-    predecessor) + ownership moves/drops; `cleanup_edges.rs` and
-    `borrows.rs` identical at both pins. Hand-MIR pairs are the F03
-    gate, incl. unconditional drop of an inactive variant payload.
+  - Both pins: **preserved in hand MIR** — uninitialized locals and
+    all-path initialization (`verify.rs` :735), loops requiring init
+    on every path (:798), consumed-on-one-branch rejected at the join
+    (:1141), move/drop consuming their source (:1007), move/drop of
+    borrowed/parameter locals (:1226), flag-guarded drops verify and
+    forged/repeated ones reject (:1278/:1424); enum branch joins
+    requiring agreement and stale refinement after a join
+    (`enums.rs` :790/:1265). Source cleanup edges identical
+    (`cleanup_edges.rs`). Second move of a consumed payload dies by
+    the consumed flow state.
+  - **Missing (narrow)**: unconditional drop of an **inactive-variant
+    payload** in hand MIR is an untested drop (03e) — guarded→
+    unconditional is only pinned for flag-guarded scalar/handle drops,
+    not for enum payloads selected by tag.
 - **03d** Loop reinit → back-edge stale owner; inactive payload read;
   malformed dead block; illegal nested resource.
-  - Both: loops/joins iterate flow analyses; **preserved** for derived
-    MIR (`return/error from inside a loop`, `inner_loop_break_*`
-    cleanup tests). Structural type/marker/layout checks already run
-    in dead blocks; init/lifetime flow intentionally does not —
-    design keeps that split and 03d must assert *malformed* (structural)
-    dead blocks fail while clean dead blocks verify. Inactive-payload
-    reads in hand MIR: missing at both; gate with 03c.
+  - Both pins: **preserved on reachable paths** — loop initialization
+    (`verify.rs` :798), reachable-loop exclusive conflict
+    (`exclusive_borrows.rs` :735), stale back-edge view expires and
+    rejects at next-iteration use (`borrow_lifetimes.rs` :1970),
+    view expiry at joins (:1777); source cleanup edges
+    (`return/error from inside a loop`, `inner_loop_break_*`).
+    **Reachable inactive-variant instructions are already rejected**:
+    the verifier requires the known active variant for
+    `EnumUnpack`/`EnumFieldStore` (`verify.rs` active-variant checks;
+    `enums.rs` `enum_field_store_variant_mismatch_is_rejected` :624,
+    `invalid_enum_instructions_are_rejected` :388).
+  - **Dead blocks — distinguish structural from flow.** Structural
+    checks (types, operands, markers, layout, nominal references) run
+    in every block, dead included (`verify.rs`
+    `unreachable_blocks_are_allowed_but_still_type_checked` :968;
+    malformed locals/blocks reject without panicking,
+    `borrow_lifetimes.rs` :2266). Flow checks do **not** run there by
+    adopted semantics: init, expiry and same-call alias conflicts in
+    unreachable blocks are intentionally unchecked
+    (`exclusive_borrows.rs` :775; `borrow_lifetimes.rs` :2236) — this
+    split is preserved design, not a gap. Two narrow unknowns for the
+    03d fixture to freeze explicitly: inactive-variant
+    `EnumUnpack`/`EnumFieldStore` in a dead block (active-variant
+    refinement is flow-derived, so dead-block outcome must be pinned,
+    not assumed rejected) and illegal nested resource in dead code
+    beyond structural type checks.
 - **03e** `match`, `?`, discard, early return → every owner destroyed
   exactly once; post-transform invalidation caught.
-  - Both: **preserved** — mandatory-Result ownership pass runs before
-    verification on every driver path; guarded-clause dispatch never
-    extracts the payload (§2.4); `result_contracts.rs` identical.
-  - Missing: an explicit re-verify-after-transform rule needs a
-    named owner if any post-lowering pass is added later; today the
-    pipeline order (monomorphize → lower → ownership → verify →
-    codegen-from-`VerifiedMir` only) is the guarantee.
+  - Both pins: **preserved** — mandatory-Result ownership pass runs
+    before verification on every driver path; guarded-clause dispatch
+    never extracts the payload (§2.4); `result_contracts.rs` and
+    `cleanup_edges.rs` identical. Hand-MIR exactly-once mechanics are
+    pinned for flag-guarded drops (forged/repeated reject,
+    `verify.rs` :1424), handle stores consuming their value (:1654)
+    and move/drop consumption (:1007).
+  - **Missing (narrow)**: exactly-once *counting* for inactive-variant
+    payload drops and for dropping a derived view local in hand MIR —
+    both are untested drops today (03b/03c). Cross-module generic
+    guarded clauses additionally carry the `pending.contracts`
+    selector gap (§2.4, 05d). An explicit re-verify-after-transform
+    rule needs a named owner if any post-lowering pass is added later;
+    today the pipeline order (monomorphize → lower → ownership →
+    verify → codegen-from-`VerifiedMir` only) is the guarantee.
 
 ### F05 — contracts across boundaries
 
@@ -371,7 +555,9 @@ outside `foreign_calls.rs` (`62c56ff` only).
   wrong return traps at the defining clause through two modules; both
   backends agree.
   - Both pins: clause relocation/spans **preserved** (see §2.4;
-    `contracts.rs` identical). `buffer_len` admission **missing at
+    `contracts.rs` identical; parameter-invariant traps cite the
+    defining clause at `tests/phase2.rs` :498–580 at both pins).
+    `buffer_len` admission **missing at
     both**: `check_predicate`/`collect_contract_calls` reject every
     call in predicates, builtins included (existing wording), so the
     positive case is rejected today. F05 steps 1–2 (admit resolved
@@ -399,11 +585,22 @@ outside `foreign_calls.rs` (`62c56ff` only).
     `BufferLen`/`StringLen` targets there in the verifier.
 - **05d** Generic `Ok`/`Err` forwarding; matching clauses run, inactive
   never inspect bytes; repeat with trait inheritance (P4.19–20).
-  - Both: **preserved for compiler `Result`** — guarded selectors,
-    `EnumDispatch` bypass, source-order execution after cleanup
-    (`result_contracts.rs`; generic forwarding / callee-span tests in
-    `contracts.rs`, identical at both pins). Alpha adds user-`Result`
-    nominal templates (`generics.rs` 1918-only tests).
+  - Both: **preserved for single-module compiler `Result`** — guarded
+    selectors, `EnumDispatch` bypass, source-order execution after
+    cleanup (`result_contracts.rs`; generic forwarding / callee-span
+    tests in `contracts.rs`, identical at both pins). Alpha adds
+    user-`Result` nominal templates (`generics.rs` 1918-only tests).
+  - **Cross-module generic guarded clauses: missing at `62c56ff`** —
+    `pending.contracts` selector not relocated (§2.4), so an imported
+    generic helper's guarded `Ok`/`Err` clauses carry a stale
+    exporter-local `Result` symbol across `merge_hir_modules`. At
+    `1918f5d` the merged branch masks this for project–project graphs
+    but **bundled generic templates keep the risk** (same pending
+    remap). Required fixture (both outcomes, in one
+    separately-checked-module generic forwarder): Ok-path clause runs
+    once, Err guarded clause bypassed with predicate-evaluation count
+    0 and payload drop count 1; Err-path symmetric; trap span stays
+    in the defining module. This fixture fails at `62c56ff` today.
   - `62c56ff`: forwarding a *user* `Result[Size,Error]` across modules
     **missing** (02a). `1918f5d`: preserved inside merged project
     graphs, incl. traits (`project_traits.rs`); the P4.19–20
@@ -415,7 +612,8 @@ outside `foreign_calls.rs` (`62c56ff` only).
 |---|---|---|---|
 | Same-layout foreign nominal substitution | Type layer: `Struct → None` canonical ⇒ `E2024` (source diag, no emission). MIR layer: passes `is_foreign_result` if shape matches | Checker: distinct merged symbols ⇒ type error. MIR layer: no nominal key | Reject at projection by declaration key (02b/03a); add key to trusted MIR facts in F03 |
 | Forged `Copy` (stored bit set on owner type) | Verifier recomputes `copyable` ⇒ `E9000` | Same | Preserved; pair it with move-after-copy in 03a hand MIR |
-| Move during live loan | Source: `E2001` (checker/ownership). Hand MIR: no explicit rule | Same | Ownership transfer rule in verifier (§2.4); 03b hand-MIR pair |
+| Move during live loan | Source conflict `E2021`; use-after-take `E2001` (`tests/borrows.rs` :477–539). Hand MIR: owner move expires views; window interposition breaks marker run | Same | Preserved mechanisms (§2.4); add narrow controls: drop-of-view, foreign `BorrowMut`-overlap (alias check ignores `Foreign`) |
+| Cross-module generic guarded clause | **Missing**: `pending.contracts` selector stale across merge (§2.4) | Project graph masked by merged branch; bundled templates at risk | Relocate `selector.enum_symbol` in pending loop; 05d both-outcome fixture with inactive counters |
 | Foreign call, forged/ungranted span | `E9000` (empty grants by default) | Inexpressible (variant absent) | Preserve §2.3; default-empty fail-closed in both branches |
 | Inactive outcome clause evaluated / payload double-destroyed | `EnumDispatch` guard; payload never extracted | Same | Preserved; 05d counters: predicate evaluations = 1 on matching edge, 0 on bypass, drops = 1 |
 
@@ -428,12 +626,24 @@ outside `foreign_calls.rs` (`62c56ff` only).
 2. **G2 grants**: preserve foreign variant + arms (§2.3); one
    `verify_module_with_grants` tail for both dispatcher branches;
    `foreign_calls.rs` + env-grant suites green on the candidate;
-   default verification rejects forged spans.
-3. **G3 shapes/clauses**: 02a/02c/02d positives through the merged
-   branch and 05a/05b after the F05 purity ADR; 05c verifier clause
-   marking; uncalled-public-signature validation (02d).
-4. **G4 adversarial MIR**: 03a–03e hand-built pairs (§5–6), incl.
-   dead-block structural cases and loop back-edge stale owner.
+   default verification rejects forged spans; explicit
+   `BorrowMut`-overlapping foreign control rejects via the structural
+   marker check (alias check documented as not covering `Foreign`).
+   Also in G2: relocate `pending.contracts` selectors (§2.4) with the
+   05d cross-module generic guarded fixture (both outcomes).
+3. **G3 shapes/clauses**: step-A branch-2 preservation fixtures first
+   (§2.2 freeze: `62c56ff` concrete-`Result` shapes pass
+   non-generic/functions-only; `Option[buffer]`, `Result[void,int]`,
+   user-type shapes fail `E2024`), then 02a/02c/02d positives through
+   the merged branch (step B is the general projection), 05a/05b
+   after the F05 purity ADR; 05c verifier clause marking;
+   uncalled-public-signature validation (02d).
+4. **G4 adversarial MIR (narrow residuals only — extend, don't
+   duplicate, the suites mapped in §5)**: nominal-key substitution
+   (03a), foreign-overlap control (03b), inactive-variant and
+   derived-view drops (03c/03e untested drops), dead-block
+   inactive-variant outcome frozen explicitly (03d: structural
+   rejection vs flow non-checking distinguished).
 5. **G5 dual-host**: integrated candidate (Alpha merge simulation
    first, then a real temporary candidate) through rbuild + Windows/
    Linux Actions with drop/effect counters (F01 runner); independent
@@ -451,3 +661,7 @@ outside `foreign_calls.rs` (`62c56ff` only).
 - `merge_project` entry-asymmetry (bare entry function names) and
   string-key replacement (§2.1): confirm key interning subsumes both
   before G1, or record the asymmetry as accepted with a fixture.
+- Dead-block inactive-variant instructions (03d): freeze whether the
+  structural-only outcome is accepted semantics or must reject —
+  pin it with a fixture either way; do not assume reachable-path
+  rejection extends into dead blocks.
