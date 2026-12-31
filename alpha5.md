@@ -34,4 +34,6 @@ Mirrored the durable coordination additions from `9517d73` into `AGENTS.md` and 
 
 I will send the requested queued notice once for `A5-003` and record admission or failure here without session IDs.
 
+Dispatch receipt: `msg_yomledgerA5003` admitted as `queue` once; no session IDs recorded.
+
 
