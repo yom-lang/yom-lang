@@ -1,6 +1,9 @@
 {
-  "id":"F02-02D","phase":4,"required_phase_gate":"P3","status":"in_progress","owner":"Lead","review_required":true,
+  "id":"F02-02D","phase":4,"required_phase_gate":"P3","status":"blocked","owner":"Lead","review_required":true,
+  "blocker":"YNI-011: auto-merged signed comparison in emit.rs:1299 uses boolean yom_string_different in runtime.c:885. Native ordered(apple, banana) false vs interpreter/fixture true. Correction exceeds D1 allowlist. Stop D1 and hold D2 pending scope and interface review.",
+  "D1_red":"Clean bb24eaf7ae3ca0893f3a695b70770808ed280a42 pushed ni/alpha5-yni-stage4. Fresh checkout-index, YomYNI01 dry-run confirmed. rbuild 20261231T122917Z-b0add481971d passed; --no-sync --profile fmt 20261231T123034Z-5b72251a087f passed; --no-sync driver command 20261231T123052Z-d5ded80f2b65 failed protocols.rs:77 primitive_protocol_operations_work_concrete_and_through_bounds 19/20. Earlier lib 132, contracts 35, everyday 14, native 15, modules 20, project traits 12 passed. Remaining validation and Actions not run.",
   "dispatch":"Ready 821eb57; single builder assigned D1 only. Lead owns YomYNI01. D2 awaits D1 checkpoint acceptance.",
+  "coverage_limit":"Read-only overlap research confirmed D1 must restore the full dispatcher, not just the conflict hunk. The 20 protocol tests and mixed Shape controls do not directly exercise imported generic Display/TemplateValue::Print remapping with a native dependency. Treat this as a separate follow-up before claiming that combination.",
   "design":"Independent ACCEPT 2bfaf80, no blockers. Verified P3, B/C completion and A5-006. Fresh stage4 index materialized from Git and matches e1bf9363a8c4d7587c5ebfa93ca9306e2733edb0.",
   "title":"Isolated Stage 4 protocol replay of the accepted dispatcher and mixed controls",
   "dependencies":["F02-02B","F02-02C"],
