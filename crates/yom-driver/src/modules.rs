@@ -4254,6 +4254,256 @@ mod tests {
         }
         assert_eq!(pending.contracts, expected);
     }
+
+    // F05-03B inherited postcondition provenance: the trait clause in
+    // the `arithmetic` project dependency is the defining source for
+    // both the direct `Point.area` call and the generic
+    // `arithmetic.measure(Point)` route, on both backends.
+    const INHERITED_AREA_ARITHMETIC_SOURCE: &str = concat!(
+        "pub struct Point:\n",
+        "    x: int\n",
+        "    y: int\n\n",
+        "pub trait Shape:\n",
+        "    fn area(self) -> int\n",
+        "        ensures result >= 0\n\n",
+        "impl Shape for Point:\n",
+        "    fn area(self) -> int:\n",
+        "        return self.x * self.y\n\n",
+        "pub fn measure[T: Shape](item: T) -> int:\n",
+        "    return item.area()\n",
+    );
+
+    const INHERITED_AREA_ARITHMETIC_MANIFEST: &str = concat!(
+        "schema_version = 1\n\n",
+        "[package]\n",
+        "name = \"arithmetic\"\n",
+        "version = \"0.1.0\"\n",
+        "entry = \"src/lib.yom\"\n",
+    );
+
+    const INHERITED_AREA_APP_MANIFEST: &str = concat!(
+        "schema_version = 1\n\n",
+        "[package]\n",
+        "name = \"app\"\n",
+        "version = \"0.1.0\"\n",
+        "entry = \"src/main.yom\"\n\n",
+        "[dependencies]\n",
+        "arithmetic = { path = \"../arithmetic\" }\n",
+    );
+
+    static INHERITED_AREA_COUNTER: std::sync::atomic::AtomicU64 =
+        std::sync::atomic::AtomicU64::new(0);
+
+    struct InheritedAreaProject {
+        root: std::path::PathBuf,
+        app_source: std::path::PathBuf,
+    }
+
+    impl InheritedAreaProject {
+        fn new(label: &str, app_source_text: &str) -> Self {
+            use std::sync::atomic::Ordering;
+
+            let counter = INHERITED_AREA_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let root = std::env::temp_dir().join(format!(
+                "yom-driver-modules-inherited-area-{label}-{}-{counter}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).expect("temp project creates");
+            let app_source = root.join("app/src/main.yom");
+            let project = Self { root, app_source };
+            project.write("arithmetic/yom.toml", INHERITED_AREA_ARITHMETIC_MANIFEST);
+            project.write("arithmetic/src/lib.yom", INHERITED_AREA_ARITHMETIC_SOURCE);
+            project.write("app/yom.toml", INHERITED_AREA_APP_MANIFEST);
+            project.write("app/src/main.yom", app_source_text);
+            project
+        }
+
+        fn write(&self, relative: &str, text: &str) {
+            let path = self.root.join(relative);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("temp project parent creates");
+            }
+            std::fs::write(&path, text).expect("fixture writes");
+        }
+    }
+
+    impl Drop for InheritedAreaProject {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn inherited_area_executable_name() -> &'static str {
+        if cfg!(windows) {
+            "program.exe"
+        } else {
+            "program"
+        }
+    }
+
+    fn inherited_area_first_line(bytes: &[u8]) -> String {
+        String::from_utf8_lossy(bytes)
+            .lines()
+            .next()
+            .unwrap_or("")
+            .to_owned()
+    }
+
+    fn assert_inherited_area_case(label: &str, call: &str, y: &str, negative: bool) {
+        use std::process::Command;
+
+        use crate::pipeline::{analyze_path, build_file};
+        use yom_mir::{ExecutionOutcome, Interpreter, TerminatorKind, TrapKind};
+
+        let app_source_text = format!(
+            "import arithmetic\n\nfn main():\n    let p: arithmetic.Point = arithmetic.Point {{ x: 2, y: {y} }}\n    print({call})\n"
+        );
+        let project = InheritedAreaProject::new(label, &app_source_text);
+        let analysis = analyze_path(&project.app_source);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{label}: analysis diagnostics: {:?}",
+            analysis.diagnostics
+        );
+        assert!(!analysis.internal, "{label}: analysis internal");
+        let verified = analysis.verified.expect("verified MIR");
+        let defining_file = analysis
+            .sources
+            .files()
+            .iter()
+            .find(|file| file.text() == INHERITED_AREA_ARITHMETIC_SOURCE)
+            .expect("defining file in source map");
+        let defining_id = defining_file.id();
+        assert!(
+            defining_file.name().replace('\\', "/").ends_with("arithmetic/src/lib.yom"),
+            "{label}: defining file {}",
+            defining_file.name()
+        );
+        if negative {
+            let mut area_functions = Vec::new();
+            let mut function_names = Vec::new();
+            for function in &verified.module().functions {
+                function_names.push(function.name.as_str());
+                if function.diagnostic_name() == "arithmetic.Point.area" {
+                    area_functions.push(function);
+                }
+            }
+            assert_eq!(area_functions.len(), 1, "{label}: {function_names:?}");
+            let area = area_functions[0];
+            let mut trap_blocks = Vec::new();
+            for (index, block) in area.blocks.iter().enumerate() {
+                let trap_kind = match &block.terminator.kind {
+                    TerminatorKind::Trap { kind } => Some(*kind),
+                    TerminatorKind::ContractTrap { kind, .. } => Some(*kind),
+                    _ => None,
+                };
+                if trap_kind == Some(TrapKind::PostconditionFailed) {
+                    trap_blocks.push(index);
+                }
+            }
+            assert_eq!(trap_blocks.len(), 1, "{label}: one postcondition trap");
+            let trap_span = area.blocks[trap_blocks[0]].terminator.span;
+            assert_eq!(trap_span.file(), defining_id, "{label}: MIR trap file");
+            let trap_file = analysis.sources.file(trap_span.file()).expect("MIR trap file exists");
+            let trap_position = trap_file.line_column(trap_span.start());
+            assert_eq!(
+                (trap_position.line, trap_position.column),
+                (7, 9),
+                "{label}: MIR trap location"
+            );
+            assert_eq!(
+                &trap_file.text()[trap_span.start()..trap_span.end()],
+                "ensures result >= 0",
+                "{label}: MIR trap clause"
+            );
+        }
+        let interpreted = Interpreter::new().run_main(&verified);
+        if negative {
+            assert_eq!(interpreted.stdout, "", "{label}: interpreter stdout");
+            match interpreted.outcome {
+                ExecutionOutcome::Trapped {
+                    kind: TrapKind::PostconditionFailed,
+                    span: Some(span),
+                } => {
+                    assert_eq!(span.file(), defining_id, "{label}: interpreter trap file");
+                    let file = analysis
+                        .sources
+                        .file(span.file())
+                        .expect("interpreter trap file exists");
+                    let position = file.line_column(span.start());
+                    assert_eq!(
+                        (position.line, position.column),
+                        (7, 9),
+                        "{label}: interpreter trap location"
+                    );
+                    assert_eq!(
+                        &file.text()[span.start()..span.end()],
+                        "ensures result >= 0",
+                        "{label}: interpreter trap clause"
+                    );
+                }
+                other => panic!("{label}: expected postcondition trap, got {other:?}"),
+            }
+        } else {
+            assert_eq!(interpreted.stdout, "6\n", "{label}: interpreter stdout");
+            assert_eq!(
+                interpreted.outcome,
+                ExecutionOutcome::Exited { code: 0 },
+                "{label}: interpreter exit"
+            );
+        }
+        let executable = project.root.join(inherited_area_executable_name());
+        let built = build_file(&project.app_source, &executable);
+        assert!(
+            built.diagnostics.is_empty(),
+            "{label}: build diagnostics: {:?}",
+            built.diagnostics
+        );
+        assert!(!built.internal, "{label}: build internal");
+        assert_eq!(built.artifact, Some(executable.clone()), "{label}: artifact");
+        let mut command = Command::new(&executable);
+        if negative {
+            command.env_remove("YOM_CONTRACT_DETAILS");
+        }
+        let native = command.output().expect("native executable runs");
+        if negative {
+            assert!(!native.status.success(), "{label}: native should abort");
+            assert!(native.stdout.is_empty(), "{label}: native stdout");
+            assert_eq!(
+                inherited_area_first_line(&native.stderr),
+                concat!(
+                    "fatal error: postcondition failed in function `arithmetic.Point.area` ",
+                    "at line 7, column 9"
+                ),
+                "{label}: native fatal line"
+            );
+        } else {
+            assert_eq!(native.status.code(), Some(0), "{label}: native exit");
+            assert_eq!(native.stdout, b"6\n".to_vec(), "{label}: native stdout");
+            assert!(native.stderr.is_empty(), "{label}: native stderr");
+        }
+    }
+
+    #[test]
+    fn inherited_area_provenance_direct_positive() {
+        assert_inherited_area_case("direct-positive", "p.area()", "3", false);
+    }
+
+    #[test]
+    fn inherited_area_provenance_direct_negative() {
+        assert_inherited_area_case("direct-negative", "p.area()", "-3", true);
+    }
+
+    #[test]
+    fn inherited_area_provenance_generic_positive() {
+        assert_inherited_area_case("generic-positive", "arithmetic.measure(p)", "3", false);
+    }
+
+    #[test]
+    fn inherited_area_provenance_generic_negative() {
+        assert_inherited_area_case("generic-negative", "arithmetic.measure(p)", "-3", true);
+    }
 }
 
 #[cfg(test)]
