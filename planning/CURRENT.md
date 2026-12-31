@@ -2,13 +2,14 @@
 
 **Native priority on `ni/yni`:** New integrations paused for foundation work.
 Owner authorized six parallel workstreams with balanced agent allocation.
-Twenty-two bounded foundation assignments completed, not twenty-two capabilities.
-[F03-03A](native/F03-03A.json) is in independent review on `ni/f03-03a`. Test-only
+Twenty-three bounded foundation assignments completed, not twenty-three capabilities.
+[F03-03A](native/F03-03A.json) passed independent review on `ni/f03-03a`. Test-only
 `4823f08` reproduced acceptance of a different foreign result enum with
 identical layout on `ed065f7`. Corrected `a15c7cb` rejected it and passed
 115 focused tests and the full remote workspace (2,048 passed).
 [Dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/53009542061)
-passed on Windows and Linux, including cross-host comparison.
+passed on Windows and Linux, including cross-host comparison. The fix
+covers native calls returning compiler-known Result specializations only.
 Completed: [public type fixtures](native/F02-03A.json) and
 [project declaration keys](native/F02-03B.json) in separate worktrees
 from `38bccb7`. All four strengthened fixtures passed on the unchanged
