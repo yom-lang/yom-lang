@@ -233,13 +233,20 @@ pub fn monomorphize(module: &mut HirModule) -> Result<usize, Box<Diagnostic>> {
         ));
     }
     let count = module.instances.len();
-    // Recursive and forward calls can reference targets not yet emitted.
-    let results: HashMap<_, _> = module
-        .instances
+    // Recursive, forward and trait-dispatched calls can reference targets
+    // already emitted or reserved for later emission.
+    let mut results: HashMap<_, _> = module
+        .functions
         .iter()
-        .map(|pending| &pending.request)
-        .filter_map(|r| Some((r.target, r.resolve(r.result)?)))
+        .map(|function| (function.symbol, function.return_type))
         .collect();
+    results.extend(
+        module
+            .instances
+            .iter()
+            .map(|pending| &pending.request)
+            .filter_map(|r| Some((r.target, r.resolve(r.result)?))),
+    );
     let mut emitted = Vec::with_capacity(count);
     for pending in &module.instances {
         let instance = &pending.request;
@@ -273,8 +280,14 @@ pub fn monomorphize(module: &mut HirModule) -> Result<usize, Box<Diagnostic>> {
             symbol: instance.target,
             name: format!("{}${}", instance.name, instance.target.index()),
             is_pub: false,
-            receiver: None,
-            owner_struct: None,
+            receiver: instance.receiver,
+            owner_struct: match instance.receiver {
+                Some(_) => match params.first().map(|p| p.ty) {
+                    Some(Type::Struct(symbol)) => Some(symbol),
+                    _ => return Err(malformed()),
+                },
+                None => None,
+            },
             destruction_hook_for: None,
             return_type: ty,
             params,

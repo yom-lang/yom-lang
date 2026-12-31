@@ -1,6 +1,11 @@
 //! Signature patterns never enter the concrete type/layout tables.
 
 use super::*;
+mod implementations;
+pub(super) use implementations::ConcreteImplHeader;
+pub(super) use implementations::ImplHeader;
+pub(super) use implementations::ImplProof;
+pub(super) use implementations::{MatchImpl, MethodInstance, Proof};
 
 /// Maximum number of distinct specializations per merged program.
 pub const MAX_GENERIC_INSTANCES: usize = 4096;
@@ -52,6 +57,32 @@ enum ForwardType {
     Option(GenericSlot),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum BoundKind {
+    Trait(SymbolId),
+    Protocol(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct BoundKey {
+    kind: BoundKind,
+    args: Vec<Pattern>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct BoundContext<'a> {
+    pub(super) type_params: &'a [Ident],
+    pub(super) type_param_bounds: &'a [Vec<TypeExpr>],
+}
+
+struct BoundMethod {
+    trait_symbol: SymbolId,
+    declaration_name: String,
+    declaration_params: Vec<Ident>,
+    trait_args: Vec<Pattern>,
+    method: yom_ast::TraitMethod,
+}
+
 #[derive(Clone, Copy)]
 enum CompilerConstructor {
     Option,
@@ -72,6 +103,15 @@ struct TemplateCall {
     span: SourceSpan,
 }
 
+#[derive(Clone)]
+struct TemplateMethodCall {
+    span: SourceSpan,
+    trait_symbol: SymbolId,
+    trait_args: Vec<Pattern>,
+    self_pattern: Pattern,
+    method: String,
+}
+
 /// A symbolic formal with a fresh local identity reserved for the instance.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GenericParameter {
@@ -90,6 +130,8 @@ pub struct GenericParameter {
 /// A checked template request awaiting substitution after module relocation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GenericInstance {
+    /// Method receivers retain their invariant boundaries after specialization.
+    pub receiver: Option<yom_ast::ReceiverMode>,
     /// Resolved declaration identity.
     pub template: SymbolId,
     /// Reserved direct call destination.
@@ -152,6 +194,7 @@ pub(super) struct TemplateBody {
     locals: Vec<SymbolId>,
     slots: HashMap<SymbolId, GenericSlot>,
     calls: Vec<TemplateCall>,
+    method_calls: Vec<TemplateMethodCall>,
     result: GenericSlot,
     inputs: Vec<GenericSlot>,
 }
@@ -165,8 +208,8 @@ pub(super) struct Signature<'m> {
     output: Pattern,
 }
 
-#[derive(Clone, PartialEq)]
-enum Pattern {
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Pattern {
     Known(Type),
     Parameter(usize),
     Nominal(SymbolId, Vec<Pattern>),
@@ -175,7 +218,52 @@ enum Pattern {
     Array(Box<Pattern>, usize),
 }
 
+fn type_expr_contains_self(ty: &TypeExpr) -> bool {
+    if ty.name.name == "Self" {
+        return true;
+    }
+    if let Some(array) = &ty.array
+        && type_expr_contains_self(&array.element)
+    {
+        return true;
+    }
+    ty.type_args
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .any(type_expr_contains_self)
+}
+
 impl Pattern {
+    fn is_concrete(&self) -> bool {
+        match self {
+            Self::Parameter(_) => false,
+            Self::Known(ty) => !ty.is_error(),
+            Self::Nominal(_, args) => args.iter().all(Self::is_concrete),
+            Self::Option(inner) | Self::Array(inner, _) => inner.is_concrete(),
+            Self::Result(ok, err) => ok.is_concrete() && err.is_concrete(),
+        }
+    }
+
+    fn substitute(&self, actual: &[Pattern]) -> Option<Self> {
+        Some(match self {
+            Self::Parameter(index) => actual.get(*index)?.clone(),
+            Self::Known(ty) => Self::Known(*ty),
+            Self::Nominal(id, args) => Self::Nominal(
+                *id,
+                args.iter()
+                    .map(|arg| arg.substitute(actual))
+                    .collect::<Option<Vec<_>>>()?,
+            ),
+            Self::Option(inner) => Self::Option(Box::new(inner.substitute(actual)?)),
+            Self::Result(ok, err) => Self::Result(
+                Box::new(ok.substitute(actual)?),
+                Box::new(err.substitute(actual)?),
+            ),
+            Self::Array(inner, length) => Self::Array(Box::new(inner.substitute(actual)?), *length),
+        })
+    }
+
     fn from_forward(value: ForwardType, layouts: &[Pattern]) -> Option<Self> {
         match value {
             ForwardType::Direct(GenericSlot::Parameter(i)) => Some(Self::Parameter(i)),
@@ -352,14 +440,13 @@ fn field_slot(ty: &TypeExpr, params: &[Ident]) -> Option<GenericSlot> {
 
 impl<'m> TypeChecker<'_, 'm> {
     pub(super) fn check_struct_template(&mut self, decl: &yom_ast::StructDecl) {
-        if decl.is_pub
-            || decl.is_resource
+        if decl.is_resource
             || !decl.methods.is_empty()
             || decl.fields.iter().any(|field| field.default.is_some())
         {
             self.error(
                 DiagnosticCode::INVALID_GENERIC,
-                "use a concrete struct for public types, resources, methods or defaults",
+                "use a concrete struct for resources, methods or defaults",
                 decl.name.span,
             );
         }
@@ -406,13 +493,6 @@ impl<'m> TypeChecker<'_, 'm> {
     }
 
     pub(super) fn check_enum_template(&mut self, decl: &yom_ast::EnumDecl) {
-        if decl.is_pub {
-            self.error(
-                DiagnosticCode::INVALID_GENERIC,
-                "use a concrete enum for a public declaration",
-                decl.name.span,
-            );
-        }
         for ty in decl.variants.iter().flat_map(|v| &v.payload) {
             if field_slot(ty, &decl.type_params).is_none() {
                 self.error(
@@ -430,6 +510,7 @@ impl<'m> TypeChecker<'_, 'm> {
         name: &Ident,
         params: &[Ident],
         ty: &TypeExpr,
+        bindings: &TypeBindings<'_>,
     ) -> Type {
         let args = ty.type_args.as_deref().unwrap_or_default();
         if args.len() != params.len() {
@@ -447,7 +528,7 @@ impl<'m> TypeChecker<'_, 'm> {
         }
         let types = args
             .iter()
-            .map(|arg| (self.resolve_type(arg, false), arg.span))
+            .map(|arg| (self.resolve_type_with(arg, false, bindings), arg.span))
             .collect();
         self.intern_nominal(template, types, ty.span)
     }
@@ -639,6 +720,9 @@ impl<'m> TypeChecker<'_, 'm> {
             types.push(actual);
         }
         let key = (template, types);
+        self.nominal_instance_spans
+            .entry(key.clone())
+            .or_insert(span);
         if let Some(&symbol) = self.nominal_instances.get(&key) {
             return if self.enum_templates.contains_key(&template) {
                 Type::Enum(symbol)
@@ -783,6 +867,16 @@ impl<'m> TypeChecker<'_, 'm> {
         let Some(sig) = self.generics.get(&symbol).cloned() else {
             return;
         };
+        let context = BoundContext {
+            type_params: &f.type_params,
+            type_param_bounds: &f.type_param_bounds,
+        };
+        for param in &f.params {
+            self.validate_type_expr_bounds(&param.ty, context, None, param.ty.span);
+        }
+        if let Some(return_type) = &f.return_type {
+            self.validate_type_expr_bounds(return_type, context, None, return_type.span);
+        }
         let body = self.check_template(f, &sig.inputs, &sig.output);
         if let Some(body) = &body {
             self.check_generic_contracts(f, body);
@@ -845,9 +939,79 @@ impl<'m> TypeChecker<'_, 'm> {
         }
     }
 
+    /// Resolves a trait method signature type for universal contract checking.
+    /// Concrete nominal instantiations keep their substituted layout, generic
+    /// struct templates keep their identity so fixed primitive fields remain
+    /// accessible, and any `Self`/trait-parameter dependency becomes the error
+    /// type so predicates using the whole value are rejected.
+    pub(super) fn trait_contract_type(
+        &mut self,
+        ty: &TypeExpr,
+        declaration: &yom_ast::TraitDecl,
+    ) -> Type {
+        self.trait_contract_type_for(ty, declaration).0
+    }
+
+    /// Returns the contract type and whether it is concrete enough to intern a
+    /// nominal layout; a preserved template argument is not an error but is
+    /// still trait-dependent, so enclosing templates must also stay uninterned.
+    fn trait_contract_type_for(
+        &mut self,
+        ty: &TypeExpr,
+        declaration: &yom_ast::TraitDecl,
+    ) -> (Type, bool) {
+        if ty.array.is_some() {
+            return (Type::Error, false);
+        }
+        if ty.name.name == "Self"
+            || declaration
+                .type_params
+                .iter()
+                .any(|param| param.name == ty.name.name)
+        {
+            return (Type::Error, false);
+        }
+        if let Some(&symbol) = self.struct_symbols.get(&ty.name.name) {
+            let Some(&decl) = self.struct_templates.get(&symbol) else {
+                return (Type::Struct(symbol), true);
+            };
+            let args = ty.type_args.as_deref().unwrap_or_default();
+            if args.len() != decl.type_params.len() {
+                return (Type::Error, false);
+            }
+            let mut types = Vec::with_capacity(args.len());
+            let mut concrete = true;
+            for arg in args {
+                let (resolved, arg_concrete) = self.trait_contract_type_for(arg, declaration);
+                concrete &= arg_concrete && !resolved.is_error();
+                types.push((resolved, arg.span));
+            }
+            if concrete {
+                let resolved = self.intern_nominal(symbol, types, ty.span);
+                let concrete = !resolved.is_error();
+                return (resolved, concrete);
+            }
+            return (Type::Struct(symbol), false);
+        }
+        if let Some(&symbol) = self.enum_symbols.get(&ty.name.name) {
+            return if self.enum_templates.contains_key(&symbol) {
+                (Type::Error, false)
+            } else {
+                (Type::Enum(symbol), true)
+            };
+        }
+        if let Some(primitive) = Primitive::from_name(&ty.name.name) {
+            return (Type::Primitive(primitive), true);
+        }
+        match sealed_type_from_name(&ty.name.name) {
+            Some(ty) => (ty, true),
+            None => (Type::Error, false),
+        }
+    }
+
     // Only operations independent of the substitution are available before
     // bounds. The ordinary checker still enforces purity, old and bool rules.
-    fn fixed_expression(&self, expr: &Expr, contract: Option<bool>) -> bool {
+    pub(super) fn fixed_expression(&self, expr: &Expr, contract: Option<bool>) -> bool {
         let fixed = |expr| self.fixed_expression(expr, contract);
         match &expr.kind {
             ExprKind::BoolLit(_)
@@ -864,17 +1028,27 @@ impl<'m> TypeChecker<'_, 'm> {
                         Some(SymbolKind::Result) => Some(self.current_return),
                         _ => None,
                     };
-                    matches!(ty, Some(Type::Struct(id)) if self.struct_templates.contains_key(&id))
+                    matches!(ty, Some(Type::Struct(id)) if self.struct_templates.contains_key(&id) || self.info.struct_by_symbol(id).is_some())
                 })
             }
             ExprKind::Name(name) => {
                 self.resolution.symbol_at(name.span).is_some_and(|id| {
                     match self.resolution.symbols().get(id).map(|s| s.kind) {
-                        Some(SymbolKind::Parameter) => self.info.symbol_type(id).is_some(),
+                        Some(SymbolKind::Parameter) => {
+                            self.info.symbol_type(id).is_some_and(|ty| {
+                                ty.as_primitive().is_some_and(|p| p != Primitive::Void)
+                            })
+                        }
                         Some(SymbolKind::Local) => {
                             contract.is_none() && self.info.symbol_type(id).is_some()
                         }
-                        Some(SymbolKind::Result) => contract == Some(true),
+                        Some(SymbolKind::Result) => {
+                            contract == Some(true)
+                                && matches!(
+                                    self.current_return,
+                                    Type::Primitive(primitive) if primitive != Primitive::Void
+                                )
+                        }
                         _ => false,
                     }
                 })
@@ -950,6 +1124,16 @@ impl<'m> TypeChecker<'_, 'm> {
                     let id = self.resolution.symbol_at(name.span)?;
                     let expected = match ty {
                         Some(annotation) => {
+                            let context = BoundContext {
+                                type_params: &f.type_params,
+                                type_param_bounds: &f.type_param_bounds,
+                            };
+                            self.validate_type_expr_bounds(
+                                annotation,
+                                context,
+                                None,
+                                annotation.span,
+                            );
                             let pattern = self.pattern(annotation, &f.type_params, false);
                             Some(pattern.slot(&mut body.layouts)?)
                         }
@@ -979,7 +1163,13 @@ impl<'m> TypeChecker<'_, 'm> {
                     if *op != AssignOp::Assign {
                         return None;
                     }
-                    if !binding.mutable {
+                    if self.param_mode_of(id) == ParamMode::MutReceiver {
+                        self.error(
+                            DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                            "cannot reassign the receiver `self`; assign to a field instead",
+                            target.span,
+                        );
+                    } else if !binding.mutable {
                         self.error(
                             DiagnosticCode::IMMUTABLE_ASSIGNMENT,
                             if binding.kind == SymbolKind::Parameter {
@@ -998,6 +1188,8 @@ impl<'m> TypeChecker<'_, 'm> {
                         && args.iter().all(|arg| self.fixed_expression(arg, None));
                     if print || self.fixed_expression(expr, None) {
                         self.check_statement(statement);
+                    } else if let ExprKind::Member { object, field } = &callee.kind {
+                        self.check_template_method_call(f, body, expr, object, field, args)?;
                     } else {
                         self.check_forwarding(f, body, expr, None)?;
                     }
@@ -1127,14 +1319,22 @@ impl<'m> TypeChecker<'_, 'm> {
                     ("Some".to_string(), vec![*inner]),
                 ],
             ),
-            Pattern::Result(ok, err) => (
-                "Result".to_string(),
-                None,
-                vec![
-                    ("Ok".to_string(), vec![*ok]),
-                    ("Err".to_string(), vec![*err]),
-                ],
-            ),
+            Pattern::Result(ok, err) => {
+                let ok_payload = if matches!(&*ok, Pattern::Known(Type::Primitive(Primitive::Void)))
+                {
+                    Vec::new()
+                } else {
+                    vec![*ok]
+                };
+                (
+                    "Result".to_string(),
+                    None,
+                    vec![
+                        ("Ok".to_string(), ok_payload),
+                        ("Err".to_string(), vec![*err]),
+                    ],
+                )
+            }
             _ => {
                 self.error(
                     DiagnosticCode::TYPE_MISMATCH,
@@ -1306,7 +1506,7 @@ impl<'m> TypeChecker<'_, 'm> {
         inputs: &[Pattern],
         output: &Pattern,
     ) -> Option<TemplateBody> {
-        if f.is_pub || f.name.name == "main" {
+        if f.name.name == "main" {
             return None;
         }
         let mut layouts = Vec::new();
@@ -1328,6 +1528,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 .filter_map(|(p, &slot)| Some((self.resolution.symbol_at(p.name.span)?, slot)))
                 .collect(),
             calls: Vec::new(),
+            method_calls: Vec::new(),
             result,
             inputs: indices,
         };
@@ -1569,6 +1770,170 @@ impl<'m> TypeChecker<'_, 'm> {
         }
     }
 
+    fn find_bound_methods(
+        &mut self,
+        f: &Function,
+        param_index: usize,
+        method_name: &str,
+    ) -> Vec<BoundMethod> {
+        let caller = BoundContext {
+            type_params: &f.type_params,
+            type_param_bounds: &f.type_param_bounds,
+        };
+        let mut candidates = Vec::new();
+        for key in self.caller_bound_keys(caller, param_index, &Pattern::Parameter(param_index)) {
+            let BoundKind::Trait(symbol) = key.kind else {
+                continue;
+            };
+            let declaration = self.trait_declarations[&symbol];
+            if let Some(method) = declaration
+                .methods
+                .iter()
+                .find(|method| method.name.name == method_name)
+            {
+                candidates.push(BoundMethod {
+                    trait_symbol: symbol,
+                    declaration_name: declaration.name.name.clone(),
+                    declaration_params: declaration.type_params.clone(),
+                    trait_args: key.args,
+                    method: method.clone(),
+                });
+            }
+        }
+        candidates
+    }
+
+    fn check_template_method_call(
+        &mut self,
+        f: &Function,
+        body: &mut TemplateBody,
+        value: &Expr,
+        object: &Expr,
+        field: &Ident,
+        args: &[Expr],
+    ) -> Option<GenericSlot> {
+        let receiver_slot = self.template_operand(f, body, object, None)?;
+        let GenericSlot::Parameter(param_index) = receiver_slot else {
+            let found = match receiver_slot {
+                GenericSlot::Parameter(i) => f.type_params[i].name.clone(),
+                GenericSlot::Fixed(p) => self.display_type(Type::Primitive(p)),
+                GenericSlot::Layout(i) => self.describe_pattern(
+                    body.layouts.get(i).unwrap_or(&Pattern::Known(Type::Error)),
+                    &f.type_params,
+                ),
+            };
+            self.error(
+                DiagnosticCode::INVALID_CALL,
+                format!(
+                    "method `{}` requires a type-parameter receiver in a generic body, found `{found}`",
+                    field.name
+                ),
+                value.span,
+            );
+            return None;
+        };
+        let candidates = self.find_bound_methods(f, param_index, &field.name);
+        if candidates.is_empty() {
+            self.error(
+                DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED,
+                format!(
+                    "type parameter `{}` has no method `{}`; add a trait bound that provides it",
+                    f.type_params[param_index].name, field.name
+                ),
+                value.span,
+            );
+            return None;
+        }
+        if candidates.len() > 1 {
+            let names = candidates
+                .iter()
+                .map(|candidate| candidate.declaration_name.clone())
+                .collect::<Vec<_>>()
+                .join(", ");
+            self.error(
+                DiagnosticCode::AMBIGUOUS_METHOD,
+                format!(
+                    "ambiguous call to method `{}` on type parameter `{}`; candidates: {names}",
+                    field.name, f.type_params[param_index].name
+                ),
+                value.span,
+            );
+            return None;
+        }
+        let candidate = candidates.into_iter().next().expect("one candidate");
+        let method = candidate.method.clone();
+        self.template_method_receivers.insert(
+            (object.span, field.name.clone()),
+            method
+                .receiver
+                .map(|receiver| receiver.mode)
+                .unwrap_or(yom_ast::ReceiverMode::Value),
+        );
+        if method
+            .receiver
+            .is_some_and(|receiver| receiver.mode == yom_ast::ReceiverMode::Mut)
+            && !self.is_mutable_lvalue(object)
+        {
+            self.error(
+                DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                format!(
+                    "cannot call mutating method `{}` on an immutable receiver",
+                    field.name
+                ),
+                value.span,
+            );
+        }
+        if args.len() != method.params.len() {
+            self.error(
+                DiagnosticCode::INVALID_CALL,
+                format!(
+                    "method `{}` expects {} argument(s), found {}",
+                    field.name,
+                    method.params.len(),
+                    args.len()
+                ),
+                value.span,
+            );
+            return None;
+        }
+        let self_pattern = Pattern::Parameter(param_index);
+        let mut param_patterns = Vec::with_capacity(method.params.len());
+        for param in &method.params {
+            param_patterns.push(self.trait_pattern(
+                &param.ty,
+                &candidate.declaration_params,
+                &candidate.trait_args,
+                &self_pattern,
+                false,
+            ));
+        }
+        for ((arg, param), pattern) in args.iter().zip(&method.params).zip(&param_patterns) {
+            self.check_argument_mode(arg, param.mode, &param.name.name, &field.name);
+            let expected_slot = pattern.slot(&mut body.layouts)?;
+            self.template_operand(f, body, unwrap_argument(arg), Some(expected_slot))?;
+        }
+        let result_pattern = match &method.return_type {
+            Some(ty) => self.trait_pattern(
+                ty,
+                &candidate.declaration_params,
+                &candidate.trait_args,
+                &self_pattern,
+                true,
+            ),
+            None => Pattern::Known(Type::void()),
+        };
+        let result_slot = GenericSlot::from_result(&result_pattern)
+            .or_else(|| result_pattern.slot(&mut body.layouts))?;
+        body.method_calls.push(TemplateMethodCall {
+            span: value.span,
+            trait_symbol: candidate.trait_symbol,
+            trait_args: candidate.trait_args,
+            self_pattern,
+            method: field.name.clone(),
+        });
+        Some(result_slot)
+    }
+
     fn template_operand(
         &mut self,
         f: &Function,
@@ -1584,20 +1949,36 @@ impl<'m> TypeChecker<'_, 'm> {
         } else if let Some(call) = compiler_variant {
             self.template_compiler_constructor(f, body, value, call, expected)?
         } else if matches!(value.kind, ExprKind::StructLit { .. }) || variant.is_some() {
-            let (id, type_name, arity, mut operands) = match &value.kind {
-                ExprKind::StructLit { type_name, fields } => {
-                    let id = *self.struct_symbols.get(&type_name.name)?;
-                    let decl = *self.struct_templates.get(&id)?;
-                    let operands = self.struct_operands(decl, fields, value.span)?;
-                    (id, type_name, decl.type_params.len(), operands)
-                }
-                _ => {
-                    let (id, field, args) = variant?;
-                    let &(decl, _) = self.enum_templates.get(&id)?;
-                    let operands = self.variant_operands(decl, field, args, value.span)?;
-                    (id, &decl.name, decl.type_params.len(), operands)
-                }
-            };
+            let (id, type_name, declaration_params, declaration_bounds, mut operands) =
+                match &value.kind {
+                    ExprKind::StructLit {
+                        type_name, fields, ..
+                    } => {
+                        let id = *self.struct_symbols.get(&type_name.name)?;
+                        let decl = *self.struct_templates.get(&id)?;
+                        let operands = self.struct_operands(decl, fields, value.span)?;
+                        (
+                            id,
+                            type_name,
+                            decl.type_params.clone(),
+                            decl.type_param_bounds.clone(),
+                            operands,
+                        )
+                    }
+                    _ => {
+                        let (id, field, args) = variant?;
+                        let &(decl, _) = self.enum_templates.get(&id)?;
+                        let operands = self.variant_operands(decl, field, args, value.span)?;
+                        (
+                            id,
+                            &decl.name,
+                            decl.type_params.clone(),
+                            decl.type_param_bounds.clone(),
+                            operands,
+                        )
+                    }
+                };
+            let arity = declaration_params.len();
             let params = (0..arity).map(Pattern::Parameter).collect();
             let pattern = Pattern::Nominal(id, params);
             let mut slots = vec![None; arity];
@@ -1630,6 +2011,24 @@ impl<'m> TypeChecker<'_, 'm> {
                     }
                 }
             }
+            let actual_patterns = slots
+                .iter()
+                .map(|slot| {
+                    slot.and_then(|slot| Pattern::from_forward(slot, &body.layouts))
+                        .unwrap_or(Pattern::Known(Type::Error))
+                })
+                .collect::<Vec<_>>();
+            self.check_bound_patterns(
+                BoundContext {
+                    type_params: &f.type_params,
+                    type_param_bounds: &f.type_param_bounds,
+                },
+                &type_name.name,
+                &declaration_params,
+                &declaration_bounds,
+                &actual_patterns,
+                value.span,
+            );
             let Some(ForwardType::Direct(slot)) = pattern.forwarded(&slots, &mut body.layouts)
             else {
                 self.error(
@@ -1645,13 +2044,13 @@ impl<'m> TypeChecker<'_, 'm> {
             body.literals.insert(value.span, slot);
             slot
         } else if let ExprKind::Member { object, field } = &value.kind {
-            let GenericSlot::Layout(i) = self.binding_slot(body, object)? else {
+            let GenericSlot::Layout(i) = self.template_operand(f, body, object, None)? else {
                 return None;
             };
-            let Pattern::Nominal(template, args) = &body.layouts[i] else {
+            let Pattern::Nominal(template, args) = body.layouts[i].clone() else {
                 return None;
             };
-            let decl = self.struct_templates.get(template)?;
+            let decl = self.struct_templates.get(&template)?;
             let Some(index) = decl.fields.iter().position(|f| f.name.name == field.name) else {
                 self.error(
                     DiagnosticCode::STRUCT_ERROR,
@@ -1661,11 +2060,24 @@ impl<'m> TypeChecker<'_, 'm> {
                 return None;
             };
             let slot = match field_slot(&decl.fields[index].ty, &decl.type_params)? {
-                GenericSlot::Parameter(j) => GenericSlot::from_pattern(&args[j])?,
+                GenericSlot::Parameter(j) => args.get(j)?.slot(&mut body.layouts)?,
                 fixed => fixed,
             };
             body.projections.insert(value.span, (index, slot));
+            if let Some(ty) = slot.resolve(&[]) {
+                self.info.record_expr(value.span, ty);
+            } else {
+                self.symbolic_projections.insert(value.span);
+            }
             slot
+        } else if let ExprKind::Call {
+            callee,
+            args,
+            type_args: None,
+        } = &value.kind
+            && let ExprKind::Member { object, field } = &callee.kind
+        {
+            self.check_template_method_call(f, body, value, object, field, args)?
         } else if matches!(value.kind, ExprKind::Call { .. }) {
             self.check_forwarding(f, body, value, expected)?
         } else {
@@ -1684,7 +2096,7 @@ impl<'m> TypeChecker<'_, 'm> {
         {
             let describe = |slot| match slot {
                 GenericSlot::Parameter(i) => f.type_params[i].name.clone(),
-                GenericSlot::Layout(i) => self.describe_pattern(&body.layouts[i], f),
+                GenericSlot::Layout(i) => self.describe_pattern(&body.layouts[i], &f.type_params),
                 GenericSlot::Fixed(p) => self.display_type(Type::Primitive(p)),
             };
             self.error(
@@ -1700,27 +2112,522 @@ impl<'m> TypeChecker<'_, 'm> {
         Some(actual)
     }
 
-    fn describe_pattern(&self, pattern: &Pattern, f: &Function) -> String {
+    fn template_bound_key(&mut self, bound: &TypeExpr, params: &[Ident]) -> Option<BoundKey> {
+        let no_self = Pattern::Known(Type::Error);
+        self.trait_bound_key(bound, params, &no_self)
+    }
+
+    fn trait_bound_key(
+        &mut self,
+        bound: &TypeExpr,
+        params: &[Ident],
+        self_pattern: &Pattern,
+    ) -> Option<BoundKey> {
+        let kind = if is_protocol_trait_name(&bound.name.name) {
+            BoundKind::Protocol(bound.name.name.clone())
+        } else {
+            BoundKind::Trait(self.trait_symbols.get(&bound.name.name).copied()?)
+        };
+        let identity = (0..params.len())
+            .map(Pattern::Parameter)
+            .collect::<Vec<_>>();
+        let args = bound
+            .type_args
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|arg| self.trait_pattern(arg, params, &identity, self_pattern, false))
+            .collect();
+        Some(BoundKey { kind, args })
+    }
+
+    fn trait_pattern(
+        &mut self,
+        ty: &TypeExpr,
+        params: &[Ident],
+        param_args: &[Pattern],
+        self_pattern: &Pattern,
+        allow_void: bool,
+    ) -> Pattern {
+        if let Some(array) = &ty.array {
+            return Pattern::Array(
+                Box::new(self.trait_pattern(
+                    &array.element,
+                    params,
+                    param_args,
+                    self_pattern,
+                    false,
+                )),
+                array.length,
+            );
+        }
+        if ty.name.name == "Self" {
+            if ty.type_args.is_some() {
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    "`Self` does not take type arguments",
+                    ty.span,
+                );
+                return Pattern::Known(Type::Error);
+            }
+            return self_pattern.clone();
+        }
+        if let Some(index) = params.iter().position(|param| param.name == ty.name.name) {
+            if ty.type_args.is_some() {
+                self.error(
+                    DiagnosticCode::INVALID_GENERIC,
+                    "a type parameter takes no arguments",
+                    ty.span,
+                );
+                return Pattern::Known(Type::Error);
+            }
+            return param_args
+                .get(index)
+                .cloned()
+                .unwrap_or(Pattern::Known(Type::Error));
+        }
+        if let Some(args) = &ty.type_args {
+            // User generic declarations shadow the compiler Option/Result
+            // fallbacks exactly as in pattern() and resolve_type_with().
+            if let Some(symbol) = self.struct_symbols.get(&ty.name.name).copied()
+                && let Some(decl) = self.struct_templates.get(&symbol).copied()
+                && args.len() == decl.type_params.len()
+            {
+                let args = args
+                    .iter()
+                    .map(|arg| self.trait_pattern(arg, params, param_args, self_pattern, false))
+                    .collect();
+                return Pattern::Nominal(symbol, args);
+            }
+            if let Some(symbol) = self.enum_symbols.get(&ty.name.name).copied()
+                && let Some((decl, _)) = self.enum_templates.get(&symbol).cloned()
+                && args.len() == decl.type_params.len()
+            {
+                let args = args
+                    .iter()
+                    .map(|arg| self.trait_pattern(arg, params, param_args, self_pattern, false))
+                    .collect();
+                return Pattern::Nominal(symbol, args);
+            }
+            let shadowed = |name: &str, this: &Self| {
+                this.struct_symbols.contains_key(name) || this.enum_symbols.contains_key(name)
+            };
+            if ty.name.name == "Option" && args.len() == 1 && !shadowed("Option", self) {
+                return Pattern::Option(Box::new(self.trait_pattern(
+                    &args[0],
+                    params,
+                    param_args,
+                    self_pattern,
+                    false,
+                )));
+            }
+            if ty.name.name == "Result" && args.len() == 2 && !shadowed("Result", self) {
+                return Pattern::Result(
+                    Box::new(self.trait_pattern(&args[0], params, param_args, self_pattern, true)),
+                    Box::new(self.trait_pattern(&args[1], params, param_args, self_pattern, false)),
+                );
+            }
+        }
+        self.pattern(ty, params, allow_void)
+    }
+
+    fn caller_bound_keys(
+        &mut self,
+        caller: BoundContext<'_>,
+        param_index: usize,
+        self_pattern: &Pattern,
+    ) -> Vec<BoundKey> {
+        const MAX_BOUND_ANCESTORS: usize = 4096;
+        let mut keys = Vec::new();
+        let mut seen: HashSet<BoundKey> = HashSet::new();
+        let bounds = caller
+            .type_param_bounds
+            .get(param_index)
+            .cloned()
+            .unwrap_or_default();
+        for bound in &bounds {
+            let Some(base) = self.template_bound_key(bound, caller.type_params) else {
+                continue;
+            };
+            if seen.insert(base.clone()) {
+                keys.push(base.clone());
+            }
+            let BoundKind::Trait(root) = base.kind else {
+                continue;
+            };
+            let mut pending = vec![(root, base.args.clone())];
+            let mut visited: HashSet<(SymbolId, Vec<Pattern>)> = HashSet::new();
+            while let Some((trait_symbol, args)) = pending.pop() {
+                if !visited.insert((trait_symbol, args.clone())) {
+                    continue;
+                }
+                if visited.len() > MAX_BOUND_ANCESTORS {
+                    self.error(
+                        DiagnosticCode::INVALID_GENERIC,
+                        format!("trait bound expansion exceeds {MAX_BOUND_ANCESTORS} states"),
+                        bound.span,
+                    );
+                    return Vec::new();
+                }
+                let Some(ancestor) = self.trait_declarations.get(&trait_symbol).copied().cloned()
+                else {
+                    continue;
+                };
+                for supertrait in &ancestor.supertraits {
+                    let mut next_args = Vec::new();
+                    for arg in supertrait.type_args.as_deref().unwrap_or_default() {
+                        next_args.push(self.trait_pattern(
+                            arg,
+                            &ancestor.type_params,
+                            &args,
+                            self_pattern,
+                            false,
+                        ));
+                    }
+                    let key = if is_protocol_trait_name(&supertrait.name.name) {
+                        BoundKey {
+                            kind: BoundKind::Protocol(supertrait.name.name.clone()),
+                            args: next_args.clone(),
+                        }
+                    } else if let Some(&symbol) = self.trait_symbols.get(&supertrait.name.name) {
+                        BoundKey {
+                            kind: BoundKind::Trait(symbol),
+                            args: next_args.clone(),
+                        }
+                    } else {
+                        continue;
+                    };
+                    if seen.insert(key.clone()) {
+                        keys.push(key.clone());
+                    }
+                    if let BoundKind::Trait(symbol) = key.kind {
+                        pending.push((symbol, next_args));
+                    }
+                }
+            }
+        }
+        keys
+    }
+
+    fn explain_bound_key(&self, key: &BoundKey, params: &[Ident]) -> String {
+        let name = match &key.kind {
+            BoundKind::Trait(symbol) => self
+                .trait_declarations
+                .get(symbol)
+                .map(|decl| decl.name.name.clone())
+                .unwrap_or_else(|| "<unknown>".to_owned()),
+            BoundKind::Protocol(name) => name.clone(),
+        };
+        if key.args.is_empty() {
+            name
+        } else {
+            format!(
+                "{name}[{}]",
+                key.args
+                    .iter()
+                    .map(|arg| self.describe_pattern(arg, params))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }
+    }
+
+    fn bound_is_proven(
+        &mut self,
+        caller: BoundContext<'_>,
+        actual: &Pattern,
+        required: &BoundKey,
+        caller_bounds: &mut HashMap<usize, Vec<BoundKey>>,
+        span: SourceSpan,
+    ) -> Proof {
+        if let Pattern::Parameter(index) = actual {
+            if !caller_bounds.contains_key(index) {
+                let keys = self.caller_bound_keys(caller, *index, actual);
+                caller_bounds.insert(*index, keys);
+            }
+            return if caller_bounds
+                .get(index)
+                .is_some_and(|keys| keys.contains(required))
+            {
+                Proof::Proven
+            } else {
+                Proof::Missing
+            };
+        }
+        if let BoundKind::Trait(symbol) = required.kind {
+            match self.match_impl(caller, actual, symbol, &required.args, span) {
+                MatchImpl::Matched(..) => return Proof::Proven,
+                MatchImpl::Limit => return Proof::Limit,
+                MatchImpl::Missing => {}
+            }
+        }
+        if !actual.is_concrete() {
+            return Proof::Missing;
+        }
+        match &required.kind {
+            BoundKind::Protocol(_) => Proof::Missing,
+            BoundKind::Trait(trait_symbol) => {
+                if !required.args.iter().all(Pattern::is_concrete) {
+                    return Proof::Missing;
+                }
+                let empty = Bindings {
+                    names: &[],
+                    values: Vec::new(),
+                };
+                let Some(target) = self.substitute(actual, &empty, span) else {
+                    return Proof::Missing;
+                };
+                if target.is_error() {
+                    return Proof::Missing;
+                }
+                let mut resolved_args = Vec::with_capacity(required.args.len());
+                for arg in &required.args {
+                    let Some(ty) = self.substitute(arg, &empty, span) else {
+                        return Proof::Missing;
+                    };
+                    if ty.is_error() {
+                        return Proof::Missing;
+                    }
+                    resolved_args.push(ty);
+                }
+                if self.trait_implementations.iter().any(|record| {
+                    record.trait_symbol == *trait_symbol
+                        && record.trait_args == resolved_args
+                        && record.target == target
+                }) {
+                    Proof::Proven
+                } else {
+                    Proof::Missing
+                }
+            }
+        }
+    }
+
+    fn check_bound_patterns(
+        &mut self,
+        caller: BoundContext<'_>,
+        owner: &str,
+        params: &[Ident],
+        bounds: &[Vec<TypeExpr>],
+        actual_patterns: &[Pattern],
+        span: SourceSpan,
+    ) {
+        if bounds.is_empty() {
+            return;
+        }
+        let mut caller_bounds: HashMap<usize, Vec<BoundKey>> = HashMap::new();
+        for (index, bounds) in bounds.iter().enumerate() {
+            let Some(actual) = actual_patterns.get(index) else {
+                continue;
+            };
+            if matches!(actual, Pattern::Known(ty) if ty.is_error()) {
+                continue;
+            }
+            let Some(param) = params.get(index) else {
+                continue;
+            };
+            let mut seen: HashSet<BoundKey> = HashSet::new();
+            for bound in bounds {
+                let Some(base) = self.template_bound_key(bound, params) else {
+                    continue;
+                };
+                let Some(args) = base
+                    .args
+                    .iter()
+                    .map(|arg| arg.substitute(actual_patterns))
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    continue;
+                };
+                let required = BoundKey {
+                    kind: base.kind,
+                    args,
+                };
+                if !seen.insert(required.clone()) {
+                    continue;
+                }
+                match self.bound_is_proven(caller, actual, &required, &mut caller_bounds, span) {
+                    Proof::Proven => continue,
+                    Proof::Limit => return,
+                    Proof::Missing => {}
+                }
+                let actual_display = self.describe_pattern(actual, caller.type_params);
+                let bound_display = self.explain_bound_key(&required, caller.type_params);
+                let message = match required.kind {
+                    BoundKind::Protocol(_) => format!(
+                        "`{actual_display}` does not satisfy protocol bound `{bound_display}` required by type parameter `{}` of `{owner}`; protocol trait bounds are not implemented yet",
+                        param.name
+                    ),
+                    BoundKind::Trait(_) => format!(
+                        "`{actual_display}` does not satisfy trait bound `{bound_display}` required by type parameter `{}` of `{owner}`",
+                        param.name
+                    ),
+                };
+                self.error(DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED, message, span);
+            }
+        }
+    }
+
+    pub(super) fn validate_trait_method_type_bounds(
+        &mut self,
+        ty: &TypeExpr,
+        declaration: &yom_ast::TraitDecl,
+    ) {
+        let mut type_params = declaration.type_params.clone();
+        let mut type_param_bounds = declaration.type_param_bounds.clone();
+        let self_index = type_params.len();
+        type_params.push(Ident::new("Self", declaration.name.span));
+        type_param_bounds.push(declaration.supertraits.clone());
+        let context = BoundContext {
+            type_params: &type_params,
+            type_param_bounds: &type_param_bounds,
+        };
+        let self_pattern = Pattern::Parameter(self_index);
+        self.validate_type_expr_bounds(ty, context, Some(&self_pattern), ty.span);
+    }
+
+    pub(super) fn validate_type_expr_bounds(
+        &mut self,
+        ty: &TypeExpr,
+        context: BoundContext<'_>,
+        self_pattern: Option<&Pattern>,
+        span: SourceSpan,
+    ) {
+        if let Some(array) = &ty.array {
+            self.validate_type_expr_bounds(&array.element, context, self_pattern, span);
+            return;
+        }
+        let Some(type_args) = ty.type_args.as_deref() else {
+            return;
+        };
+        for arg in type_args {
+            self.validate_type_expr_bounds(arg, context, self_pattern, arg.span);
+        }
+        let error_pattern = Pattern::Known(Type::Error);
+        let self_pattern = self_pattern.unwrap_or(&error_pattern);
+        let identity = (0..context.type_params.len())
+            .map(Pattern::Parameter)
+            .collect::<Vec<_>>();
+        let template = if let Some(&symbol) = self.struct_symbols.get(&ty.name.name) {
+            self.struct_templates.get(&symbol).map(|decl| {
+                (
+                    decl.name.name.clone(),
+                    decl.type_params.clone(),
+                    decl.type_param_bounds.clone(),
+                )
+            })
+        } else if let Some(&symbol) = self.enum_symbols.get(&ty.name.name) {
+            self.enum_templates.get(&symbol).map(|(decl, _)| {
+                (
+                    decl.name.name.clone(),
+                    decl.type_params.clone(),
+                    decl.type_param_bounds.clone(),
+                )
+            })
+        } else {
+            None
+        };
+        if let Some((name, params, bounds)) = template
+            && !bounds.is_empty()
+            && type_args.len() == params.len()
+        {
+            let patterns = type_args
+                .iter()
+                .map(|arg| {
+                    self.trait_pattern(arg, context.type_params, &identity, self_pattern, false)
+                })
+                .collect::<Vec<_>>();
+            self.check_bound_patterns(context, &name, &params, &bounds, &patterns, span);
+        }
+        if let Some(&trait_symbol) = self.trait_symbols.get(&ty.name.name)
+            && let Some(declaration) = self.trait_declarations.get(&trait_symbol).copied().cloned()
+            && !declaration.type_param_bounds.is_empty()
+            && type_args.len() == declaration.type_params.len()
+        {
+            let bounds = declaration
+                .type_param_bounds
+                .iter()
+                .map(|list| {
+                    list.iter()
+                        .filter(|bound| !type_expr_contains_self(bound))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>();
+            if bounds.iter().any(|list| !list.is_empty()) {
+                let patterns = type_args
+                    .iter()
+                    .map(|arg| {
+                        self.trait_pattern(arg, context.type_params, &identity, self_pattern, false)
+                    })
+                    .collect::<Vec<_>>();
+                self.check_bound_patterns(
+                    context,
+                    &declaration.name.name,
+                    &declaration.type_params,
+                    &bounds,
+                    &patterns,
+                    span,
+                );
+            }
+        }
+    }
+
+    fn check_forwarded_bounds(
+        &mut self,
+        caller: &Function,
+        callee: &Function,
+        slots: &[Option<ForwardType>],
+        body: &TemplateBody,
+        span: SourceSpan,
+    ) {
+        if callee.type_param_bounds.is_empty() {
+            return;
+        }
+        let actual_patterns = slots
+            .iter()
+            .map(|slot| {
+                slot.and_then(|slot| Pattern::from_forward(slot, &body.layouts))
+                    .unwrap_or(Pattern::Known(Type::Error))
+            })
+            .collect::<Vec<_>>();
+        self.check_bound_patterns(
+            BoundContext {
+                type_params: &caller.type_params,
+                type_param_bounds: &caller.type_param_bounds,
+            },
+            &callee.name.name,
+            &callee.type_params,
+            &callee.type_param_bounds,
+            &actual_patterns,
+            span,
+        );
+    }
+
+    fn describe_pattern(&self, pattern: &Pattern, type_params: &[Ident]) -> String {
         match pattern {
-            Pattern::Parameter(i) => f.type_params[*i].name.clone(),
+            Pattern::Parameter(i) => type_params
+                .get(*i)
+                .map(|param| param.name.clone())
+                .unwrap_or_else(|| "<unknown>".to_owned()),
             Pattern::Known(ty) => self.display_type(*ty),
             Pattern::Nominal(id, args) => {
                 let names = args
                     .iter()
-                    .map(|arg| self.describe_pattern(arg, f))
+                    .map(|arg| self.describe_pattern(arg, type_params))
                     .collect::<Vec<_>>();
                 format!("{}[{}]", self.nominal_names[id], names.join(", "))
             }
             Pattern::Option(inner) => {
-                format!("Option[{}]", self.describe_pattern(inner, f))
+                format!("Option[{}]", self.describe_pattern(inner, type_params))
             }
             Pattern::Result(ok, err) => format!(
                 "Result[{}, {}]",
-                self.describe_pattern(ok, f),
-                self.describe_pattern(err, f)
+                self.describe_pattern(ok, type_params),
+                self.describe_pattern(err, type_params)
             ),
             Pattern::Array(inner, length) => {
-                format!("[{}; {length}]", self.describe_pattern(inner, f))
+                format!("[{}; {length}]", self.describe_pattern(inner, type_params))
             }
         }
     }
@@ -1746,13 +2653,24 @@ impl<'m> TypeChecker<'_, 'm> {
         let template = self.resolution.symbol_at(name.span)?;
         let sig = self.generics.get(&template)?;
         let out = sig.output.clone();
-        if sig.inputs.len() != args.len() {
+        let params = sig.declaration.params.clone();
+        let callee_decl = sig.declaration.clone();
+        let inputs = sig.inputs.clone();
+        if inputs.len() != args.len() {
+            self.error(
+                DiagnosticCode::INVALID_CALL,
+                format!(
+                    "`{}` expects {} argument(s), found {}",
+                    name.name,
+                    inputs.len(),
+                    args.len()
+                ),
+                value.span,
+            );
             return None;
         }
-        let params = &sig.declaration.params;
-        let mut slots = vec![None; sig.declaration.type_params.len()];
-        let inputs = sig.inputs.clone();
-        for (arg, param) in args.iter().zip(params) {
+        let mut slots = vec![None; callee_decl.type_params.len()];
+        for (arg, param) in args.iter().zip(&params) {
             self.check_argument_mode(arg, param.mode, &param.name.name, &name.name);
         }
         if let Some(explicit) = type_args {
@@ -1768,12 +2686,15 @@ impl<'m> TypeChecker<'_, 'm> {
                 );
                 return None;
             }
+            let context = BoundContext {
+                type_params: &f.type_params,
+                type_param_bounds: &f.type_param_bounds,
+            };
             for (slot, ty) in slots.iter_mut().zip(explicit.iter()) {
+                self.validate_type_expr_bounds(ty, context, None, ty.span);
                 let pattern = self.pattern(ty, &f.type_params, false);
                 *slot = Some(match &pattern {
-                    Pattern::Option(inner) => {
-                        ForwardType::Option(GenericSlot::from_pattern(inner)?)
-                    }
+                    Pattern::Option(inner) => ForwardType::Option(inner.slot(&mut body.layouts)?),
                     _ => ForwardType::Direct(pattern.slot(&mut body.layouts)?),
                 });
             }
@@ -1810,14 +2731,14 @@ impl<'m> TypeChecker<'_, 'm> {
                 && self.option_fallback_ident(object).is_some()
                 && let [payload] = args.as_slice()
                 && argument_mode(payload) == ParamMode::Read
+                && !matches!(context, Some(ForwardType::Direct(_)))
             {
                 let Pattern::Parameter(i) = pattern else {
                     return None;
                 };
                 let inner = match context {
                     Some(ForwardType::Option(inner)) => Some(inner),
-                    Some(ForwardType::Direct(_)) => return None,
-                    None => None,
+                    None | Some(ForwardType::Direct(_)) => None,
                 };
                 constructors.push((arg.span, i));
                 ForwardType::Option(self.template_operand(f, body, payload, inner)?)
@@ -1837,9 +2758,9 @@ impl<'m> TypeChecker<'_, 'm> {
                 }
             }
         }
-        let ForwardType::Direct(actual) = out.forwarded(&slots, &mut body.layouts)? else {
-            return None;
-        };
+        self.check_forwarded_bounds(f, &callee_decl, &slots, body, value.span);
+        let actual =
+            Pattern::to_slot(out.forwarded(&slots, &mut body.layouts)?, &mut body.layouts)?;
         body.calls.push(TemplateCall {
             template,
             constructors,
@@ -1899,6 +2820,52 @@ impl<'m> TypeChecker<'_, 'm> {
             let index = self.info.instances.len() - 1;
             // Reserve before visiting children, in source-order DFS.
             self.instance_symbols.insert(key.clone(), target);
+            for call in &body.method_calls {
+                let Some(self_ty) = self.substitute(&call.self_pattern, &bindings, call.span)
+                else {
+                    return;
+                };
+                let mut trait_args = Vec::with_capacity(call.trait_args.len());
+                for arg in &call.trait_args {
+                    let Some(ty) = self.substitute(arg, &bindings, call.span) else {
+                        return;
+                    };
+                    trait_args.push(ty);
+                }
+                let lookup = TraitMethodKey {
+                    trait_symbol: call.trait_symbol,
+                    trait_args,
+                    target: self_ty,
+                    method: call.method.clone(),
+                };
+                match self.impl_method_instance(&lookup, call.span) {
+                    MethodInstance::Found(template, types) => {
+                        work.push(((template, types), call.span, Some(index), depth + 1));
+                        continue;
+                    }
+                    MethodInstance::Limit => return,
+                    MethodInstance::Missing => {}
+                }
+                match self.trait_method_symbols.get(&lookup).copied() {
+                    Some(method_target) => {
+                        self.info.instances[index]
+                            .targets
+                            .insert(call.span, method_target);
+                    }
+                    None => {
+                        self.error(
+                            DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED,
+                            format!(
+                                "no trait implementation provides method `{}` for `{}`",
+                                call.method,
+                                self.display_type(self_ty)
+                            ),
+                            call.span,
+                        );
+                        return;
+                    }
+                }
+            }
             for call in body.calls.iter().rev() {
                 let mut args = Vec::with_capacity(call.substitution.len());
                 for input in &call.substitution {
@@ -1915,6 +2882,21 @@ impl<'m> TypeChecker<'_, 'm> {
                         return;
                     }
                     args.push(ty);
+                }
+                if let Some(declaration) = self
+                    .generics
+                    .get(&call.template)
+                    .map(|sig| sig.declaration.clone())
+                {
+                    let already_reported = self.diagnostics.iter().any(|diagnostic| {
+                        diagnostic.code == DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED
+                            && diagnostic.span == Some(call.span)
+                    });
+                    if !already_reported
+                        && !self.check_type_parameter_bounds(&declaration, &args, call.span)
+                    {
+                        return;
+                    }
                 }
                 for &(site, position) in &call.constructors {
                     if let Type::Enum(symbol) = args[position] {
@@ -1961,13 +2943,18 @@ impl<'m> TypeChecker<'_, 'm> {
                 }
             })
             .collect();
+        let inherited_result = self
+            .info
+            .effective_contracts
+            .get(&sig.symbol)
+            .is_some_and(|contracts| contracts.result_symbol.is_some());
         let result_symbol = (body.result != GenericSlot::Fixed(Primitive::Void)
-            && f.contracts.iter().any(|c| c.kind == ContractKind::Ensures))
-        .then(|| {
-            let symbol = SymbolId::from_index(self.next_synthetic);
-            self.next_synthetic += 1;
-            symbol
-        });
+            && (f.contracts.iter().any(|c| c.kind == ContractKind::Ensures) || inherited_result))
+            .then(|| {
+                let symbol = SymbolId::from_index(self.next_synthetic);
+                self.next_synthetic += 1;
+                symbol
+            });
         let locals = body
             .locals
             .iter()
@@ -1978,6 +2965,7 @@ impl<'m> TypeChecker<'_, 'm> {
             })
             .collect();
         self.info.instances.push(GenericInstance {
+            receiver: f.receiver.map(|r| r.mode),
             locals,
             template: sig.symbol,
             target,
@@ -2032,11 +3020,17 @@ impl<'m> TypeChecker<'_, 'm> {
         if let Some((id, arity)) = nominal
             && let Some(args) = ty.type_args.as_deref()
             && args.len() == arity
-            && let Some(args) = args
-                .iter()
-                .map(|arg| field_pattern(arg, names))
-                .collect::<Option<_>>()
         {
+            let args = args
+                .iter()
+                .map(|arg| self.pattern(arg, names, false))
+                .collect::<Vec<_>>();
+            if args
+                .iter()
+                .any(|pattern| matches!(pattern, Pattern::Known(ty) if ty.is_error()))
+            {
+                return Pattern::Known(Type::Error);
+            }
             return Pattern::Nominal(id, args);
         }
         if !self.struct_symbols.contains_key(name) && !self.enum_symbols.contains_key(name) {
@@ -2269,6 +3263,7 @@ impl<'m> TypeChecker<'_, 'm> {
             };
             types.push(*ty);
         }
+        let _ = self.check_type_parameter_bounds(function, &types, span);
         // Rebuild inside out only when both slots are known. Interning
         // applies the same payload/storage checks as annotated constructors.
         for constructor in constructors.into_iter().rev() {
@@ -2363,7 +3358,9 @@ impl<'m> TypeChecker<'_, 'm> {
         match &expr.kind {
             ExprKind::IntLit(_) | ExprKind::FloatLit(_) => 2,
             ExprKind::Unary { operand, .. } => self.evidence_priority(operand),
-            ExprKind::StructLit { type_name, fields } => {
+            ExprKind::StructLit {
+                type_name, fields, ..
+            } => {
                 let Some(decl) = self
                     .struct_symbols
                     .get(&type_name.name)

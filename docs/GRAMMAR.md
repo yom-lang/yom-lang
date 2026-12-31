@@ -2,8 +2,14 @@
 
 ## Alpha 5 declaration headers (P4.01)
 
-After the name of a module-level `fn`, `struct` or `enum`, the parser
-accepts an optional `type_params = "[" identifier { "," identifier } "]"`.
+After the name of a module-level `fn`, `struct`, `enum`, `trait` or `impl`,
+the parser accepts an optional `type_params` list. Each parameter may list
+trait bounds after `:` separated by `+`:
+
+```ebnf
+type_params = "[" type_param { "," type_param } "]" ;
+type_param = identifier [ ":" type { "+" type } ] ;
+```
 For example, `struct IntPair:` can generalize to `struct Pair[A, B]:`
 with field types `A` and `B`. Square brackets match `Option[T]`; here
 they introduce names rather than supply arguments. No empty list, trailing
@@ -13,6 +19,36 @@ P4.02 recognizes explicit arguments on a named call:
 `identifier "[" type { "," type } "]" "(" ... ")"`. For example,
 `identity[u8](1)` supplies one type. Without the following call, `a[i]`
 is still indexing. See [inference and the execution gate](TYPE_SYSTEM.md).
+
+## Alpha 5 trait declarations (P4.04)
+
+`trait`, `impl` and `extends` are reserved keywords (ADR-032).
+`Self` is a compiler-known type name inside trait signatures; it is reserved
+against struct, resource, enum and type-parameter declarations (`E2023`).
+
+```ebnf
+trait_decl = [ "pub" ] "trait" IDENT [ type_params ] [ "extends" type { "+" type } ] ":" NEWLINE INDENT
+              { trait_method } DEDENT ;
+trait_method = "fn" IDENT "(" ( "self" | "mut self" )
+                { "," param } ")" [ "->" type ] NEWLINE
+                [ NEWLINE INDENT { contract_clause } DEDENT ] ;
+```
+
+A trait body contains signatures only: no method body and no trailing colon.
+Contracts under a signature are indented one level further and use the same
+`requires`/`ensures` syntax as functions. Supertrait references use
+`extends` with `+` separators.
+
+Trait implementations use the same keyword and ordinary method bodies:
+
+```ebnf
+impl_decl = "impl" [ type_params ] type "for" type ":" NEWLINE INDENT
+            { "fn" IDENT "(" ( "self" | "mut self" )
+              { "," param } ")" [ "->" type ] ":" block } DEDENT ;
+```
+
+`for` is contextual in this position (an identifier token), not a reserved
+keyword yet.
 
 ## Core EBNF (foundation subset)
 ```ebnf

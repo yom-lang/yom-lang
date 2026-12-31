@@ -8,7 +8,8 @@ use yom_diagnostics::DiagnosticCode;
 use yom_lexer::lex;
 use yom_parser::parse;
 use yom_resolve::{
-    ImportedModule, ModuleExport, SymbolKind, resolve_module, resolve_module_with_imports,
+    ImportedModule, ModuleExport, ModuleExportKind, SymbolKind, resolve_module,
+    resolve_module_with_imports,
 };
 use yom_source::{SourceMap, SourceSpan};
 
@@ -47,6 +48,7 @@ fn calc_binding() -> ImportedModule {
                 .symbol_at(function.name.span)
                 .expect("export symbol"),
             span: function.name.span,
+            kind: ModuleExportKind::Function,
         })
         .collect();
     ImportedModule {

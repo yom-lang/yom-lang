@@ -594,12 +594,14 @@ fn hover_for_symbol(
         SymbolKind::Function | SymbolKind::Method => {
             declared_signature(parsed, text, symbol, true).map(|signature| signature.label)
         }
+        SymbolKind::TraitMethod => None,
         SymbolKind::Builtin => Some(match symbol.name.as_str() {
             "print" => "print(value) -> void".to_owned(),
             other => other.to_owned(),
         }),
         SymbolKind::Struct => Some(format!("struct {}", symbol.name)),
         SymbolKind::Enum => Some(format!("enum {}", symbol.name)),
+        SymbolKind::Trait => Some(format!("trait {}", symbol.name)),
         SymbolKind::Module => Some(format!(
             "module {}",
             resolution

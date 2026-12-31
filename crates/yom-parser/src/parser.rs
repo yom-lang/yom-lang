@@ -2,8 +2,9 @@
 
 use yom_ast::{
     AssignOp, Block, ContractClause, ContractKind, EnumDecl, EnumVariant, Expr, ExprKind, Field,
-    Function, Ident, Import, InvariantClause, MatchArm, Module, Param, ParamMode, Receiver,
-    ReceiverMode, ResultSelector, Stmt, StmtKind, StructDecl, Test, TypeExpr,
+    Function, Ident, ImplDecl, Import, InvariantClause, MatchArm, Module, Param, ParamMode,
+    Receiver, ReceiverMode, ResultSelector, Stmt, StmtKind, StructDecl, Test, TraitDecl,
+    TraitMethod, TypeExpr,
 };
 use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_lexer::{Keyword, Token, TokenKind};
@@ -307,6 +308,8 @@ impl<'a> Parser<'a> {
         let mut imports = Vec::new();
         let mut structs = Vec::new();
         let mut enums = Vec::new();
+        let mut traits = Vec::new();
+        let mut impls = Vec::new();
         let mut functions = Vec::new();
         let mut tests = Vec::new();
 
@@ -333,6 +336,9 @@ impl<'a> Parser<'a> {
                     } else if matches!(self.peek(1).kind, TokenKind::Keyword(Keyword::Enum)) {
                         let pub_span = self.bump().span;
                         enums.push(self.parse_enum(true, pub_span));
+                    } else if matches!(self.peek(1).kind, TokenKind::Keyword(Keyword::Trait)) {
+                        let pub_span = self.bump().span;
+                        traits.push(self.parse_trait(true, pub_span));
                     } else {
                         functions.push(self.parse_function(true));
                     }
@@ -347,6 +353,12 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::Keyword(Keyword::Enum) => {
                     enums.push(self.parse_enum(false, self.current().span));
+                }
+                TokenKind::Keyword(Keyword::Trait) => {
+                    traits.push(self.parse_trait(false, self.current().span));
+                }
+                TokenKind::Keyword(Keyword::Impl) => {
+                    impls.push(self.parse_impl(self.current().span));
                 }
                 TokenKind::Keyword(Keyword::Fn) => {
                     functions.push(self.parse_function(false));
@@ -392,6 +404,8 @@ impl<'a> Parser<'a> {
             imports,
             structs,
             enums,
+            traits,
+            impls,
             functions,
             tests,
             span: module_end,
@@ -437,8 +451,8 @@ impl<'a> Parser<'a> {
             self.expect_keyword(Keyword::Struct);
         }
         let name = self.expect_identifier("a struct name");
-        let type_params = if is_resource {
-            Vec::new()
+        let (type_params, type_param_bounds) = if is_resource {
+            (Vec::new(), Vec::new())
         } else {
             self.parse_type_params()
         };
@@ -455,6 +469,7 @@ impl<'a> Parser<'a> {
             );
             return StructDecl {
                 type_params,
+                type_param_bounds,
                 is_pub,
                 is_resource,
                 name: name.clone(),
@@ -473,6 +488,7 @@ impl<'a> Parser<'a> {
             );
             return StructDecl {
                 type_params,
+                type_param_bounds,
                 is_pub,
                 is_resource,
                 name: name.clone(),
@@ -547,6 +563,7 @@ impl<'a> Parser<'a> {
         }
         StructDecl {
             type_params,
+            type_param_bounds,
             is_pub,
             is_resource,
             name: name.clone(),
@@ -560,7 +577,7 @@ impl<'a> Parser<'a> {
     fn parse_enum(&mut self, is_pub: bool, start: SourceSpan) -> EnumDecl {
         self.expect_keyword(Keyword::Enum);
         let name = self.expect_identifier("an enum name");
-        let type_params = self.parse_type_params();
+        let (type_params, type_param_bounds) = self.parse_type_params();
         self.expect_kind(&TokenKind::Colon, "`:` before enum body");
         let mut variants = Vec::new();
         if self.eat(&TokenKind::Newline).is_none() {
@@ -572,6 +589,7 @@ impl<'a> Parser<'a> {
             );
             return EnumDecl {
                 type_params,
+                type_param_bounds,
                 is_pub,
                 name: name.clone(),
                 variants,
@@ -587,6 +605,7 @@ impl<'a> Parser<'a> {
             );
             return EnumDecl {
                 type_params,
+                type_param_bounds,
                 is_pub,
                 name: name.clone(),
                 variants,
@@ -665,9 +684,316 @@ impl<'a> Parser<'a> {
         }
         EnumDecl {
             type_params,
+            type_param_bounds,
             is_pub,
             name: name.clone(),
             variants,
+            span: self.join(start, end),
+        }
+    }
+
+    fn parse_trait(&mut self, is_pub: bool, start: SourceSpan) -> TraitDecl {
+        self.expect_keyword(Keyword::Trait);
+        let name = self.expect_identifier("a trait name");
+        let (type_params, type_param_bounds) = self.parse_type_params();
+        let mut supertraits = Vec::new();
+        let mut tail = name.span;
+        if self.eat_keyword(Keyword::Extends).is_some() {
+            loop {
+                let supertrait = self.parse_type_expr();
+                tail = supertrait.span;
+                supertraits.push(supertrait);
+                if self.eat(&TokenKind::Plus).is_none() {
+                    break;
+                }
+            }
+        }
+        self.expect_kind(&TokenKind::Colon, "`:` before trait body");
+        let mut methods = Vec::new();
+        if self.eat(&TokenKind::Newline).is_none() {
+            let span = self.current().span;
+            self.diagnostic(
+                DiagnosticCode::EXPECTED_BLOCK,
+                "expected a newline and indented trait body after `:`",
+                span,
+            );
+            return TraitDecl {
+                type_params,
+                type_param_bounds,
+                is_pub,
+                name: name.clone(),
+                supertraits,
+                methods,
+                span: self.join(start, tail),
+            };
+        }
+        let Some(indent) = self.eat(&TokenKind::Indent) else {
+            let span = self.current().span;
+            self.diagnostic(
+                DiagnosticCode::EXPECTED_BLOCK,
+                "expected an indented trait body after `:`",
+                span,
+            );
+            return TraitDecl {
+                type_params,
+                type_param_bounds,
+                is_pub,
+                name: name.clone(),
+                supertraits,
+                methods,
+                span: self.join(start, tail),
+            };
+        };
+        let mut end = indent.span;
+        while !self.at_eof() && !self.check(&TokenKind::Dedent) {
+            let before = self.pos;
+            if self.check(&TokenKind::Newline) {
+                self.bump();
+                continue;
+            }
+            match self.current().kind.clone() {
+                TokenKind::Keyword(Keyword::Fn) => {
+                    let method = self.parse_trait_method();
+                    end = method.span;
+                    methods.push(method);
+                }
+                TokenKind::Keyword(Keyword::Requires) | TokenKind::Keyword(Keyword::Ensures) => {
+                    let span = self.current().span;
+                    self.diagnostic(
+                        DiagnosticCode::CONTRACT_CLAUSE_PLACEMENT,
+                        "trait method contract clauses must be indented under the method signature",
+                        span,
+                    );
+                    self.sync_to_line_end();
+                }
+                _ => {
+                    let span = self.current().span;
+                    self.error_here(
+                        DiagnosticCode::SYNTAX_ERROR,
+                        "expected a trait method signature `fn name(self, ...)`",
+                    );
+                    self.sync_to_line_end();
+                    end = span;
+                }
+            }
+            if self.pos == before && !self.at_eof() && !self.check(&TokenKind::Dedent) {
+                self.bump();
+            }
+        }
+        if self.check(&TokenKind::Dedent) {
+            self.bump();
+        }
+        TraitDecl {
+            type_params,
+            type_param_bounds,
+            is_pub,
+            name: name.clone(),
+            supertraits,
+            methods,
+            span: self.join(start, end),
+        }
+    }
+
+    fn parse_trait_method(&mut self) -> TraitMethod {
+        let start = self
+            .expect_keyword(Keyword::Fn)
+            .map(|token| token.span)
+            .unwrap_or_else(|| self.current().span);
+        let name = self.expect_identifier("a trait method name");
+        self.expect_kind(&TokenKind::LParen, "`(` after trait method name");
+        let receiver = if self.check_keyword(Keyword::SelfParam) {
+            let span = self.bump().span;
+            Some(Receiver {
+                mode: ReceiverMode::Value,
+                span,
+            })
+        } else if self.check_keyword(Keyword::Mut)
+            && matches!(self.peek(1).kind, TokenKind::Keyword(Keyword::SelfParam))
+        {
+            let mut_span = self.bump().span;
+            let self_span = self.bump().span;
+            Some(Receiver {
+                mode: ReceiverMode::Mut,
+                span: self.join(mut_span, self_span),
+            })
+        } else {
+            None
+        };
+        let mut params = Vec::new();
+        if receiver.is_some() {
+            if self.eat(&TokenKind::Comma).is_some() {
+                self.parse_params_tail(&mut params);
+            } else {
+                self.expect_kind(&TokenKind::RParen, "`)` after receiver");
+            }
+        } else {
+            self.parse_params_tail(&mut params);
+        }
+        let return_type = if self.eat(&TokenKind::Arrow).is_some() {
+            Some(self.parse_type_expr())
+        } else {
+            None
+        };
+        let mut end = return_type
+            .as_ref()
+            .map(|ty| ty.span)
+            .or(receiver.map(|receiver| receiver.span))
+            .unwrap_or(name.span);
+        if let Some(colon) = self.eat(&TokenKind::Colon) {
+            self.diagnostic(
+                DiagnosticCode::SYNTAX_ERROR,
+                "trait method signatures have no body and must not end with `:`",
+                colon.span,
+            );
+            end = colon.span;
+        }
+        let mut contracts = Vec::new();
+        if self.check(&TokenKind::Newline) {
+            self.bump();
+        }
+        if self.check(&TokenKind::Indent) {
+            let indent = self.bump();
+            end = indent.span;
+            let mut seen_ensures = false;
+            while !self.at_eof() && !self.check(&TokenKind::Dedent) {
+                let before = self.pos;
+                if self.check(&TokenKind::Newline) {
+                    self.bump();
+                    continue;
+                }
+                match self.current().kind.clone() {
+                    TokenKind::Keyword(Keyword::Requires) => {
+                        if seen_ensures {
+                            let span = self.current().span;
+                            self.diagnostic(
+                                DiagnosticCode::CONTRACT_CLAUSE_PLACEMENT,
+                                "`requires` clauses must appear before any `ensures` clause",
+                                span,
+                            );
+                        }
+                        let clause = self.parse_contract_clause(ContractKind::Requires);
+                        end = clause.span;
+                        contracts.push(clause);
+                    }
+                    TokenKind::Keyword(Keyword::Ensures) => {
+                        let clause = self.parse_contract_clause(ContractKind::Ensures);
+                        end = clause.span;
+                        contracts.push(clause);
+                        seen_ensures = true;
+                    }
+                    _ => {
+                        let span = self.current().span;
+                        self.error_here(
+                            DiagnosticCode::CONTRACT_CLAUSE_PLACEMENT,
+                            "only `requires` and `ensures` clauses are allowed under a trait method signature",
+                        );
+                        self.sync_to_line_end();
+                        end = span;
+                    }
+                }
+                if self.pos == before && !self.at_eof() && !self.check(&TokenKind::Dedent) {
+                    self.bump();
+                }
+            }
+            if self.check(&TokenKind::Dedent) {
+                self.bump();
+            }
+        }
+        TraitMethod {
+            name,
+            receiver,
+            params,
+            return_type,
+            contracts,
+            span: self.join(start, end),
+        }
+    }
+
+    fn parse_impl(&mut self, start: SourceSpan) -> ImplDecl {
+        self.expect_keyword(Keyword::Impl);
+        let (type_params, type_param_bounds) = self.parse_type_params();
+        let trait_ref = self.parse_type_expr();
+        if matches!(&self.current().kind, TokenKind::Identifier(name) if name == "for") {
+            self.bump();
+        } else {
+            let span = self.current().span;
+            self.diagnostic(
+                DiagnosticCode::SYNTAX_ERROR,
+                "expected `for` between the trait and implementing type",
+                span,
+            );
+        }
+        let target = self.parse_type_expr();
+        self.expect_kind(&TokenKind::Colon, "`:` before trait implementation body");
+        let mut methods = Vec::new();
+        if self.eat(&TokenKind::Newline).is_none() {
+            let span = self.current().span;
+            self.diagnostic(
+                DiagnosticCode::EXPECTED_BLOCK,
+                "expected a newline and indented trait implementation body after `:`",
+                span,
+            );
+            return ImplDecl {
+                type_params,
+                type_param_bounds,
+                trait_ref,
+                target,
+                methods,
+                span: self.join(start, self.current().span),
+            };
+        }
+        let Some(indent) = self.eat(&TokenKind::Indent) else {
+            let span = self.current().span;
+            self.diagnostic(
+                DiagnosticCode::EXPECTED_BLOCK,
+                "expected an indented trait implementation body after `:`",
+                span,
+            );
+            return ImplDecl {
+                type_params,
+                type_param_bounds,
+                trait_ref,
+                target,
+                methods,
+                span: self.join(start, self.current().span),
+            };
+        };
+        let mut end = indent.span;
+        while !self.at_eof() && !self.check(&TokenKind::Dedent) {
+            let before = self.pos;
+            if self.check(&TokenKind::Newline) {
+                self.bump();
+                continue;
+            }
+            match self.current().kind.clone() {
+                TokenKind::Keyword(Keyword::Fn) => {
+                    let method = self.parse_method(false, self.current().span);
+                    end = method.span;
+                    methods.push(method);
+                }
+                _ => {
+                    let span = self.current().span;
+                    self.error_here(
+                        DiagnosticCode::SYNTAX_ERROR,
+                        "expected a trait implementation method `fn name(self, ...)`",
+                    );
+                    self.sync_to_line_end();
+                    end = span;
+                }
+            }
+            if self.pos == before && !self.at_eof() && !self.check(&TokenKind::Dedent) {
+                self.bump();
+            }
+        }
+        if self.check(&TokenKind::Dedent) {
+            self.bump();
+        }
+        ImplDecl {
+            type_params,
+            type_param_bounds,
+            trait_ref,
+            target,
+            methods,
             span: self.join(start, end),
         }
     }
@@ -817,6 +1143,7 @@ impl<'a> Parser<'a> {
         let end = body.span;
         Function {
             type_params: Vec::new(),
+            type_param_bounds: Vec::new(),
             is_pub,
             name,
             params,
@@ -842,7 +1169,7 @@ impl<'a> Parser<'a> {
             }
         };
         let name = self.expect_identifier("a function name");
-        let type_params = self.parse_type_params();
+        let (type_params, type_param_bounds) = self.parse_type_params();
         let params = self.parse_params();
         let return_type = if self.eat(&TokenKind::Arrow).is_some() {
             Some(self.parse_type_expr())
@@ -854,6 +1181,7 @@ impl<'a> Parser<'a> {
         let end = body.span;
         Function {
             type_params,
+            type_param_bounds,
             is_pub,
             name,
             params,
@@ -865,10 +1193,11 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_type_params(&mut self) -> Vec<Ident> {
+    fn parse_type_params(&mut self) -> (Vec<Ident>, Vec<Vec<TypeExpr>>) {
         let mut params = Vec::new();
+        let mut bounds = Vec::new();
         if self.eat(&TokenKind::LBracket).is_none() {
-            return params;
+            return (params, bounds);
         }
         loop {
             if !matches!(self.current().kind, TokenKind::Identifier(_)) {
@@ -878,13 +1207,24 @@ impl<'a> Parser<'a> {
                 }
                 break;
             }
-            params.push(self.expect_identifier("a type parameter name"));
+            let name = self.expect_identifier("a type parameter name");
+            let mut param_bounds = Vec::new();
+            if self.eat(&TokenKind::Colon).is_some() {
+                loop {
+                    param_bounds.push(self.parse_type_expr());
+                    if self.eat(&TokenKind::Plus).is_none() {
+                        break;
+                    }
+                }
+            }
+            params.push(name);
+            bounds.push(param_bounds);
             if self.eat(&TokenKind::Comma).is_none() {
                 break;
             }
         }
         self.expect_kind(&TokenKind::RBracket, "`]` after type parameters");
-        params
+        (params, bounds)
     }
 
     fn parse_params(&mut self) -> Vec<Param> {
@@ -1007,7 +1347,14 @@ impl<'a> Parser<'a> {
             }
             return ty;
         }
-        let ident = self.expect_identifier("a type name");
+        let first = self.expect_identifier("a type name");
+        let (qualifier, ident) = if self.eat(&TokenKind::Dot).is_some() {
+            let second = self.expect_identifier("a type name after `.`");
+            let ident = Ident::new(second.name, self.join(first.span, second.span));
+            (Some(first), ident)
+        } else {
+            (None, first)
+        };
         if self.check(&TokenKind::LBracket) {
             // Bracket type application `Option[T]`/`Result[T, E]`
             // (P3.08/P3.09, ADR-016): a named type followed by `[` can
@@ -1054,13 +1401,16 @@ impl<'a> Parser<'a> {
                 .map(|token| token.span)
                 .unwrap_or_else(|| args.last().map(|arg| arg.span).unwrap_or(open.span));
             let span = self.join(ident.span, end);
-            let ty = TypeExpr::application(ident, args, span);
+            let mut ty = TypeExpr::application(ident, args, span);
+            ty.qualifier = qualifier;
             if outermost {
                 self.suppress_cascades = saved_suppress_cascades;
             }
             return ty;
         }
-        TypeExpr::new(ident)
+        let mut ty = TypeExpr::new(ident);
+        ty.qualifier = qualifier;
+        ty
     }
 
     /// Skips one bracket-balanced array type starting at `[` without
@@ -1515,7 +1865,9 @@ impl<'a> Parser<'a> {
             | TokenKind::Keyword(Keyword::Fn)
             | TokenKind::Keyword(Keyword::Test)
             | TokenKind::Keyword(Keyword::Struct)
-            | TokenKind::Keyword(Keyword::Enum) => {
+            | TokenKind::Keyword(Keyword::Enum)
+            | TokenKind::Keyword(Keyword::Trait)
+            | TokenKind::Keyword(Keyword::Impl) => {
                 let span = self.current().span;
                 self.error_here(
                     DiagnosticCode::SYNTAX_ERROR,
@@ -1861,12 +2213,22 @@ impl<'a> Parser<'a> {
 
     fn parse_match_arm(&mut self) -> MatchArm {
         let start = self.bump().span;
-        let enum_name = self.expect_identifier("an enum name in a `case` arm");
+        let first = self.expect_identifier("an enum name in a `case` arm");
         self.expect_kind(
             &TokenKind::Dot,
             "`'.'` between the enum and variant names in a `case` arm",
         );
-        let variant = self.expect_identifier("a variant name in a `case` arm");
+        let second = self.expect_identifier("a variant or enum name in a `case` arm");
+        let (module, enum_name) = if self.eat(&TokenKind::Dot).is_some() {
+            (Some(first), second.clone())
+        } else {
+            (None, first)
+        };
+        let variant = if module.is_some() {
+            self.expect_identifier("a variant name in a `case` arm")
+        } else {
+            second
+        };
         let mut pattern_end = variant.span;
         let mut bindings = Vec::new();
         if self.eat(&TokenKind::LParen).is_some() {
@@ -1909,6 +2271,7 @@ impl<'a> Parser<'a> {
         let body = self.parse_block();
         let span = self.join(start, body.span);
         MatchArm {
+            module,
             enum_name,
             variant,
             bindings,
@@ -2110,7 +2473,9 @@ impl<'a> Parser<'a> {
                 | TokenKind::Keyword(Keyword::Fn)
                 | TokenKind::Keyword(Keyword::Test)
                 | TokenKind::Keyword(Keyword::Struct)
-                | TokenKind::Keyword(Keyword::Enum) => return,
+                | TokenKind::Keyword(Keyword::Enum)
+                | TokenKind::Keyword(Keyword::Trait)
+                | TokenKind::Keyword(Keyword::Impl) => return,
                 TokenKind::Newline | TokenKind::Dedent | TokenKind::Indent => {
                     self.bump();
                 }

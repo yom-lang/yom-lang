@@ -9,7 +9,9 @@ use std::collections::HashMap;
 use yom_hir::{CallTarget, HirExprKind, HirModule, HirStmtKind, lower_module};
 use yom_lexer::lex;
 use yom_parser::parse;
-use yom_resolve::{ImportedModule, ModuleExport, resolve_module, resolve_module_with_imports};
+use yom_resolve::{
+    ImportedModule, ModuleExport, ModuleExportKind, resolve_module, resolve_module_with_imports,
+};
 use yom_source::SourceMap;
 use yom_types::{FunctionInfo, check_module, check_module_with_external};
 
@@ -38,6 +40,7 @@ fn lower_entry(entry_source: &str) -> (HirModule, yom_resolve::SymbolId) {
                     .symbol_at(function.name.span)
                     .expect("export symbol"),
                 span: function.name.span,
+                kind: ModuleExportKind::Function,
             })
             .collect(),
     };
@@ -206,6 +209,7 @@ fn lower_entry_with(
                     .symbol_at(function.name.span)
                     .expect("export symbol"),
                 span: function.name.span,
+                kind: ModuleExportKind::Function,
             })
             .collect(),
     };
@@ -342,6 +346,7 @@ fn shadowed_receiver_still_lowers_as_method_call() {
                         .symbol_at(function.name.span)
                         .expect("export symbol"),
                     span: function.name.span,
+                    kind: ModuleExportKind::Function,
                 })
                 .collect(),
         };

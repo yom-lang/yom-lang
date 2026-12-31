@@ -11,7 +11,9 @@ use yom_hir::{
 };
 use yom_lexer::lex;
 use yom_parser::parse;
-use yom_resolve::{ImportedModule, ModuleExport, resolve_module, resolve_module_with_imports};
+use yom_resolve::{
+    ImportedModule, ModuleExport, ModuleExportKind, resolve_module, resolve_module_with_imports,
+};
 use yom_source::{SourceId, SourceMap, SourceSpan};
 use yom_types::{FunctionInfo, check_module, check_module_with_external};
 
@@ -40,6 +42,7 @@ fn lower_case(foreign_span: Option<SourceSpan>) -> (HirModule, yom_resolve::Symb
                     .symbol_at(function.name.span)
                     .expect("export symbol"),
                 span: function.name.span,
+                kind: ModuleExportKind::Function,
             })
             .collect(),
     };

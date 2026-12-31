@@ -30,6 +30,8 @@ impl Ident {
 /// P3.08/P3.09).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypeExpr {
+    /// Optional imported module qualifier (`arithmetic` in `arithmetic.Point`).
+    pub qualifier: Option<Ident>,
     /// The type name (`[]` for array annotations).
     pub name: Ident,
     /// Fixed-size array element/length details.
@@ -54,10 +56,27 @@ pub struct ArrayTypeExpr {
 }
 
 impl TypeExpr {
+    /// Replaces `Self` with the implementation target, preserving the
+    /// original `Self` span on the substituted root.
+    pub fn expand_self(&mut self, target: &TypeExpr) {
+        if let Some(array) = &mut self.array {
+            array.element.expand_self(target);
+        } else if self.name.name == "Self" && self.type_args.is_none() {
+            let span = self.span;
+            *self = target.clone();
+            self.span = span;
+        } else if let Some(args) = &mut self.type_args {
+            for arg in args {
+                arg.expand_self(target);
+            }
+        }
+    }
+
     /// Creates a named type annotation from an identifier.
     pub fn new(name: Ident) -> Self {
         let span = name.span;
         Self {
+            qualifier: None,
             name,
             array: None,
             type_args: None,
@@ -68,6 +87,7 @@ impl TypeExpr {
     /// Creates a fixed-size array type annotation.
     pub fn array(name: Ident, element: TypeExpr, length: usize, span: SourceSpan) -> Self {
         Self {
+            qualifier: None,
             name,
             array: Some(ArrayTypeExpr {
                 element: Box::new(element),
@@ -84,6 +104,7 @@ impl TypeExpr {
     /// diagnoses every other application.
     pub fn application(name: Ident, args: Vec<TypeExpr>, span: SourceSpan) -> Self {
         Self {
+            qualifier: None,
             name,
             array: None,
             type_args: Some(args),
@@ -101,6 +122,10 @@ pub struct Module {
     pub structs: Vec<StructDecl>,
     /// Enum declarations in source order.
     pub enums: Vec<EnumDecl>,
+    /// Trait declarations in source order (ADR-032).
+    pub traits: Vec<TraitDecl>,
+    /// Trait implementations in source order (ADR-032).
+    pub impls: Vec<ImplDecl>,
     /// Function declarations in source order.
     pub functions: Vec<Function>,
     /// Test declarations in source order.
@@ -115,6 +140,8 @@ impl Module {
         self.imports.is_empty()
             && self.structs.is_empty()
             && self.enums.is_empty()
+            && self.traits.is_empty()
+            && self.impls.is_empty()
             && self.functions.is_empty()
             && self.tests.is_empty()
     }
@@ -127,6 +154,8 @@ impl Module {
 pub struct StructDecl {
     /// Type parameters in declaration order (empty for resources).
     pub type_params: Vec<Ident>,
+    /// Trait bounds parallel to `type_params` (`[T: Shape + Named]`).
+    pub type_param_bounds: Vec<Vec<TypeExpr>>,
     /// Whether the struct is marked `pub`.
     pub is_pub: bool,
     /// Whether this is a `resource` declaration rather than an ordinary
@@ -149,6 +178,8 @@ pub struct StructDecl {
 pub struct EnumDecl {
     /// Type parameters in declaration order.
     pub type_params: Vec<Ident>,
+    /// Trait bounds parallel to `type_params`.
+    pub type_param_bounds: Vec<Vec<TypeExpr>>,
     /// Whether the enum is marked `pub`.
     pub is_pub: bool,
     /// The enum name.
@@ -175,6 +206,108 @@ pub struct EnumVariant {
     pub discriminant_span: Option<SourceSpan>,
     /// The full variant span.
     pub span: SourceSpan,
+}
+
+/// One trait declaration (ADR-032). A trait names methods that implementing
+/// types must define; it contains signatures only, never bodies.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TraitDecl {
+    /// Trait type parameters in declaration order.
+    pub type_params: Vec<Ident>,
+    /// Trait parameter bounds in declaration order.
+    pub type_param_bounds: Vec<Vec<TypeExpr>>,
+    /// Whether the trait is marked `pub`.
+    pub is_pub: bool,
+    /// The trait name.
+    pub name: Ident,
+    /// Supertraits named after `extends`, in written order.
+    pub supertraits: Vec<TypeExpr>,
+    /// Method signatures in declaration order.
+    pub methods: Vec<TraitMethod>,
+    /// The full declaration span.
+    pub span: SourceSpan,
+}
+
+/// A method signature inside a trait declaration.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TraitMethod {
+    /// Method name.
+    pub name: Ident,
+    /// Require receiver (`self` or `mut self`); invalid declarations are
+    /// reported by the type checker.
+    pub receiver: Option<Receiver>,
+    /// Parameters after the receiver.
+    pub params: Vec<Param>,
+    /// Declared return type; `None` means `void`.
+    pub return_type: Option<TypeExpr>,
+    /// Contract clauses in source order.
+    pub contracts: Vec<ContractClause>,
+    /// The full signature span.
+    pub span: SourceSpan,
+}
+
+/// A trait implementation block (`impl Trait for Type:`) (ADR-032).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImplDecl {
+    /// Type parameters in declaration order (generic implementations).
+    pub type_params: Vec<Ident>,
+    /// Type parameter bounds parallel to `type_params`.
+    pub type_param_bounds: Vec<Vec<TypeExpr>>,
+    /// The implemented trait, optionally with type arguments.
+    pub trait_ref: TypeExpr,
+    /// The implementing type.
+    pub target: TypeExpr,
+    /// Trait method implementations in declaration order.
+    pub methods: Vec<Function>,
+    /// The full declaration span.
+    pub span: SourceSpan,
+}
+
+impl Module {
+    /// View generic implementation methods as templates with an explicit
+    /// receiver. Keep the resolved receiver span and its ownership mode.
+    pub fn generic_impl_methods(&self) -> Vec<Function> {
+        let mut templates = Vec::new();
+        for decl in self.impls.iter().filter(|d| !d.type_params.is_empty()) {
+            for method in &decl.methods {
+                let Some(receiver) = method.receiver else {
+                    continue;
+                };
+                let mut f = method.clone();
+                f.name = Ident::new(
+                    format!("{}.{}", decl.target.name.name, method.name.name),
+                    method.name.span,
+                );
+                f.type_params.clone_from(&decl.type_params);
+                f.type_param_bounds.clone_from(&decl.type_param_bounds);
+                for bounds in &mut f.type_param_bounds {
+                    for bound in bounds {
+                        bound.expand_self(&decl.target);
+                    }
+                }
+                for param in &mut f.params {
+                    param.ty.expand_self(&decl.target);
+                }
+                if let Some(ty) = &mut f.return_type {
+                    ty.expand_self(&decl.target);
+                }
+                f.params.insert(
+                    0,
+                    Param {
+                        name: Ident::new("self", receiver.span),
+                        mode: match receiver.mode {
+                            ReceiverMode::Mut => ParamMode::MutReceiver,
+                            ReceiverMode::Value => ParamMode::Read,
+                        },
+                        ty: decl.target.clone(),
+                        span: receiver.span,
+                    },
+                );
+                templates.push(f);
+            }
+        }
+        templates
+    }
 }
 
 /// A struct field declaration.
@@ -272,6 +405,8 @@ pub struct ContractClause {
 pub struct Function {
     /// Type parameters in declaration order (empty for methods).
     pub type_params: Vec<Ident>,
+    /// Trait bounds parallel to `type_params`.
+    pub type_param_bounds: Vec<Vec<TypeExpr>>,
     /// Whether the function is marked `pub`.
     pub is_pub: bool,
     /// The function name.
@@ -456,6 +591,8 @@ pub enum StmtKind {
 /// (P3.07, ADR-013).
 #[derive(Clone, Debug, PartialEq)]
 pub struct MatchArm {
+    /// Optional imported module qualifier (`arithmetic` in `arithmetic.Color.Red`).
+    pub module: Option<Ident>,
     /// The enum qualifier as written (`Enum` in `Enum.Variant`).
     pub enum_name: Ident,
     /// The variant name as written.
@@ -554,6 +691,8 @@ pub enum ExprKind {
     },
     /// Struct literal `Name { field: value, ... }`.
     StructLit {
+        /// Optional imported module qualifier.
+        qualifier: Option<Ident>,
         /// The struct type name.
         type_name: Ident,
         /// Named field initializers in source order.
@@ -757,6 +896,7 @@ mod tests {
         };
         let function = Function {
             type_params: Vec::new(),
+            type_param_bounds: Vec::new(),
             is_pub: true,
             name,
             params: vec![param],
@@ -788,6 +928,8 @@ mod tests {
             imports: vec![import],
             structs: Vec::new(),
             enums: Vec::new(),
+            traits: Vec::new(),
+            impls: Vec::new(),
             functions: vec![function],
             tests: vec![test],
             span: span(0, 80),
@@ -824,6 +966,8 @@ mod tests {
             imports: Vec::new(),
             structs: Vec::new(),
             enums: Vec::new(),
+            traits: Vec::new(),
+            impls: Vec::new(),
             functions: Vec::new(),
             tests: Vec::new(),
             span: span(0, 0),

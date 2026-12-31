@@ -203,6 +203,119 @@ fn generic_option_and_result_constructions_use_expected_types() {
 }
 
 #[test]
+fn generic_option_values_forward_through_bare_type_parameters() {
+    let source = concat!(
+        "fn id[T](x: T) -> T:\n    return x\n",
+        "fn take_id[T](take x: T) -> T:\n    return x\n",
+        "fn wrap[T](take x: T) -> Option[T]:\n    return id(Option.Some(x))\n",
+        "fn pass[T](take x: Option[T]) -> Option[T]:\n    return take_id(move x)\n",
+        "fn count[T](x: T, y: T) -> int:\n    return 2\n",
+        "fn nested[T](take x: Option[Option[T]]) -> int:\n",
+        "    return count[Option[Option[T]]](x, x)\n",
+        "fn nested_result[T](take x: Option[Result[T, string]]) -> int:\n",
+        "    return count[Option[Result[T, string]]](x, x)\n",
+        "fn main():\n    let inner = Option.Some(\"owned\")\n",
+        "    let kept = pass(move inner)\n    match kept:\n",
+        "        case Option.Some(v):\n            print(v)\n        case Option.None:\n            print(\"none\")\n",
+        "    let number = Option.Some(3)\n    let kept_number = pass(move number)\n    match kept_number:\n",
+        "        case Option.Some(n):\n            print(n)\n        case Option.None:\n            print(0)\n",
+        "    let seed = 4\n    let wrapped = wrap(move seed)\n    match wrapped:\n",
+        "        case Option.Some(n):\n            print(n)\n        case Option.None:\n            print(0)\n",
+        "    let one = Option.Some(\"nested\")\n    let outer = Option.Some(one)\n",
+        "    print(nested(move outer))\n",
+        "    let ok: Result[string, string] = Result.Ok(\"ok\")\n",
+        "    let nested_ok = Option.Some(ok)\n    print(nested_result(move nested_ok))\n",
+    );
+    parity("generic_option_forward", source, 10, "owned\n3\n4\n2\n2\n");
+}
+
+#[test]
+fn template_projections_reach_nested_compiler_types() {
+    let source = concat!(
+        "struct Box[T]:\n    value: T\n",
+        "fn count[T](x: T) -> int:\n    return 1\n",
+        "fn wrap[T](take x: T) -> Box[Option[T]]:\n",
+        "    let b = Box { value: Option.Some(x) }\n    return b\n",
+        "fn peek[T](take b: Box[Option[T]]) -> int:\n    return count(b.value)\n",
+        "fn main():\n    let s = \"nested\"\n    let outer = wrap(move s)\n",
+        "    print(peek(move outer))\n",
+        "    let empty: Box[Option[string]] = Box { value: Option.None }\n",
+        "    print(peek(move empty))\n",
+    );
+    parity("nested_projection", source, 3, "1\n1\n");
+}
+
+#[test]
+fn mismatched_option_argument_reports_type_error_without_gate() {
+    let source = concat!(
+        "fn count[T](x: T, y: T) -> int:\n    return 2\n",
+        "fn bad[T](take x: T) -> int:\n    return count[int](Option.Some(x), 1)\n",
+        "fn main():\n    print(0)\n",
+    );
+    let path = std::env::temp_dir().join(format!("yom-option-mismatch-{}.yom", std::process::id()));
+    fs::write(&path, source).unwrap();
+    let result = check_file(&path);
+    fs::remove_file(path).unwrap();
+    assert_eq!(result.diagnostics.len(), 1, "{:?}", result.diagnostics);
+    assert_eq!(result.diagnostics[0].code.as_str(), "E2005");
+    assert!(
+        !result.diagnostics[0].message.contains("generic execution"),
+        "{:?}",
+        result.diagnostics
+    );
+}
+
+#[test]
+fn symbolic_scalar_projections_are_completed_snapshots() {
+    let source = concat!(
+        "struct Batch[T]:\n    item: T\n    tag: int\n",
+        "fn first_arg[A, B](x: A, mut y: B) -> int:\n    return 0\n",
+        "fn mutate_first[A, B](mut x: A, y: B) -> int:\n    return 0\n",
+        "fn take_second[A, B](x: A, take y: B) -> int:\n    return 0\n",
+        "fn read_mut[T](mut x: Batch[T]) -> int:\n    return first_arg(x.tag, mut x)\n",
+        "fn mut_read[T](mut x: Batch[T]) -> int:\n    return mutate_first(mut x, x.tag)\n",
+        "fn move_after_scalar[T](take x: Batch[T]) -> int:\n",
+        "    return take_second(x.tag, move x)\n",
+        "fn main():\n    var a = Batch { item: \"owned\", tag: 1 }\n",
+        "    print(read_mut(mut a))\n    print(mut_read(mut a))\n",
+        "    print(move_after_scalar(move a))\n",
+    );
+    parity("symbolic_scalar_fields", source, 6, "0\n0\n0\n");
+}
+
+#[test]
+fn unit_result_match_binds_no_ok_payload() {
+    let source = concat!(
+        "fn choose[T](take x: Result[void, T], take fallback: T) -> T:\n",
+        "    match x:\n        case Result.Ok:\n            return fallback\n",
+        "        case Result.Err(e):\n            return e\n",
+        "fn unused[T](x: Result[void, T], fallback: T) -> T:\n",
+        "    match x:\n        case Result.Ok:\n            return fallback\n",
+        "        case Result.Err(e):\n            return e\n",
+        "fn main():\n    let ok: Result[void, string] = Result.Ok\n",
+        "    let spare = \"yes\"\n    print(choose(move ok, move spare))\n",
+        "    let err: Result[void, string] = Result.Err(\"no\")\n",
+        "    let spare2 = \"unused\"\n    print(choose(move err, move spare2))\n",
+    );
+    parity("unit_result_match", source, 1, "yes\nno\n");
+}
+
+#[test]
+fn template_match_keeps_user_result_nominal() {
+    let source = concat!(
+        "enum Result[T, E]:\n    Err(E) = 3\n    Ok(T) = 5\n",
+        "fn choose[T, E](take r: Result[T, E], take fallback: E) -> E:\n",
+        "    match r:\n        case Result.Ok(v):\n            return fallback\n",
+        "        case Result.Err(e):\n            return e\n",
+        "fn main():\n    let first: Result[int, string] = Result.Ok(7)\n",
+        "    let spare = \"ok\"\n    print(choose(move first, move spare))\n",
+        "    let second: Result[int, string] = Result.Err(\"bad\")\n",
+        "    let spare2 = \"unused\"\n    print(choose(move second, move spare2))\n",
+    );
+    parity("template_user_result", source, 1, "ok\nbad\n");
+}
+
+#[test]
 fn template_match_returns_owned_payloads_for_both_arms() {
     let source = concat!(
         "enum Choice[T]:\n    Empty = 4\n    Value(T) = 9\n",
@@ -994,6 +1107,54 @@ fn invalid_templates_and_ownership_fail_before_codegen() {
         (
             "fn bad[T](take x: Option[T]):\n    match x:\n        case Result.Some(v):\n            return\n        case Option.None:\n            return\nfn main():\n    print(0)\n",
             "E2022",
+        ),
+        (
+            "fn add[A, B](a: A, b: B) -> int:\n    return 0\nfn bad[T](x: T) -> int:\n    return add(x)\nfn main():\n    print(0)\n",
+            "E2010",
+        ),
+        (
+            "fn bad[T](take x: T) -> Result[T, string]:\n    let y = Result.Ok(x)\n    return y\nfn main():\n    print(0)\n",
+            "E2032",
+        ),
+        (
+            "fn bad[T](take x: T) -> Result[T, string]:\n    return Result.Missing(x)\nfn main():\n    print(0)\n",
+            "E2022",
+        ),
+        (
+            "fn bad[T](take x: T) -> Result[T, string]:\n    return Result.Err(move x)\nfn main():\n    print(0)\n",
+            "E2010",
+        ),
+        (
+            "fn bad[T](take x: T) -> Result[T, string]:\n    return Result.Err()\nfn main():\n    print(0)\n",
+            "E2010",
+        ),
+        (
+            "fn bad[T](take x: T) -> Option[T]:\n    return Option.None(x)\nfn main():\n    print(0)\n",
+            "E2010",
+        ),
+        (
+            "fn bad[T](take x: Result[void, T], fallback: T) -> T:\n    match x:\n        case Result.Ok(v):\n            return fallback\n        case Result.Err(e):\n            return e\nfn main():\n    print(0)\n",
+            "E2010",
+        ),
+        (
+            "struct Box[T]:\n    value: T\nfn bad[T](x: T) -> Box[T]:\n    return Box { }\nfn main():\n    print(0)\n",
+            "E2017",
+        ),
+        (
+            "enum Choice[T]:\n    Value(T)\nfn bad[T](take x: Choice[T]) -> T:\n    match x:\n        case Choice.Value(v):\n            let y = v\n            return v\nfn main():\n    let c = Choice.Value(\"owned\")\n    print(bad(move c))\n",
+            "E2001",
+        ),
+        (
+            "struct Box[T]:\n    value: T\nfn touch[T](x: T) -> int:\n    return 1\nfn both[A, B](mut x: A, y: B) -> int:\n    return 0\nfn bad[T](mut x: Box[T]) -> int:\n    return both(mut x, touch(x.value))\nfn main():\n    print(0)\n",
+            "E2021",
+        ),
+        (
+            "struct Box[T]:\n    value: T\nfn touch[T](x: T) -> int:\n    return 1\nfn both[A, B](x: A, mut y: B) -> int:\n    return 0\nfn bad[T](mut x: Box[T]) -> int:\n    return both(touch(x.value), mut x)\nfn main():\n    print(0)\n",
+            "E2021",
+        ),
+        (
+            "struct Box[T]:\n    name: string\nfn both[A, B](x: A, mut y: B) -> int:\n    return 0\nfn bad[T](mut x: Box[T]) -> int:\n    return both(x.name, mut x)\nfn main():\n    print(0)\n",
+            "E2021",
         ),
         (
             "fn bad[T](x: T):\n    match x:\n        case Option.Some(v):\n            return\n        case Option.None:\n            return\nfn main():\n    print(0)\n",

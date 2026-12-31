@@ -123,11 +123,41 @@ early returns and `while` loops with concrete invariants. Forwarding
 `Option.Some(x)` preserves ownership and the 64-level expansion limit.
 Private functions accept, forward and return user-defined `Box[T]`-style types,
 construct generic structs and enum variants, match generic enums, and read struct fields.
-Compiler `Option[T]`/`Result[T, E]` work in signatures, constructors and `match`.
+Compiler `Option[T]`/`Result[T, E]` work in signatures, constructors and `match`,
+including unit `Result.Ok` and forwarding through bare type parameters.
 Generic structs and enums support primitive and aggregate arguments, inference from fields or variant
 payloads, concrete layouts and ordinary ownership. Unit variants need type
 context. Generic struct invariants can read fixed primitive fields.
 Predicates over symbolic values and general bodies remain gated.
+[P4.04](phase-04/P4.04.json) trait declarations are in progress: parser,
+resolver and checker accept method signatures, generic traits, supertraits
+and validate reserved names, cycles and conflicting inherited signatures.
+[P4.19](phase-04/P4.19.json) and [P4.20](phase-04/P4.20.json) are implemented
+at `68b6226` and independently accepted: trait contracts are type-checked
+universally, effective contracts combine inherited requires/ensures with
+additive implementation ensures, matching clauses are deduplicated, strengthened
+or added requires are rejected (`E2029`), and inherited checks run once in
+concrete and generic MIR with trait spans and concrete implementation names.
+Final gate (`20261231T090314Z-b7c6ee47577a`), focused release
+(`20261231T090314Z-e5871955a2fc`) and
+[Windows/Linux native conformance](https://github.com/yom-lang/yom-lang/actions/runs/52936191192)
+(Linux 163890840250, Windows 163890840707, comparison 163898327238) passed.
+[P4.05](phase-04/P4.05.json) trait declarations, concrete/generic trait
+implementations, primitive and user-enum receivers, and module-qualified
+cross-package project types/traits/bounds are implemented at `859ec98`, with
+independent review ACCEPT. Project modules with user items are merged before
+checking, giving whole-program coherence, orphan rejection, implementation
+availability and trait-import method visibility; bundled modules stay
+separate. Private declarations, dependency tests and predicate-helper
+locality are preserved. [P4.06](phase-04/P4.06.json) bounds, bound-driven
+dispatch and generic struct implementations passed independent review ACCEPT
+at the same commit: `Self` in impl bounds, single root header diagnostics,
+tri-state proof-limit handling (only `E2032` on depth exhaustion),
+visible concrete+generic/generic+generic ambiguity and primitive/enum target
+rules are covered by 44 driver trait tests and 12 project transport tests.
+Final gate and focused release passed; Windows/Linux native conformance
+passed in https://github.com/yom-lang/yom-lang/actions/runs/52919039670
+(Linux 163834455384, Windows 163834455052, comparison 163838398512).
 
 **Windows first:** use this workstation's native VS Code, ordinary PowerShell
 and per-user `%LOCALAPPDATA%\Programs\Yom\bin\yom.exe` layout as the reference

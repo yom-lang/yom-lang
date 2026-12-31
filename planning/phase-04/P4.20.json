@@ -2,7 +2,7 @@
   "id": "P4.20",
   "phase": 4,
   "title": "Contract inheritance and refinement",
-  "status": "pending",
+  "status": "in_progress",
   "dependencies": [
     "P4.19"
   ],
@@ -32,10 +32,18 @@
     "Independent review accepted"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild --profile check",
+    "rbuild cargo test --locked -p yom-driver --test traits --test contracts --test checked_predicates --test project_traits --test generics",
+    "rbuild cargo test --release --locked -p yom-parser --test traits -p yom-resolve --test traits --test resolution -p yom-driver --test traits --test project_traits --test contracts",
+    "gh workflow run windows-native.yml --repo yom-lang/yom-lang --ref dx/alpha5"
+  ],
+  "fixtures": [
+    "Effective contracts and comparison (yom-types/src/check/contracts.rs, yom-hir/src/lower.rs): map trait method parameters to implementation parameters by position, compare resolved expression trees preserving operands/literals/projections/old/result/selectors, deduplicate matching clauses without duplicate execution, reject strengthened or added requires (E2029), append nonmatching ensures as additive after inherited clauses, preserve trait clause spans and concrete implementation diagnostics names.",
+    "Binary contract fixtures cover inherited preconditions/postconditions/additive ensures on direct and generic-bound calls, generic implementation specialization, trait clause spans/name, additive order, old captures and cross-package trait contracts."
+  ],
+  "evidence": [
+    "Initial implementation: TypeInfo carries effective contract plans keyed by implementation method symbol; HIR lowering emits inherited clauses with symbol overrides and uses a canonical result symbol through concrete and generic-template lowering. Runtime contract tests verify trait precondition/ensure spans, additive postcondition order and Box.score generic implementation naming; trait tests verify strengthened/added requires E2029, matching clauses, helpers, selectors and old/result mapping. Final full/release/native validation and independent review pending.",
+    "Completed at 68b62267e02dd4f2f074679081b22af1fd373cee: effective contracts combine substituted trait requires, trait ensures and additive implementation ensures; matching clauses are normalized by parameter position/result/selector/resolved expression and deduplicated, strengthened or added requires report E2029, and inherited clauses keep trait spans while naming the concrete implementation method. HIR lowering applies symbol overrides and concrete receiver/result layouts for concrete, generic and nested implementations, including fixed struct fields on parameters and results; generic implementation methods lower inherited checks and report target.method names such as Box.score. Tests in traits.rs and contracts.rs cover runtime inherited spans/names, additive ensures ordering, generic implementation contracts, fixed-field parameter/result lowering, nested generic templates, concrete implementations of generic traits, old/result mapping, selector clauses and matching/strengthened/added/operand-order requires. Independent review of the full change through 68b6226 returned ACCEPT; final validation on 68b6226: rbuild --profile check 20261231T090314Z-b7c6ee47577a, focused release 20261231T090314Z-e5871955a2fc and native https://github.com/yom-lang/yom-lang/actions/runs/52936191192 (Linux 163890840250, Windows 163890840707, comparison 163898327238) all passed. Optional follow-ups: partially concrete template fields, invalid generic implementation contract cascades, caller_bound_keys limit cascade and cross-package negative runtime contract coverage."
   ],
   "review_required": true
 }
