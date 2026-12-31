@@ -3,8 +3,15 @@
   "title":"Legacy operation-plan compatibility matrix",
   "contract":"foundation/value-wave.md; F08 steps 2–3 legacy fixture subset, ADR-038",
   "dependencies":["INT-01","F08-02A"],
+  "specifications":["docs/ADR-038.md","planning/native/foundation/{F08,value-wave,execution,dispatch}.md"],
+  "scope":["Additional owned-plan regression matrix only. Not 08d; F01 compatibility and library recognition remain separate."],
+  "inputs":["Schema 3 bytecount descriptors and a SourceMap passed to validate_native_package."],
+  "outputs":["Exact validated export or exact Err string with unchanged source map."],
+  "deliverables":["Test-only native_plan_owned_matrix coverage of eight successes and three failures."],
+  "out_of_scope":["Production edits, SDK changes, new schemas or grant changes."],
+  "rollback":"Revert only the new tests.",
   "allowed_files":["crates/yom-driver/src/native.rs"],
-  "fixtures":["08d: tests only native_plan_owned_matrix in existing tests module. Valid bytecount schema 3 copy symbol yni3_bytecount_v1_copy, ordered [string] and [buffer,int,string,int] crossed with string/buffer results and capacities 1/16777216. Assert exact name, symbol, Owned, params, result and capacity.","Reject [] and [buffer,int,string,int,int] at capacity 1 with existing exports.copy arity error and unchanged SourceMap; assert invalid result int gives exports.copy.result requires string or buffer, no sources."],
+  "fixtures":["OWN-MATRIX: tests only native_plan_owned_matrix in existing tests module. Valid bytecount schema 3 copy symbol yni3_bytecount_v1_copy, ordered [string] and [buffer,int,string,int] crossed with string/buffer results and capacities 1/16777216. Assert exact name, symbol, Owned, params, result and capacity.","Capacity 1, exact errors and unchanged SourceMap each: [] result string => exports.copy: expected 1-4 parameters and integer capacity 1-16777216","[buffer,int,string,int,int] result string => field `exports.copy.profile` requires 1-4 supported parameters","[string] result int => exports.copy.result requires string or buffer"],
   "acceptance_criteria":["All combinations via validate_native_package, no modifications outside added tests. Keep schemas 1–2 tests unchanged."],
   "validation_commands":["rbuild cargo test --locked -p yom-driver --lib native_plan","rbuild cargo test --locked -p yom-driver"]
 }

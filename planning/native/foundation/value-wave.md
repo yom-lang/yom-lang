@@ -38,8 +38,9 @@ F06/F08. Revisit dependent vectors on any contract change.
 Lead validates clean combined SHA only on YomYNI01 (inspect config/dry-run,
 sync once, --no-sync subsequently): rbuild, task commands, rbuild cargo
 build --locked -p yom-cli, rbuild python3 native-lab/sdk/yni/check.py,
-rbuild python3 native-lab/foundation/check.py --all (historical F01 only;
-record drift separately, never change history), rbuild --profile check.
+rbuild --profile check. The F01-only `check.py --all` is historical
+evidence on 62c56ff, not a candidate oracle after accepted keyword changes
+(F08-01A); preserve historical files and run current SDK and driver cases.
 Require applicable Linux/Windows conformance and comparison on exact SHA,
 individual and combined independent acceptance. No Alpha merge before
 INT-02 accepted PIN, declaration agreement and fresh combined qualification.
