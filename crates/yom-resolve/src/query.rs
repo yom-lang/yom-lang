@@ -188,6 +188,27 @@ fn find_method_call_in_block(
                         .find_map(|invariant| find_method_call_in_expr(&invariant.expr, predicate))
                 })
                 .or_else(|| find_method_call_in_block(body, predicate)),
+            StmtKind::For {
+                source,
+                invariants,
+                body,
+                ..
+            } => {
+                let source_found = match source {
+                    yom_ast::ForSource::Range { start, end } => {
+                        find_method_call_in_expr(start, predicate)
+                            .or_else(|| find_method_call_in_expr(end, predicate))
+                    }
+                    yom_ast::ForSource::Value(value) => find_method_call_in_expr(value, predicate),
+                };
+                source_found
+                    .or_else(|| {
+                        invariants.iter().find_map(|invariant| {
+                            find_method_call_in_expr(&invariant.expr, predicate)
+                        })
+                    })
+                    .or_else(|| find_method_call_in_block(body, predicate))
+            }
             StmtKind::With { value, body, .. } => find_method_call_in_expr(value, predicate)
                 .or_else(|| find_method_call_in_block(body, predicate)),
             StmtKind::Match { scrutinee, arms } => find_method_call_in_expr(scrutinee, predicate)
@@ -366,6 +387,33 @@ fn walk_block(
                         return true;
                     }
                     *visible = current;
+                    return true;
+                }
+                yom_ast::StmtKind::For {
+                    name,
+                    source,
+                    invariants,
+                    body,
+                    ..
+                } => {
+                    let in_header = match source {
+                        yom_ast::ForSource::Range { start, end } => {
+                            contains(start.span, cursor) || contains(end.span, cursor)
+                        }
+                        yom_ast::ForSource::Value(value) => contains(value.span, cursor),
+                    } || invariants
+                        .iter()
+                        .any(|invariant| contains(invariant.span, cursor));
+                    if in_header {
+                        *visible = current;
+                        return true;
+                    }
+                    let mut scoped = current.clone();
+                    if let Some(id) = resolution.symbol_at(name.span) {
+                        add_visible(&mut scoped, resolution, id);
+                    }
+                    walk_block(body, resolution, cursor, &mut scoped);
+                    *visible = scoped;
                     return true;
                 }
                 yom_ast::StmtKind::With { name, value, body } => {

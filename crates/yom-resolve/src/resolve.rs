@@ -1247,6 +1247,29 @@ impl Resolver {
                 }
                 self.resolve_block(body, true);
             }
+            StmtKind::For {
+                name,
+                binding_mutable,
+                source,
+                invariants,
+                body,
+                ..
+            } => {
+                match source {
+                    yom_ast::ForSource::Range { start, end } => {
+                        self.resolve_expr(start);
+                        self.resolve_expr(end);
+                    }
+                    yom_ast::ForSource::Value(value) => self.resolve_expr(value),
+                }
+                for invariant in invariants {
+                    self.resolve_expr(&invariant.expr);
+                }
+                self.scopes.push_scope();
+                self.declare(name, SymbolKind::Local, *binding_mutable, true);
+                self.resolve_block(body, false);
+                self.scopes.pop_scope();
+            }
             StmtKind::With { name, value, body } => {
                 // The initializer resolves in the enclosing scope
                 // before the binding exists (P3.12, ADR-023), exactly

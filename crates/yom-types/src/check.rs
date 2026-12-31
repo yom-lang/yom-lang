@@ -13,9 +13,9 @@ pub use protocols::{ProtocolPrimitiveFunction, ProtocolPrimitiveOp};
 use std::collections::{HashMap, HashSet};
 
 use yom_ast::{
-    AssignOp, BinaryOp, Block, ContractClause, ContractKind, Expr, ExprKind, FieldInit, Function,
-    Ident, MatchArm, Module, ParamMode, ResultSelector, Stmt, StmtKind, TraitDecl, TypeExpr,
-    UnaryOp,
+    AssignOp, BinaryOp, Block, ContractClause, ContractKind, Expr, ExprKind, FieldInit, ForSource,
+    Function, Ident, InvariantClause, MatchArm, Module, ParamMode, ResultSelector, Stmt, StmtKind,
+    TraitDecl, TypeExpr, UnaryOp,
 };
 use yom_diagnostics::{Diagnostic, DiagnosticCode, RelatedDiagnostic, Severity};
 use yom_resolve::{Resolution, SymbolId, SymbolKind, TrustedPrivateOp};
@@ -1076,6 +1076,36 @@ pub struct EnumInfo {
     pub layout: Layout,
 }
 
+/// Checked iterable category of a `for` statement (ADR-041).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForSourceKind {
+    /// Integer range `start..end`.
+    Range,
+    /// Fixed-size array.
+    Array,
+    /// `List[T]`.
+    List,
+    /// `Map[K, V]` keys.
+    MapKeys,
+    /// `Set[T]` keys.
+    Set,
+    /// Owned `Iterator[E]` value.
+    Iterator,
+}
+
+/// Checked metadata recorded for a `for` statement source.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ForSourceInfo {
+    /// Resolved iterable category.
+    pub kind: ForSourceKind,
+    /// Element/key type yielded by the loop.
+    pub item: Type,
+    /// Resolved `Iterator.next` implementation symbol for iterator loops.
+    pub next_method: Option<SymbolId>,
+    /// Canonical `Option[item]` return shell for iterator loops.
+    pub option_type: Option<Type>,
+}
+
 /// Side tables produced by type checking for later HIR lowering.
 #[derive(Clone, Debug, Default)]
 pub struct TypeInfo {
@@ -1089,6 +1119,7 @@ pub struct TypeInfo {
     structs: Vec<StructInfo>,
     enums: Vec<EnumInfo>,
     collection_calls: Vec<(SourceSpan, CollectionCallInfo)>,
+    for_sources: Vec<(SourceSpan, ForSourceInfo)>,
     effective_contracts: HashMap<SymbolId, EffectiveContracts>,
     method_targets: Vec<(SourceSpan, SymbolId)>,
     protocol_functions: Vec<ProtocolPrimitiveFunction>,
@@ -1161,6 +1192,19 @@ impl TypeInfo {
             Type::Struct(symbol) => self.collection_info(symbol),
             _ => None,
         }
+    }
+
+    /// Checked metadata recorded for a `for` statement at `span`.
+    pub fn for_source(&self, span: SourceSpan) -> Option<&ForSourceInfo> {
+        self.for_sources
+            .iter()
+            .rev()
+            .find(|(recorded, _)| *recorded == span)
+            .map(|(_, info)| info)
+    }
+
+    fn record_for_source(&mut self, span: SourceSpan, info: ForSourceInfo) {
+        self.for_sources.push((span, info));
     }
 
     /// Returns the resolved user `Display.to_text` target at a call span.
@@ -1613,6 +1657,11 @@ struct TypeChecker<'a, 'm> {
     /// the same spelling) are unaffected. Cleared per function in
     /// `begin_context`.
     scoped_symbols: HashSet<SymbolId>,
+    /// `for` loop bindings in the current function and their access/root
+    /// metadata (ADR-041).
+    loop_bindings: HashMap<SymbolId, LoopBindingInfo>,
+    /// Active borrowed iteration roots used to reject conflicting accesses.
+    active_loop_borrows: Vec<ActiveLoopBorrow>,
     current_return: Type,
     loop_depth: usize,
     current_self_struct: Option<SymbolId>,
@@ -1702,6 +1751,27 @@ struct TraitMethodKey {
     method: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoopBindingAccess {
+    Read,
+    Mut,
+    Owned,
+}
+
+#[derive(Clone, Debug)]
+struct LoopBindingInfo {
+    access: LoopBindingAccess,
+    copy: bool,
+}
+
+#[derive(Clone, Debug)]
+struct ActiveLoopBorrow {
+    root: SymbolId,
+    exclusive: bool,
+    binding: String,
+    span: SourceSpan,
+}
+
 impl<'a, 'm> TypeChecker<'a, 'm> {
     fn new(resolution: &'a Resolution) -> Self {
         Self {
@@ -1747,6 +1817,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             symbolic_roots: HashSet::new(),
             symbolic_projections: HashSet::new(),
             scoped_symbols: HashSet::new(),
+            loop_bindings: HashMap::new(),
+            active_loop_borrows: Vec::new(),
             current_return: Type::void(),
             loop_depth: 0,
             current_self_struct: None,
@@ -2698,6 +2770,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         self.symbolic_projections.clear();
         self.template_method_receivers.clear();
         self.scoped_symbols.clear();
+        self.loop_bindings.clear();
+        self.active_loop_borrows.clear();
         self.loop_depth = 0;
         self.current_self_struct = self_struct;
         self.in_ensures = false;
@@ -4987,6 +5061,24 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     }
                     self.collect_block_roots(body, roots);
                 }
+                StmtKind::For {
+                    source,
+                    invariants,
+                    body,
+                    ..
+                } => {
+                    match source {
+                        ForSource::Range { start, end } => {
+                            roots.push(start);
+                            roots.push(end);
+                        }
+                        ForSource::Value(value) => roots.push(value),
+                    }
+                    for invariant in invariants {
+                        roots.push(&invariant.expr);
+                    }
+                    self.collect_block_roots(body, roots);
+                }
                 StmtKind::With { value, body, .. } => {
                     roots.push(value);
                     self.collect_block_roots(body, roots);
@@ -5131,6 +5223,38 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 } => {
                     if let Some(span) = self.count_expansion_in_expr(condition, costs, total) {
                         return Some(span);
+                    }
+                    for invariant in invariants {
+                        if let Some(span) =
+                            self.count_expansion_in_expr(&invariant.expr, costs, total)
+                        {
+                            return Some(span);
+                        }
+                    }
+                    if let Some(span) = self.count_expansion_in_block(body, costs, total) {
+                        return Some(span);
+                    }
+                }
+                StmtKind::For {
+                    source,
+                    invariants,
+                    body,
+                    ..
+                } => {
+                    match source {
+                        ForSource::Range { start, end } => {
+                            if let Some(span) = self.count_expansion_in_expr(start, costs, total) {
+                                return Some(span);
+                            }
+                            if let Some(span) = self.count_expansion_in_expr(end, costs, total) {
+                                return Some(span);
+                            }
+                        }
+                        ForSource::Value(value) => {
+                            if let Some(span) = self.count_expansion_in_expr(value, costs, total) {
+                                return Some(span);
+                            }
+                        }
                     }
                     for invariant in invariants {
                         if let Some(span) =
@@ -5445,6 +5569,24 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.check_block(body);
                 self.loop_depth -= 1;
             }
+            StmtKind::For {
+                name,
+                binding_mutable,
+                move_source,
+                source,
+                invariants,
+                body,
+            } => {
+                self.check_for(
+                    name,
+                    *binding_mutable,
+                    *move_source,
+                    source,
+                    invariants,
+                    body,
+                    statement.span,
+                );
+            }
             StmtKind::With { name, value, body } => {
                 self.check_with(name, value, body);
             }
@@ -5455,7 +5597,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 if self.loop_depth == 0 {
                     self.error(
                         DiagnosticCode::INVALID_CONTROL_FLOW,
-                        "`break` is only allowed inside a `while` loop",
+                        "`break` is only allowed inside a `while` or `for` loop",
                         statement.span,
                     );
                 }
@@ -5464,12 +5606,428 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 if self.loop_depth == 0 {
                     self.error(
                         DiagnosticCode::INVALID_CONTROL_FLOW,
-                        "`continue` is only allowed inside a `while` loop",
+                        "`continue` is only allowed inside a `while` or `for` loop",
                         statement.span,
                     );
                 }
             }
         }
+    }
+
+    fn loop_place_root(&self, expr: &Expr) -> Option<SymbolId> {
+        match &expr.kind {
+            ExprKind::Name(ident) => self.resolution.symbol_at(ident.span).filter(|symbol| {
+                matches!(
+                    self.resolution
+                        .symbols()
+                        .get(*symbol)
+                        .map(|entry| entry.kind),
+                    Some(SymbolKind::Local | SymbolKind::Parameter)
+                )
+            }),
+            ExprKind::Member { object, .. } => self.loop_place_root(object),
+            ExprKind::Index { object, .. } => self.loop_place_root(object),
+            ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => self.loop_place_root(inner),
+            _ => None,
+        }
+    }
+
+    fn loop_root_conflict(&mut self, root: SymbolId, exclusive: bool, span: SourceSpan) -> bool {
+        let Some(conflict) = self
+            .active_loop_borrows
+            .iter()
+            .find(|borrow| borrow.root == root && (exclusive || borrow.exclusive))
+            .cloned()
+        else {
+            return false;
+        };
+        if !self.reported_borrow_conflicts.insert((span, root)) {
+            return true;
+        }
+        let name = self
+            .resolution
+            .symbols()
+            .get(root)
+            .map(|symbol| symbol.name.clone())
+            .unwrap_or_else(|| "<binding>".to_owned());
+        let access = if conflict.exclusive {
+            "exclusively borrowed"
+        } else {
+            "borrowed for reading"
+        };
+        self.diagnostics.push(
+            Diagnostic::error(
+                DiagnosticCode::CONFLICTING_BORROW,
+                format!(
+                    "cannot {} `{name}` while `for {}` {access}; finish the loop or use a distinct collection",
+                    if exclusive { "mutate or move" } else { "use" },
+                    conflict.binding
+                ),
+            )
+            .with_span(span)
+            .with_related(RelatedDiagnostic::new(
+                format!("`for {}` loop borrow starts here", conflict.binding),
+                Some(conflict.span),
+            )),
+        );
+        true
+    }
+
+    fn check_loop_root_read(&mut self, symbol: SymbolId, span: SourceSpan) {
+        if self
+            .active_loop_borrows
+            .iter()
+            .any(|borrow| borrow.root == symbol && borrow.exclusive)
+        {
+            let _ = self.loop_root_conflict(symbol, false, span);
+        }
+    }
+
+    fn check_expr_root_access(&mut self, expr: &Expr, exclusive: bool, span: SourceSpan) -> bool {
+        let Some(root) = self.loop_place_root(expr) else {
+            return false;
+        };
+        self.loop_root_conflict(root, exclusive, span)
+    }
+
+    fn check_for_move_source(&mut self, expr: &Expr, span: SourceSpan) {
+        let expr = match &expr.kind {
+            ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => inner.as_ref(),
+            _ => expr,
+        };
+        match &expr.kind {
+            ExprKind::Name(ident) => {
+                let Some(symbol) = self.resolution.symbol_at(ident.span) else {
+                    return;
+                };
+                if let Some(binding) = self.loop_bindings.get(&symbol)
+                    && !matches!(binding.access, LoopBindingAccess::Owned)
+                {
+                    self.error(
+                        DiagnosticCode::USE_AFTER_MOVE,
+                        format!(
+                            "cannot move borrowed loop element `{}` into another `for` source; clone it or use a consuming loop",
+                            ident.name
+                        ),
+                        span,
+                    );
+                    return;
+                }
+                if self.scoped_symbols.contains(&symbol) {
+                    self.error(
+                        DiagnosticCode::INVALID_RESOURCE,
+                        format!(
+                            "cannot move scoped resource `{}` as a `for` source; keep it in its `with` suite",
+                            ident.name
+                        ),
+                        span,
+                    );
+                    return;
+                }
+                let is_read_parameter = self
+                    .resolution
+                    .symbols()
+                    .get(symbol)
+                    .is_some_and(|entry| entry.kind == SymbolKind::Parameter)
+                    && self.param_mode_of(symbol) != ParamMode::Take;
+                if is_read_parameter {
+                    self.error(
+                        DiagnosticCode::USE_AFTER_MOVE,
+                        format!(
+                            "cannot move out of borrowed parameter `{}` as a `for` source",
+                            ident.name
+                        ),
+                        span,
+                    );
+                }
+            }
+            ExprKind::Member { .. } | ExprKind::Index { .. } => self.error(
+                DiagnosticCode::USE_AFTER_MOVE,
+                "moving a field or element projection as a `for` source is rejected; bind it to a local first",
+                span,
+            ),
+            _ => {}
+        }
+    }
+
+    fn iterator_for_item(&mut self, ty: Type, span: SourceSpan) -> Option<Type> {
+        let trait_symbol = self.ensure_protocol_trait("Iterator", span)?;
+        let mut items: Vec<Type> = Vec::new();
+        for record in &self.trait_implementations {
+            if record.trait_symbol == trait_symbol
+                && record.target == ty
+                && let Some(item) = record.trait_args.first().copied()
+                && !items.contains(&item)
+            {
+                items.push(item);
+            }
+        }
+        match items.as_slice() {
+            [item] => Some(*item),
+            [] => None,
+            _ => {
+                self.error(
+                    DiagnosticCode::AMBIGUOUS_METHOD,
+                    format!(
+                        "`for x in move ...` is ambiguous: `{}` implements `Iterator` for multiple item types",
+                        self.display_type(ty)
+                    ),
+                    span,
+                );
+                None
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_for(
+        &mut self,
+        name: &Ident,
+        binding_mutable: bool,
+        move_source: bool,
+        source: &ForSource,
+        invariants: &[InvariantClause],
+        body: &Block,
+        statement_span: SourceSpan,
+    ) {
+        let mut borrow_root: Option<SymbolId> = None;
+        let mut exclusive_root = false;
+        let mut conflict = false;
+        let (item_ty, kind, next_method) = match source {
+            ForSource::Range { start, end } => {
+                let start_literal = is_untyped_numeric_literal(start);
+                let end_literal = is_untyped_numeric_literal(end);
+                let (start_ty, end_ty) = if start_literal && !end_literal {
+                    let end_ty = self.infer_expr(end, None);
+                    let target = if end_ty.is_integer() {
+                        Some(end_ty)
+                    } else {
+                        None
+                    };
+                    (self.infer_expr(start, target), end_ty)
+                } else {
+                    let start_ty = self.infer_expr(start, None);
+                    let target = if start_ty.is_integer() {
+                        Some(start_ty)
+                    } else {
+                        None
+                    };
+                    (start_ty, self.infer_expr(end, target))
+                };
+                if move_source || binding_mutable {
+                    self.error(
+                        DiagnosticCode::INVALID_OPERATION,
+                        "range iteration yields immutable Copy values; remove `mut` or `move` from the `for` header",
+                        statement_span,
+                    );
+                }
+                if !start_ty.is_error() && !start_ty.is_integer() {
+                    let display = self.display_type(start_ty);
+                    self.error(
+                        DiagnosticCode::INVALID_OPERATION,
+                        format!("range start must be an integer, found `{display}`"),
+                        start.span,
+                    );
+                }
+                if !end_ty.is_error() && !end_ty.is_integer() {
+                    let display = self.display_type(end_ty);
+                    self.error(
+                        DiagnosticCode::INVALID_OPERATION,
+                        format!("range end must be an integer, found `{display}`"),
+                        end.span,
+                    );
+                }
+                if start_ty.is_integer() && end_ty.is_integer() && start_ty != end_ty {
+                    let start_display = self.display_type(start_ty);
+                    let end_display = self.display_type(end_ty);
+                    self.error(
+                        DiagnosticCode::TYPE_MISMATCH,
+                        format!(
+                            "range bounds must have the same integer type, found `{start_display}` and `{end_display}`"
+                        ),
+                        statement_span,
+                    );
+                }
+                let item = if start_ty.is_integer() {
+                    start_ty
+                } else if end_ty.is_integer() {
+                    end_ty
+                } else {
+                    Type::int()
+                };
+                (item, ForSourceKind::Range, None)
+            }
+            ForSource::Value(expr) => {
+                let source_ty = self.infer_expr(expr, None);
+                let (item, kind, next, hash_key, place_required) = if source_ty.is_error() {
+                    (Type::Error, ForSourceKind::List, None, false, false)
+                } else if let Type::Array { element, .. } = source_ty {
+                    (element.to_type(), ForSourceKind::Array, None, false, true)
+                } else if let Some(info) = self.collection_info_of(source_ty) {
+                    match info.kind {
+                        CollectionKind::List => (
+                            info.element().unwrap_or(Type::Error),
+                            ForSourceKind::List,
+                            None,
+                            false,
+                            true,
+                        ),
+                        CollectionKind::Set => (
+                            info.element().unwrap_or(Type::Error),
+                            ForSourceKind::Set,
+                            None,
+                            true,
+                            true,
+                        ),
+                        CollectionKind::Map => (
+                            info.key().unwrap_or(Type::Error),
+                            ForSourceKind::MapKeys,
+                            None,
+                            true,
+                            true,
+                        ),
+                    }
+                } else if let Some(item) = self.iterator_for_item(source_ty, statement_span) {
+                    let next = self.resolve_protocol_method_symbol(
+                        Protocol::Iterator,
+                        source_ty,
+                        "next",
+                        statement_span,
+                    );
+                    (item, ForSourceKind::Iterator, next, false, false)
+                } else {
+                    let display = self.display_type(source_ty);
+                    if self.is_iterator_type(source_ty, statement_span) {
+                        self.error(
+                            DiagnosticCode::INVALID_OPERATION,
+                            format!(
+                                "`{display}` implements `Iterator`; iterate it with `for x in move it:`"
+                            ),
+                            statement_span,
+                        );
+                    } else {
+                        self.error(
+                            DiagnosticCode::INVALID_OPERATION,
+                            format!(
+                                "cannot iterate over `{display}`; use a fixed array, `List`, `Map`, `Set`, integer range, or an owned `Iterator`"
+                            ),
+                            expr.span,
+                        );
+                    }
+                    (Type::Error, ForSourceKind::List, None, false, false)
+                };
+                if !source_ty.is_error() {
+                    if hash_key && binding_mutable && !move_source {
+                        self.error(
+                            DiagnosticCode::INVALID_OPERATION,
+                            "cannot mutably iterate Map keys or Set elements; hash keys are immutable while iterated",
+                            name.span,
+                        );
+                    }
+                    if move_source {
+                        self.check_for_move_source(expr, statement_span);
+                    } else if place_required {
+                        match self.loop_place_root(expr) {
+                            None => self.error(
+                                DiagnosticCode::INVALID_OPERATION,
+                                "borrowed `for` iteration requires a stable binding or projection as its source; bind the value to a variable first or use `move`",
+                                expr.span,
+                            ),
+                            Some(root) => {
+                                if binding_mutable && !self.is_mutable_lvalue(expr) {
+                                    self.error(
+                                        DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                                        "cannot mutably iterate an immutable or read-only source; use a mutable binding",
+                                        statement_span,
+                                    );
+                                } else {
+                                    borrow_root = Some(root);
+                                    exclusive_root = binding_mutable && !hash_key;
+                                    conflict = self.loop_root_conflict(
+                                        root,
+                                        exclusive_root,
+                                        statement_span,
+                                    );
+                                }
+                            }
+                        }
+                    } else if kind == ForSourceKind::Iterator && !move_source {
+                        self.error(
+                            DiagnosticCode::INVALID_OPERATION,
+                            "custom `Iterator` iteration requires `move`, for example `for x in move it:`",
+                            statement_span,
+                        );
+                    }
+                }
+                let _ = hash_key;
+                (item, kind, next)
+            }
+        };
+        let mut pushed_borrow = false;
+        if let Some(root) = borrow_root
+            && !conflict
+        {
+            self.active_loop_borrows.push(ActiveLoopBorrow {
+                root,
+                exclusive: exclusive_root,
+                binding: name.name.clone(),
+                span: name.span,
+            });
+            pushed_borrow = true;
+        }
+        let option_type = if kind == ForSourceKind::Iterator && !item_ty.is_error() {
+            Some(self.intern_option(item_ty, statement_span))
+        } else {
+            None
+        };
+        self.info.record_for_source(
+            statement_span,
+            ForSourceInfo {
+                kind,
+                item: item_ty,
+                next_method,
+                option_type,
+            },
+        );
+        let binding_symbol = self.resolution.symbol_at(name.span);
+        if let Some(symbol) = binding_symbol {
+            let binding_ty = if item_ty.is_error() {
+                Type::Error
+            } else {
+                item_ty
+            };
+            self.local_types.insert(symbol, binding_ty);
+            self.info.record_symbol(symbol, binding_ty);
+            let access = if move_source {
+                LoopBindingAccess::Owned
+            } else if binding_mutable {
+                LoopBindingAccess::Mut
+            } else {
+                LoopBindingAccess::Read
+            };
+            let copy = item_ty.is_error() || self.info.is_copy_type(item_ty);
+            self.loop_bindings
+                .insert(symbol, LoopBindingInfo { access, copy });
+        }
+        self.check_loop_invariants(invariants);
+        self.loop_depth += 1;
+        self.check_block(body);
+        self.loop_depth -= 1;
+        if let Some(symbol) = binding_symbol {
+            self.loop_bindings.remove(&symbol);
+        }
+        if pushed_borrow {
+            self.active_loop_borrows.pop();
+        }
+    }
+
+    fn is_iterator_type(&mut self, ty: Type, span: SourceSpan) -> bool {
+        let Some(trait_symbol) = self.ensure_protocol_trait("Iterator", span) else {
+            return false;
+        };
+        self.trait_implementations
+            .iter()
+            .any(|record| record.trait_symbol == trait_symbol && record.target == ty)
     }
 
     /// Checks a `with` statement (P3.12, ADR-023): the initializer
@@ -5875,6 +6433,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     }
 
     fn infer_assignment_target(&mut self, target: &Expr, op: AssignOp) -> Type {
+        let _ = self.check_expr_root_access(target, true, target.span);
         match &target.kind {
             ExprKind::Name(ident) => {
                 let symbol = self.resolution.symbol_at(ident.span);
@@ -6241,6 +6800,24 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 condition, body, ..
             } => {
                 self.check_borrow_overlaps_expr(condition);
+                self.check_borrow_overlaps_block(body);
+            }
+            StmtKind::For {
+                source,
+                invariants,
+                body,
+                ..
+            } => {
+                match source {
+                    ForSource::Range { start, end } => {
+                        self.check_borrow_overlaps_expr(start);
+                        self.check_borrow_overlaps_expr(end);
+                    }
+                    ForSource::Value(value) => self.check_borrow_overlaps_expr(value),
+                }
+                for invariant in invariants {
+                    self.check_borrow_overlaps_expr(&invariant.expr);
+                }
                 self.check_borrow_overlaps_block(body);
             }
             StmtKind::With { value, body, .. } => {
@@ -9133,6 +9710,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         else {
             return Type::Error;
         };
+        if matches!(kind, SymbolKind::Local | SymbolKind::Parameter) {
+            self.check_loop_root_read(symbol_id, ident.span);
+        }
         match kind {
             SymbolKind::Local | SymbolKind::Parameter => self
                 .local_types
@@ -9517,6 +10097,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     /// (modifier included) so the caret covers the explicit mode.
     fn check_argument_target(&mut self, arg: &Expr, mode: ParamMode) {
         let operand = unwrap_argument(arg);
+        if matches!(mode, ParamMode::Mut | ParamMode::Take) {
+            let _ = self.check_expr_root_access(operand, true, arg.span);
+        }
         let ExprKind::Name(ident) = &operand.kind else {
             // P3.01 supports only plain named bindings for explicit
             // arguments: no partial moves/borrows, no arbitrary
@@ -9573,6 +10156,19 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 }
             }
             ParamMode::Take => {
+                if let Some(binding) = self.loop_bindings.get(&symbol_id)
+                    && !matches!(binding.access, LoopBindingAccess::Owned)
+                {
+                    self.error(
+                        DiagnosticCode::USE_AFTER_MOVE,
+                        format!(
+                            "cannot move borrowed loop element `{}`; clone it to produce an owned value",
+                            ident.name
+                        ),
+                        arg.span,
+                    );
+                    return;
+                }
                 let owned = info.kind == SymbolKind::Local
                     || (info.kind == SymbolKind::Parameter
                         && self.param_mode_of(symbol_id) == ParamMode::Take);
@@ -9820,6 +10416,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                             return method.return_type;
                         }
                         if method.receiver == Some(yom_ast::ReceiverMode::Mut) {
+                            let _ = self.check_expr_root_access(object, true, span);
                             let protected = self.report_protected_mutation(object);
                             if !protected && !self.is_mutable_lvalue(object) {
                                 self.error(

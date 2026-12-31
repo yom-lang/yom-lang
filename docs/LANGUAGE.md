@@ -883,3 +883,72 @@ file — the compiler reports `E1104` where the operand was expected
 and leaves the following line alone; a continuation indented by the
 wrong amount reports `E1003` (tabs `E1002`) instead of silently
 joining. See GRAMMAR and CONTRACTS for the exact rule.
+
+## Safe iteration and scoped borrows (Stage 6; ADR-041)
+
+`for` iterates fixed arrays, `List[T]`, `Set[T]`, `Map[K, V]` keys, exclusive
+integer ranges `start..end`, and owned `Iterator[E]` values. The header spells
+ownership explicitly:
+
+```yom
+for task in tasks:          # read-borrow each element
+    print(task)
+
+for mut task in tasks:      # exclusive borrow of each element
+    task.complete()
+
+for task in move tasks:     # own and consume each element
+    process(move task)
+
+for i in 0..n:              # owned Copy integer scalar
+    total += i
+```
+
+A read loop (`for x in src`) holds a shared borrow of the source root binding
+for the whole loop: reads, read-only methods, passing the root to a read
+parameter and nested read loops over the same root are allowed; assigning,
+moving, dropping, mutating the root or calling a `mut`/`take` operation on it
+is `E2021`. The loop binding `x` is an immutable borrowed view (`E2004` on
+assignment or a mutating call, `E2010`/`E2004` on `mut` arguments): it may be
+read, field-accessed, passed to read parameters or to read methods, copied
+when `T` is Copy, or explicitly `clone(...)`d into an owned value. Moving the
+borrowed binding into a local, return, aggregate, collection, `take` argument
+or another `for` source is `E2001`; use `clone(x)` or a consuming loop.
+
+A mutable loop (`for mut x in src`) holds an exclusive borrow of the source
+root for the whole loop and rejects any other access to that root in the body
+or invariants (`E2021`), including `len()`, nested loops, reads, `clone` and
+moves. The binding is an exclusive writable view: reads, fields, read and
+`mut` methods, `mut` arguments and whole-element replacement are allowed, and
+changes persist after the loop (write-back also happens before `break`,
+`continue`, `return` and `?`). The source root must be a mutable lvalue
+(`var` local or `mut` parameter/receiver); immutable or read-only sources are
+`E2004`. `for mut` is rejected for ranges (`E2007`) and for read/mutable
+iteration of `Map` keys or `Set` elements because changing a hashed key would
+invalidate lookup (`E2007`); `for mut k in move map`/`set` is allowed because
+the key has already been removed and is owned.
+
+A consuming loop (`for x in move src`, optionally `for mut x in move src`)
+transfers the source once at entry; the source binding is then moved and
+unavailable (`E2001`), even for an empty source or when the loop exits before
+the first element. Elements/keys are owned `let`/`var`-like bindings with
+ordinary ownership and cleanup; Map iteration drops the associated value when
+its key is taken. The array/collection/iterator is owned by the loop and
+dropped at loop exit (exhaustion, `break`, `return`, `?`), releasing every
+not-yet-taken element/value exactly once. `for x in move it` accepts any type
+implementing `Iterator[E]` (`fn next(mut self) -> Option[E]`): `it` is consumed,
+`next` is called at the head of each iteration until `None`, and `Some(v)`
+transfers owned `v` to the binding; an iterator used without `move` is `E2007`.
+Borrowed iteration never uses `Iterator[T]` and produces no reference type.
+
+Every `for` source is evaluated once before entry; borrowed sources must be a
+stable binding or projection rooted at one (a temporary/call result needs
+`move` or a local binding, `E2007`). Loop invariants follow the ordinary
+`while` rules (`E2020`/`E2012`/`E2013`, purity, pre-entry placement) and run
+after source acquisition/borrow entry, after each completed iteration's
+cleanup/write-back, and once on exit; they may not name the loop binding.
+Generic functions check iteration symbolically: `List[T]`/array/"Map[K,V]`/
+`Set[T]` loops need only their collection bounds, a symbolic `Iterator[E]`
+loop requires the declared `Iterator[E]` bound (missing bound `E2030`), and
+monomorphization emits the concrete iterator calls. Range bounds share one
+integer primitive with contextual literal adaptation (`E2005` on mismatch).

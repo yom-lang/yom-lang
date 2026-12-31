@@ -17,7 +17,7 @@ pub use interpret::{
 };
 pub use ir::{
     BasicBlock, BinaryOp, BlockId, ContractTrapInput, EnumEdge, Instruction, InstructionKind,
-    LocalId, MAX_CONTRACT_DETAIL_INPUTS, MAX_CONTRACT_DETAIL_LABEL_BYTES,
+    IterMode, IterSourceKind, LocalId, MAX_CONTRACT_DETAIL_INPUTS, MAX_CONTRACT_DETAIL_LABEL_BYTES,
     MAX_CONTRACT_DETAIL_LINE_BYTES, MirEnum, MirEnumField, MirField, MirFunction, MirLocal,
     MirModule, MirStruct, MirTest, MirVariant, Operand, ParamMode, Terminator, TerminatorKind,
     TrapKind, is_valid_contract_detail_label,

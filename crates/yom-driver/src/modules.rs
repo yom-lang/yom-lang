@@ -2677,6 +2677,24 @@ fn remap_template(block: &mut yom_hir::TemplateBlock, map: &dyn Fn(SymbolId) -> 
                 }
                 remap_template(body, map);
             }
+            TemplateStmt::For {
+                source,
+                invariants,
+                body,
+                ..
+            } => {
+                match source {
+                    yom_hir::TemplateForSource::Range { start, end } => {
+                        remap_value(start, map);
+                        remap_value(end, map);
+                    }
+                    yom_hir::TemplateForSource::Value(value) => remap_value(value, map),
+                }
+                for invariant in invariants {
+                    remap_expr(&mut invariant.expr, map);
+                }
+                remap_template(body, map);
+            }
             TemplateStmt::Assign(target, value) => {
                 remap_value(target, map);
                 remap_value(value, map);
@@ -2736,6 +2754,15 @@ fn remap_hir_module(module: &mut HirModule, map: &dyn Fn(SymbolId) -> SymbolId) 
             }
             if let Some(symbol) = &mut call.equals_method {
                 *symbol = map(*symbol);
+            }
+        }
+        for source in instance.for_sources.values_mut() {
+            remap_type(&mut source.item, map);
+            if let Some(symbol) = &mut source.next_method {
+                *symbol = map(*symbol);
+            }
+            if let Some(ty) = &mut source.option_type {
+                remap_type(ty, map);
             }
         }
         for argument in instance.arguments.iter_mut().chain(&mut instance.layouts) {
@@ -2885,6 +2912,46 @@ fn remap_stmt(stmt: &mut HirStmt, map: &dyn Fn(SymbolId) -> SymbolId) {
             body,
         } => {
             remap_expr(condition, map);
+            for invariant in invariants {
+                if let Some(symbol) = &mut invariant.self_symbol {
+                    *symbol = map(*symbol);
+                }
+                remap_expr(&mut invariant.expr, map);
+            }
+            remap_block(body, map);
+        }
+        HirStmtKind::For {
+            symbol,
+            binding_type,
+            source,
+            invariants,
+            body,
+            ..
+        } => {
+            *symbol = map(*symbol);
+            remap_type(binding_type, map);
+            match source {
+                yom_hir::HirForSource::Range { ty, start, end } => {
+                    remap_type(ty, map);
+                    remap_expr(start, map);
+                    remap_expr(end, map);
+                }
+                yom_hir::HirForSource::Array { value, .. }
+                | yom_hir::HirForSource::List { value }
+                | yom_hir::HirForSource::MapKeys { value }
+                | yom_hir::HirForSource::Set { value } => remap_expr(value, map),
+                yom_hir::HirForSource::Iterator {
+                    item,
+                    next_method,
+                    option_type,
+                    value,
+                } => {
+                    remap_type(item, map);
+                    *next_method = map(*next_method);
+                    remap_type(option_type, map);
+                    remap_expr(value, map);
+                }
+            }
             for invariant in invariants {
                 if let Some(symbol) = &mut invariant.self_symbol {
                     *symbol = map(*symbol);

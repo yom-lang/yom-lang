@@ -117,6 +117,22 @@ The C ABI runtime shim (`crates/yom-runtime/src/runtime.c`) provides:
   descriptors for element/key/value clone and drop; primitive collection
   contents need no child descriptor. Hash/equality callbacks are generated
   thunks around resolved `Hashable.hash`/`Equatable.equals` functions.
+- Stage 6 iteration (ADR-041) adds no new runtime descriptor kind or ABI for
+  user types. Codegen emits direct range branches and calls
+  `yom_array_iter_next`/`yom_list_iter_next`/`yom_map_iter_next`/
+  `yom_set_iter_next` for array/List/Map/Set steps and
+  `yom_array_write_back`/`yom_list_write_back` for mutable element write-back,
+  using existing collection descriptors (kinds 10-12) for recursive drop.
+  Read/Mut steps copy the slot into the borrowed loop client without cloning
+  a handle; Take zeroes/deletes the taken slot (Map also drops its value once
+  and clears the slot; Map/Set decrement length), so the hidden loop owner is
+  released by the ordinary guarded drop path at loop exit without double
+  drops or per-element allocation. Writeback compares slot bytes, is a no-op
+  for an unchanged shared handle, and otherwise drops the replaced stored
+  value once before storing the new owned value. Custom `Iterator[E]` loops use
+  the ordinary verified call ABI for `next(mut it)` and `Option` dispatch;
+  the interpreter models the same slot clear, write-back drop and allocation
+  counts so both backends agree on normal and early exits.
 - Enum descriptors (P3.06, ADR-012) use descriptor kind `5` with the same
   16-byte header (`size`, `align`, `kind=5`, `reserved=0`, `a =
   variant_count`, `b=0`). Variants follow in declaration order as `u32

@@ -74,6 +74,20 @@ pub enum TemplateValue {
     Fixed(HirExpr),
 }
 
+/// Iterable source in a generic `for` template.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TemplateForSource {
+    /// Exclusive-next integer range with concrete bounds.
+    Range {
+        /// Inclusive start expression, evaluated once.
+        start: TemplateValue,
+        /// Exclusive end expression, evaluated once.
+        end: TemplateValue,
+    },
+    /// Array, collection or owned iterator expression.
+    Value(TemplateValue),
+}
+
 /// A statement in a checked template.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TemplateStmt {
@@ -93,6 +107,23 @@ pub enum TemplateStmt {
     If(TemplateValue, TemplateBlock, Option<TemplateBlock>),
     /// Loop with a boolean condition and checked invariants.
     While(TemplateValue, Vec<HirInvariant>, TemplateBlock),
+    /// Iteration with a template-local binding and symbolic source.
+    For {
+        /// Local index in `GenericInstance::locals` for the loop binding.
+        local: usize,
+        /// Source binding name.
+        name: String,
+        /// Whether the binding is declared `mut`.
+        mutable: bool,
+        /// Ownership access of the loop binding.
+        access: HirForAccess,
+        /// Checked iterable source.
+        source: TemplateForSource,
+        /// Loop invariants checked around the body.
+        invariants: Vec<HirInvariant>,
+        /// Loop body.
+        body: TemplateBlock,
+    },
     /// Match on a specialization-dependent enum value.
     Match(TemplateValue, Vec<TemplateMatchArm>),
 }
@@ -360,6 +391,64 @@ pub struct HirStmt {
     pub span: SourceSpan,
 }
 
+/// Ownership access of a `for` loop binding (ADR-041).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HirForAccess {
+    /// Read-only borrowed element view.
+    Read,
+    /// Exclusive mutable borrowed element view.
+    Mut,
+    /// Owned consuming element binding.
+    Owned,
+}
+
+/// Checked iterable source of a `for` statement (ADR-041).
+#[derive(Clone, Debug, PartialEq)]
+pub enum HirForSource {
+    /// Exclusive-next integer range.
+    Range {
+        /// Bound integer type.
+        ty: Type,
+        /// Inclusive start expression, evaluated once.
+        start: Box<HirExpr>,
+        /// Exclusive end expression, evaluated once.
+        end: Box<HirExpr>,
+    },
+    /// Fixed-size array borrowed or consumed by the loop.
+    Array {
+        /// Static element count.
+        length: usize,
+        /// Array expression evaluated at entry.
+        value: Box<HirExpr>,
+    },
+    /// `List[T]` borrowed or consumed by the loop.
+    List {
+        /// List expression evaluated at entry.
+        value: Box<HirExpr>,
+    },
+    /// `Map[K, V]` key iteration.
+    MapKeys {
+        /// Map expression evaluated at entry.
+        value: Box<HirExpr>,
+    },
+    /// `Set[T]` key iteration.
+    Set {
+        /// Set expression evaluated at entry.
+        value: Box<HirExpr>,
+    },
+    /// Owned `Iterator[E]` consumption.
+    Iterator {
+        /// Yielded item type.
+        item: Type,
+        /// Resolved `next` method symbol.
+        next_method: SymbolId,
+        /// Canonical `Option[item]` return shell.
+        option_type: Type,
+        /// Iterator expression moved at entry.
+        value: Box<HirExpr>,
+    },
+}
+
 /// Typed statement forms.
 #[derive(Clone, Debug, PartialEq)]
 pub enum HirStmtKind {
@@ -407,6 +496,25 @@ pub enum HirStmtKind {
         then_block: HirBlock,
         /// The optional else block.
         else_block: Option<HirBlock>,
+    },
+    /// `for [mut] name in [move] source: invariant* body` (ADR-041).
+    For {
+        /// Resolved loop binding symbol.
+        symbol: SymbolId,
+        /// Source binding name.
+        name: String,
+        /// Checked binding type.
+        binding_type: Type,
+        /// Whether the binding is declared `mut`.
+        binding_mutable: bool,
+        /// Ownership access of the binding.
+        access: HirForAccess,
+        /// Checked iterable source evaluated once at entry.
+        source: HirForSource,
+        /// Loop invariants checked at entry, back edges and exit.
+        invariants: Vec<HirInvariant>,
+        /// Loop body block.
+        body: HirBlock,
     },
     /// A scoped resource block (P3.12, ADR-023): the typed
     /// initializer evaluated in the enclosing scope into the mutable

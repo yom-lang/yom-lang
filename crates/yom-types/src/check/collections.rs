@@ -251,7 +251,7 @@ impl TypeChecker<'_, '_> {
 
     /// Resolves the concrete/synthetic method symbol for a protocol trait on
     /// `ty`, without emitting diagnostics when no implementation is present.
-    fn resolve_protocol_method_symbol(
+    pub(super) fn resolve_protocol_method_symbol(
         &mut self,
         protocol: Protocol,
         ty: Type,
@@ -679,6 +679,7 @@ impl TypeChecker<'_, '_> {
             return Type::Error;
         };
         if sig.receiver_mode == ParamMode::MutReceiver {
+            let _ = self.check_expr_root_access(object, true, span);
             let protected = self.report_protected_mutation(object);
             if !protected && !self.is_mutable_lvalue(object) {
                 self.error(

@@ -27,6 +27,43 @@ any other non-Copy element. Generic collection operations resolve their Copy
 slot modes per specialization; a generic body cannot leave a non-Copy value
 implicitly copied or unconsumed.
 
+## Iteration and scoped borrows (Stage 6; ADR-041)
+
+A `for` loop's loop binding is the only source-level name that denotes a
+scoped borrow; there is no source reference type, lifetime annotation or
+dereference syntax. Read iteration (`for x in src`) and mutable iteration
+(`for mut x in src`) hold a loop-wide shared or exclusive borrow of the source
+root binding (the whole binding is the alias unit): read allows nested read
+loops and root reads; mut rejects every other root access. The borrowed loop
+binding is a borrowed local with no drop flag: it is never dropped by the
+loop, cannot be moved, taken, returned, stored in an aggregate/collection or
+dropped, and has no independent owner; its storage belongs to the source
+collection/array. Mutating through a mutable binding (`for mut`) is write-back
+on replacement or call copy-out; in-place handle-backed mutation already
+targets the stored payload. A for-mut loop over an array/List does not allocate
+per element: hidden `int` cursor/slot locals and a borrowed binding local
+suffice. Read/mut iteration leaves the source owned by its caller, unchanged
+in length and usable after the loop.
+
+Consuming iteration (`for x in move src`) transfers the moved array,
+List/Map/Set or owned Iterator into a hidden loop-owned local at entry and
+zeroes/deletes each taken slot as it is yielded; the ordinary flagged drop
+path releases that owner at loop exit (normal exhaustion, `break`, `return`,
+`?`) after current body-scope and owned-binding cleanup, releasing every
+not-yet-taken element/key (and untaken Map values) exactly once and freeing
+storage once. The source binding stays moved/unavailable after the loop even
+when the collection is empty or the loop breaks before its first element.
+Owned consuming bindings are ordinary owned locals with normal `let`/`var`
+mutability and drop behavior; `for mut x in move ...` is accepted for arrays,
+List, Map/Set and iterators (not ranges) and yields a mutable owned binding.
+Map/Set iteration order is deterministic table slot order for the run and not
+a stable API guarantee. Custom `Iterator[E]` loops move the iterator into a
+hidden owned local, call `next(mut it)` once per iteration at the head, yield
+an owned `Option[E]` payload on `Some`, and drop the iterator once at loop
+exit; no cloning or reference value is produced. Loop invariants run after
+source acquisition/borrow entry, after each iteration's cleanup/write-back and
+once on exit; ordinary pure-predicate and failure rules apply.
+
 ## Shared objects
 Shared[T] requires deep immutability except approved synchronization primitives. Initial implementation uses atomic strong/weak counters for all Shared allocations; thread-local non-atomic optimization only after proof, never change representation while aliased. Strong count zero destroys payload once; allocation freed after final weak reference and implicit control-block weak reference are released. Weak upgrade atomically increments only a nonzero strong count; returns Option[Shared[T]]. Counter overflow traps before wrap. Acquire/release ordering and race tests required. Strong cycles may leak; use weak links or arenas. No claim of leak freedom.
 

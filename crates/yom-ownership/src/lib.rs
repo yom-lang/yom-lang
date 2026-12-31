@@ -711,12 +711,14 @@ fn dest_local(kind: &InstructionKind) -> Option<LocalId> {
         | InstructionKind::Unary { dest, .. }
         | InstructionKind::Binary { dest, .. } => Some(*dest),
         InstructionKind::Call { dest, .. } => *dest,
+        InstructionKind::IterNext { dest, .. } => Some(*dest),
         // P3.02 borrow markers describe the callee access window
         // only; borrower state does not change here (the earlier
         // source-operand holds remain the checker's concern).
         InstructionKind::Borrow { .. }
         | InstructionKind::BorrowMut { .. }
         | InstructionKind::EndBorrow { .. }
+        | InstructionKind::IterWriteBack { .. }
         | InstructionKind::Drop { .. }
         | InstructionKind::FieldStore { .. }
         | InstructionKind::EnumFieldStore { .. }
@@ -1333,6 +1335,60 @@ fn apply_instruction(
         InstructionKind::Borrow { .. }
         | InstructionKind::BorrowMut { .. }
         | InstructionKind::EndBorrow { .. } => {}
+        InstructionKind::IterNext {
+            dest,
+            root,
+            cursor,
+            slot,
+            found,
+            mode,
+            ..
+        } => {
+            read_operand(
+                function,
+                state,
+                &Operand::Local(*root),
+                diagnostics.as_deref_mut(),
+                span,
+                "iteration root",
+            );
+            read_operand(
+                function,
+                state,
+                &Operand::Local(*cursor),
+                diagnostics.as_deref_mut(),
+                span,
+                "iteration cursor",
+            );
+            if *mode == yom_mir::IterMode::Take
+                && let Some(entry) = state.locals.get(dest.index())
+                && entry.status != LIVE
+            {
+                // Take reinitializes the owned binding local unconditionally;
+                // the body is only reached on the found edge.
+            }
+            set_live(function, state, *dest, None);
+            set_live(function, state, *slot, None);
+            set_live(function, state, *found, None);
+        }
+        InstructionKind::IterWriteBack {
+            value, root, slot, ..
+        } => {
+            for (local, context) in [
+                (*value, "writeback binding"),
+                (*root, "writeback root"),
+                (*slot, "writeback slot"),
+            ] {
+                read_operand(
+                    function,
+                    state,
+                    &Operand::Local(local),
+                    diagnostics.as_deref_mut(),
+                    span,
+                    context,
+                );
+            }
+        }
         InstructionKind::Call { dest, target, args } => {
             for arg in args {
                 read_operand(
@@ -1492,7 +1548,7 @@ fn apply_instruction(
                                     ),
                                     span,
                                 );
-                            } else if meta.is_borrowed {
+                            } else if meta.is_borrowed && !meta.mutable {
                                 diag(
                                     diagnostics.as_deref_mut(),
                                     DiagnosticCode::INVALID_CALL,

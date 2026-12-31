@@ -21,6 +21,7 @@ use crate::ir::{
 mod borrow_lifetimes;
 mod collections;
 mod env_calls;
+mod iteration;
 
 pub use env_calls::EnvGrants;
 
@@ -1436,6 +1437,7 @@ impl Verifier {
             return;
         }
         self.verify_resource_constructions(function);
+        self.verify_iteration_structure(function);
         let param_init: Vec<bool> = (0..function.locals.len())
             .map(|index| {
                 let id = LocalId::from_index(index);
@@ -2625,6 +2627,44 @@ impl Verifier {
                     "binary right operand",
                 );
             }
+            InstructionKind::IterNext {
+                dest,
+                root,
+                cursor,
+                slot,
+                found,
+                source,
+                mode,
+            } => {
+                self.verify_iter_next(
+                    function,
+                    *dest,
+                    *root,
+                    *cursor,
+                    *slot,
+                    *found,
+                    *source,
+                    *mode,
+                    initialized,
+                    span,
+                );
+            }
+            InstructionKind::IterWriteBack {
+                value,
+                root,
+                slot,
+                source,
+            } => {
+                self.verify_iter_write_back(
+                    function,
+                    *value,
+                    *root,
+                    *slot,
+                    *source,
+                    initialized,
+                    span,
+                );
+            }
             // Borrow markers are representation only here; their
             // exact placement is checked structurally per block in
             // `verify_borrow_markers`.
@@ -2783,7 +2823,7 @@ impl Verifier {
                                                     signature.name
                                                 ),
                                             );
-                                        } else if entry.is_borrowed {
+                                        } else if entry.is_borrowed && !entry.mutable {
                                             self.error(
                                                 span,
                                                 format!(
@@ -3751,7 +3791,7 @@ impl Verifier {
                                          borrow read-only parameter local {local}"
                                     ),
                                 );
-                            } else if entry.is_borrowed {
+                            } else if entry.is_borrowed && !entry.mutable {
                                 self.error(
                                     span,
                                     format!(
@@ -4529,9 +4569,11 @@ fn instruction_dest(kind: &InstructionKind) -> Option<LocalId> {
         | InstructionKind::Unary { dest, .. }
         | InstructionKind::Binary { dest, .. } => Some(*dest),
         InstructionKind::Call { dest, .. } => *dest,
+        InstructionKind::IterNext { dest, .. } => Some(*dest),
         InstructionKind::Borrow { .. }
         | InstructionKind::BorrowMut { .. }
         | InstructionKind::EndBorrow { .. }
+        | InstructionKind::IterWriteBack { .. }
         | InstructionKind::Drop { .. }
         | InstructionKind::FieldStore { .. }
         | InstructionKind::EnumFieldStore { .. }
@@ -5249,6 +5291,30 @@ fn apply_flow_transition(
                 };
             }
         }
+        InstructionKind::IterNext {
+            dest,
+            cursor,
+            slot,
+            found,
+            ..
+        } => {
+            for local in [*dest, *cursor, *slot, *found] {
+                if let Some(slot_flow) = state.get_mut(local.index()) {
+                    *slot_flow = LocalFlow {
+                        live: true,
+                        consumed: false,
+                        bool_value: None,
+                        flag_implies_live: false,
+                        enum_variant: None,
+                        enum_stored: None,
+                    };
+                }
+            }
+            if let Some(dest_slot) = state.get_mut(dest.index()) {
+                dest_slot.consumed = false;
+            }
+        }
+        InstructionKind::IterWriteBack { .. } => {}
         _ => {
             if let Some(dest) = instruction_dest(kind) {
                 // `EnumAlloc` installs its variant with that variant's

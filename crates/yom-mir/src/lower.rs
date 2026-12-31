@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_hir::{
     AssignOp, BinaryOp as HirBinaryOp, CallTarget, ConstValue, ContractKind, HirBlock,
-    HirContractClause, HirExpr, HirExprKind, HirFunction, HirInvariant, HirLValue, HirMatchArm,
-    HirModule, HirResultTag, HirStmt, HirStmtKind, HirTest, ParamMode,
+    HirContractClause, HirExpr, HirExprKind, HirForAccess, HirForSource, HirFunction, HirInvariant,
+    HirLValue, HirMatchArm, HirModule, HirResultTag, HirStmt, HirStmtKind, HirTest, ParamMode,
 };
 use yom_resolve::SymbolId;
 use yom_source::SourceSpan;
@@ -17,9 +17,9 @@ use yom_types::{
 use crate::borrow::borrow_marker;
 use crate::ir::{
     BasicBlock, BinaryOp, BlockId, ContractTrapInput, EnumEdge, Instruction, InstructionKind,
-    LocalId, MAX_CONTRACT_DETAIL_INPUTS, MirEnum, MirEnumField, MirField, MirFunction, MirLocal,
-    MirModule, MirStruct, MirTest, MirVariant, Operand, Terminator, TerminatorKind, TrapKind,
-    is_valid_contract_detail_label,
+    IterMode, IterSourceKind, LocalId, MAX_CONTRACT_DETAIL_INPUTS, MirEnum, MirEnumField, MirField,
+    MirFunction, MirLocal, MirModule, MirStruct, MirTest, MirVariant, Operand, Terminator,
+    TerminatorKind, TrapKind, is_valid_contract_detail_label,
 };
 
 /// Lowers a typed HIR module into MIR functions, methods, tests and struct
@@ -484,6 +484,13 @@ struct LoopTargets {
     scope_depth: usize,
 }
 
+#[derive(Clone, Copy)]
+struct MutLoopBinding {
+    root: LocalId,
+    slot: LocalId,
+    source: IterSourceKind,
+}
+
 /// Kind flags for a freshly allocated MIR local.
 #[derive(Clone, Copy)]
 struct LocalFlags {
@@ -520,6 +527,7 @@ struct FunctionLowerer<'a> {
     current: usize,
     symbols: HashMap<SymbolId, LocalId>,
     loops: Vec<LoopTargets>,
+    mut_loop_bindings: HashMap<LocalId, MutLoopBinding>,
     return_type: Type,
     ensures: Vec<HirContractClause>,
     exit_entry: Option<BlockId>,
@@ -563,6 +571,7 @@ impl<'a> FunctionLowerer<'a> {
             current: 0,
             symbols: HashMap::new(),
             loops: Vec::new(),
+            mut_loop_bindings: HashMap::new(),
             return_type,
             ensures,
             exit_entry: None,
@@ -722,6 +731,20 @@ impl<'a> FunctionLowerer<'a> {
         self.emit(InstructionKind::Move { dest, source }, span);
         self.consume_local(source, span);
         self.set_flag(dest, true, span);
+    }
+
+    fn emit_mut_loop_writeback(&mut self, local: LocalId, span: SourceSpan) {
+        if let Some(binding) = self.mut_loop_bindings.get(&local).copied() {
+            self.emit(
+                InstructionKind::IterWriteBack {
+                    value: local,
+                    root: binding.root,
+                    slot: binding.slot,
+                    source: binding.source,
+                },
+                span,
+            );
+        }
     }
 
     /// Returns whether `symbol` is a resource struct (ADR-021): its
@@ -1947,6 +1970,26 @@ impl<'a> FunctionLowerer<'a> {
                     self.emit_drop_list(&scope, statement.span);
                 }
             }
+            HirStmtKind::For {
+                symbol,
+                name,
+                binding_type,
+                binding_mutable,
+                access,
+                source,
+                invariants,
+                body,
+            } => self.lower_for(
+                *symbol,
+                name,
+                *binding_type,
+                *binding_mutable,
+                *access,
+                source,
+                invariants,
+                body,
+                statement.span,
+            )?,
             HirStmtKind::Match { scrutinee, arms } => {
                 self.lower_match(scrutinee, arms, statement.span)?;
             }
@@ -2346,6 +2389,579 @@ impl<'a> FunctionLowerer<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn lower_for(
+        &mut self,
+        symbol: SymbolId,
+        name: &str,
+        binding_type: Type,
+        binding_mutable: bool,
+        access: HirForAccess,
+        source: &HirForSource,
+        invariants: &[HirInvariant],
+        body: &HirBlock,
+        span: SourceSpan,
+    ) -> Result<(), Box<Diagnostic>> {
+        if self.symbols.contains_key(&symbol) {
+            return Err(self.internal(span, format!("duplicate local symbol for `{name}`")));
+        }
+        if binding_type.is_error() || binding_type.is_void() {
+            return Err(self.internal(span, format!("invalid loop binding type `{binding_type}`")));
+        }
+        self.ensure_open(span);
+        match source {
+            HirForSource::Range { ty, start, end } => {
+                let Some(start_operand) = self.lower_expr(start)? else {
+                    return Err(self.internal(span, "void range start"));
+                };
+                let Some(end_operand) = self.lower_expr(end)? else {
+                    return Err(self.internal(span, "void range end"));
+                };
+                let cursor = self.add_local(*ty, name, Some(span), LocalFlags::local(true));
+                self.emit(
+                    InstructionKind::Copy {
+                        dest: cursor,
+                        source: start_operand,
+                    },
+                    span,
+                );
+                let end_local =
+                    self.add_local(*ty, "$for_end", Some(span), LocalFlags::local(false));
+                self.emit(
+                    InstructionKind::Copy {
+                        dest: end_local,
+                        source: end_operand,
+                    },
+                    span,
+                );
+                self.emit_drop_temps(span);
+                self.symbols.insert(symbol, cursor);
+                let head = self.new_block(span);
+                let body_block = self.new_block(span);
+                let back_check = self.new_block(span);
+                let exit_check = self.new_block(span);
+                let exit = self.new_block(span);
+                self.emit_loop_invariants(invariants, span)?;
+                self.terminate(TerminatorKind::Goto { target: head }, span);
+                self.set_current(head);
+                let condition = self.add_local(
+                    Type::bool(),
+                    "$for_cond",
+                    Some(span),
+                    LocalFlags::local(false),
+                );
+                self.emit(
+                    InstructionKind::Binary {
+                        dest: condition,
+                        op: BinaryOp::Lt,
+                        operand_ty: *ty,
+                        lhs: Operand::Local(cursor),
+                        rhs: Operand::Local(end_local),
+                    },
+                    span,
+                );
+                self.terminate(
+                    TerminatorKind::Branch {
+                        condition: Operand::Local(condition),
+                        then_block: body_block,
+                        else_block: exit_check,
+                    },
+                    span,
+                );
+                self.set_current(body_block);
+                let scope_depth = self.scopes.len();
+                self.loops.push(LoopTargets {
+                    break_block: exit_check,
+                    continue_block: back_check,
+                    scope_depth,
+                });
+                self.lower_block(body)?;
+                self.loops.pop();
+                if !self.current_terminated() {
+                    self.terminate(TerminatorKind::Goto { target: back_check }, span);
+                }
+                self.set_current(back_check);
+                let step = match ty.as_primitive() {
+                    Some(primitive) if primitive.is_unsigned_integer() => ConstValue::Uint(1),
+                    _ => ConstValue::Int(1),
+                };
+                self.emit(
+                    InstructionKind::Binary {
+                        dest: cursor,
+                        op: BinaryOp::Add,
+                        operand_ty: *ty,
+                        lhs: Operand::Local(cursor),
+                        rhs: Operand::Const(step),
+                    },
+                    span,
+                );
+                self.emit_loop_invariants(invariants, span)?;
+                self.terminate(TerminatorKind::Goto { target: head }, span);
+                self.set_current(exit_check);
+                self.emit_loop_invariants(invariants, span)?;
+                self.terminate(TerminatorKind::Goto { target: exit }, span);
+                self.set_current(exit);
+                self.symbols.remove(&symbol);
+                Ok(())
+            }
+            HirForSource::Array { length, value } => {
+                let iter_source = IterSourceKind::Array { length: *length };
+                self.lower_collection_for(
+                    symbol,
+                    name,
+                    binding_type,
+                    binding_mutable,
+                    access,
+                    value,
+                    iter_source,
+                    invariants,
+                    body,
+                    span,
+                )
+            }
+            HirForSource::List { value } => self.lower_collection_for(
+                symbol,
+                name,
+                binding_type,
+                binding_mutable,
+                access,
+                value,
+                IterSourceKind::List,
+                invariants,
+                body,
+                span,
+            ),
+            HirForSource::MapKeys { value } => self.lower_collection_for(
+                symbol,
+                name,
+                binding_type,
+                binding_mutable,
+                access,
+                value,
+                IterSourceKind::MapKeys,
+                invariants,
+                body,
+                span,
+            ),
+            HirForSource::Set { value } => self.lower_collection_for(
+                symbol,
+                name,
+                binding_type,
+                binding_mutable,
+                access,
+                value,
+                IterSourceKind::Set,
+                invariants,
+                body,
+                span,
+            ),
+            HirForSource::Iterator {
+                item,
+                next_method,
+                option_type,
+                value,
+            } => self.lower_iterator_for(
+                symbol,
+                name,
+                *item,
+                binding_mutable,
+                *next_method,
+                *option_type,
+                value,
+                invariants,
+                body,
+                span,
+            ),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_for_iteration_body(
+        &mut self,
+        symbol: SymbolId,
+        name: &str,
+        binding_local: LocalId,
+        binding_type: Type,
+        access: HirForAccess,
+        body: &HirBlock,
+        back_check: BlockId,
+        break_target: BlockId,
+        span: SourceSpan,
+    ) -> Result<(), Box<Diagnostic>> {
+        if access == HirForAccess::Owned && needs_drop_type(binding_type) {
+            self.scopes.push(vec![binding_local]);
+        }
+        let outer_scope_depth = self.scopes.len()
+            - usize::from(access == HirForAccess::Owned && needs_drop_type(binding_type));
+        if self.symbols.insert(symbol, binding_local).is_some() {
+            return Err(self.internal(span, format!("duplicate local symbol for `{name}`")));
+        }
+        let scope_depth = outer_scope_depth;
+        self.loops.push(LoopTargets {
+            break_block: break_target,
+            continue_block: back_check,
+            scope_depth,
+        });
+        let lowered = self.lower_block(body);
+        self.loops.pop();
+        self.symbols.remove(&symbol);
+        if self.scopes.len() > outer_scope_depth {
+            if self.current_terminated() {
+                self.scopes.pop();
+            } else {
+                let scope = self.scopes.pop().unwrap_or_default();
+                self.emit_drop_list(&scope, span);
+            }
+        }
+        lowered
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_collection_for(
+        &mut self,
+        symbol: SymbolId,
+        name: &str,
+        binding_type: Type,
+        binding_mutable: bool,
+        access: HirForAccess,
+        value: &HirExpr,
+        iter_source: IterSourceKind,
+        invariants: &[HirInvariant],
+        body: &HirBlock,
+        span: SourceSpan,
+    ) -> Result<(), Box<Diagnostic>> {
+        let mode = match access {
+            HirForAccess::Read => IterMode::Read,
+            HirForAccess::Mut => IterMode::Mut,
+            HirForAccess::Owned => IterMode::Take,
+        };
+        let Some(value_operand) = self.lower_expr(value)? else {
+            return Err(self.internal(span, "void for source"));
+        };
+        let (root, hidden_owner) = if access == HirForAccess::Owned {
+            let Operand::Local(source_local) = value_operand else {
+                return Err(self.internal(span, "owned for source is not a local"));
+            };
+            let owner =
+                self.add_local(value.ty, "$for_owner", Some(span), LocalFlags::local(false));
+            self.emit_move(owner, source_local, span);
+            if let Some(scope) = self.scopes.last_mut() {
+                scope.push(owner);
+            }
+            (owner, Some(owner))
+        } else {
+            let Operand::Local(root) = value_operand else {
+                return Err(self.internal(span, "borrowed for source is not a local"));
+            };
+            (root, None)
+        };
+        self.emit_drop_temps(span);
+        let binding_local = if access == HirForAccess::Owned {
+            self.add_local(
+                binding_type,
+                name,
+                Some(span),
+                LocalFlags::local(binding_mutable),
+            )
+        } else {
+            self.add_local(
+                binding_type,
+                name,
+                Some(span),
+                LocalFlags {
+                    mutable: binding_mutable && access == HirForAccess::Mut,
+                    is_param: false,
+                    is_borrowed: true,
+                    param_mode: ParamMode::Read,
+                },
+            )
+        };
+        let cursor = self.add_local(
+            Type::int(),
+            "$for_cursor",
+            Some(span),
+            LocalFlags::local(true),
+        );
+        self.emit(
+            InstructionKind::Const {
+                dest: cursor,
+                value: ConstValue::Int(0),
+            },
+            span,
+        );
+        let slot = self.add_local(
+            Type::int(),
+            "$for_slot",
+            Some(span),
+            LocalFlags::local(true),
+        );
+        self.emit(
+            InstructionKind::Const {
+                dest: slot,
+                value: ConstValue::Int(0),
+            },
+            span,
+        );
+        let found = self.add_local(
+            Type::bool(),
+            "$for_found",
+            Some(span),
+            LocalFlags::local(false),
+        );
+        self.emit(
+            InstructionKind::Const {
+                dest: found,
+                value: ConstValue::Bool(false),
+            },
+            span,
+        );
+        let head = self.new_block(span);
+        let body_entry = self.new_block(span);
+        let back_check = self.new_block(span);
+        let exit_cleanup = self.new_block(span);
+        let exit_check = self.new_block(span);
+        let exit = self.new_block(span);
+        self.emit_loop_invariants(invariants, span)?;
+        self.terminate(TerminatorKind::Goto { target: head }, span);
+        self.set_current(head);
+        self.emit(
+            InstructionKind::IterNext {
+                dest: binding_local,
+                root,
+                cursor,
+                slot,
+                found,
+                source: iter_source,
+                mode,
+            },
+            span,
+        );
+        self.terminate(
+            TerminatorKind::Branch {
+                condition: Operand::Local(found),
+                then_block: body_entry,
+                else_block: exit_cleanup,
+            },
+            span,
+        );
+        self.set_current(body_entry);
+        if access == HirForAccess::Owned && needs_drop_type(binding_type) {
+            self.set_flag(binding_local, true, span);
+        }
+        if access == HirForAccess::Mut {
+            self.mut_loop_bindings.insert(
+                binding_local,
+                MutLoopBinding {
+                    root,
+                    slot,
+                    source: iter_source,
+                },
+            );
+        }
+        let body_result = self.lower_for_iteration_body(
+            symbol,
+            name,
+            binding_local,
+            binding_type,
+            access,
+            body,
+            back_check,
+            exit_cleanup,
+            span,
+        );
+        if access == HirForAccess::Mut {
+            self.mut_loop_bindings.remove(&binding_local);
+        }
+        body_result?;
+        if !self.current_terminated() {
+            self.terminate(TerminatorKind::Goto { target: back_check }, span);
+        }
+        self.set_current(back_check);
+        self.emit_loop_invariants(invariants, span)?;
+        self.terminate(TerminatorKind::Goto { target: head }, span);
+        self.set_current(exit_cleanup);
+        if let Some(owner) = hidden_owner {
+            self.emit_conditional_drop(owner, span);
+        }
+        self.terminate(TerminatorKind::Goto { target: exit_check }, span);
+        self.set_current(exit_check);
+        self.emit_loop_invariants(invariants, span)?;
+        self.terminate(TerminatorKind::Goto { target: exit }, span);
+        self.set_current(exit);
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_iterator_for(
+        &mut self,
+        symbol: SymbolId,
+        name: &str,
+        item: Type,
+        binding_mutable: bool,
+        next_method: SymbolId,
+        option_type: Type,
+        value: &HirExpr,
+        invariants: &[HirInvariant],
+        body: &HirBlock,
+        span: SourceSpan,
+    ) -> Result<(), Box<Diagnostic>> {
+        let Some(value_operand) = self.lower_expr(value)? else {
+            return Err(self.internal(span, "void iterator for source"));
+        };
+        let Operand::Local(source_local) = value_operand else {
+            return Err(self.internal(span, "iterator for source is not a local"));
+        };
+        let iterator = self.add_local(
+            value.ty,
+            "$for_iterator",
+            Some(span),
+            LocalFlags::local(true),
+        );
+        self.emit_move(iterator, source_local, span);
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.push(iterator);
+        }
+        self.emit_drop_temps(span);
+        let binding_local =
+            self.add_local(item, name, Some(span), LocalFlags::local(binding_mutable));
+        let Type::Enum(option_enum) = option_type else {
+            return Err(self.internal(span, "iterator Option shell is not an enum"));
+        };
+        let Some(enumeration) = self
+            .module
+            .enums
+            .iter()
+            .find(|enumeration| enumeration.symbol == option_enum)
+        else {
+            return Err(self.internal(span, "missing iterator Option enum metadata"));
+        };
+        let none_variant = enumeration
+            .variants
+            .iter()
+            .position(|variant| variant.name == "None")
+            .ok_or_else(|| self.internal(span, "iterator Option has no None variant"))?;
+        let some_variant = enumeration
+            .variants
+            .iter()
+            .position(|variant| variant.name == "Some")
+            .ok_or_else(|| self.internal(span, "iterator Option has no Some variant"))?;
+        let head = self.new_block(span);
+        let some_block = self.new_block(span);
+        let none_block = self.new_block(span);
+        let back_check = self.new_block(span);
+        let exit_cleanup = self.new_block(span);
+        let exit_check = self.new_block(span);
+        let exit = self.new_block(span);
+        self.emit_loop_invariants(invariants, span)?;
+        self.terminate(TerminatorKind::Goto { target: head }, span);
+        self.set_current(head);
+        let option_local = self.add_local(
+            option_type,
+            "$for_next",
+            Some(span),
+            LocalFlags::local(false),
+        );
+        self.emit(
+            InstructionKind::BorrowMut {
+                arg_index: 0,
+                local: iterator,
+            },
+            span,
+        );
+        self.emit(
+            InstructionKind::Call {
+                dest: Some(option_local),
+                target: CallTarget::Function(next_method),
+                args: vec![Operand::Local(iterator)],
+            },
+            span,
+        );
+        self.emit(
+            InstructionKind::EndBorrow {
+                arg_index: 0,
+                local: iterator,
+            },
+            span,
+        );
+        if needs_drop_type(option_type) {
+            self.set_flag(option_local, true, span);
+        }
+        self.terminate(
+            TerminatorKind::EnumDispatch {
+                object: Operand::Local(option_local),
+                enum_symbol: option_enum,
+                edges: vec![
+                    EnumEdge {
+                        variant_index: none_variant,
+                        target: none_block,
+                    },
+                    EnumEdge {
+                        variant_index: some_variant,
+                        target: some_block,
+                    },
+                ],
+            },
+            span,
+        );
+        self.set_current(some_block);
+        self.emit(
+            InstructionKind::EnumUnpack {
+                object: option_local,
+                enum_symbol: option_enum,
+                variant_index: some_variant,
+                dests: vec![binding_local],
+            },
+            span,
+        );
+        self.consume_local(option_local, span);
+        if needs_drop_type(item) {
+            self.set_flag(binding_local, true, span);
+        }
+        let body_result = self.lower_for_iteration_body(
+            symbol,
+            name,
+            binding_local,
+            item,
+            HirForAccess::Owned,
+            body,
+            back_check,
+            exit_cleanup,
+            span,
+        );
+        body_result?;
+        if !self.current_terminated() {
+            self.terminate(TerminatorKind::Goto { target: back_check }, span);
+        }
+        self.set_current(none_block);
+        self.emit(
+            InstructionKind::EnumUnpack {
+                object: option_local,
+                enum_symbol: option_enum,
+                variant_index: none_variant,
+                dests: Vec::new(),
+            },
+            span,
+        );
+        self.consume_local(option_local, span);
+        self.terminate(
+            TerminatorKind::Goto {
+                target: exit_cleanup,
+            },
+            span,
+        );
+        self.set_current(back_check);
+        self.emit_loop_invariants(invariants, span)?;
+        self.terminate(TerminatorKind::Goto { target: head }, span);
+        self.set_current(exit_cleanup);
+        self.emit_conditional_drop(iterator, span);
+        self.terminate(TerminatorKind::Goto { target: exit_check }, span);
+        self.set_current(exit_check);
+        self.emit_loop_invariants(invariants, span)?;
+        self.terminate(TerminatorKind::Goto { target: exit }, span);
+        self.set_current(exit);
+        Ok(())
+    }
+
     fn lower_assignment(
         &mut self,
         target: &HirLValue,
@@ -2408,6 +3024,7 @@ impl<'a> FunctionLowerer<'a> {
                             span,
                         );
                     }
+                    self.emit_mut_loop_writeback(local, span);
                     return Ok(());
                 }
                 if needs_drop_type(target_ty) {
@@ -2447,6 +3064,7 @@ impl<'a> FunctionLowerer<'a> {
                         span,
                     );
                 }
+                self.emit_mut_loop_writeback(local, span);
             }
             HirLValue::Field {
                 object,
@@ -3283,6 +3901,7 @@ impl<'a> FunctionLowerer<'a> {
         let mut operands = Vec::with_capacity(args.len());
         let mut take_temps: Vec<LocalId> = Vec::new();
         let mut markers = Vec::new();
+        let mut loop_writebacks: Vec<LocalId> = Vec::new();
         for (index, arg) in args.iter().enumerate() {
             let mode = callee_modes.get(index).copied().ok_or_else(|| {
                 self.internal(arg.span, "call argument index out of range for callee")
@@ -3305,13 +3924,16 @@ impl<'a> FunctionLowerer<'a> {
                     operands.push(Operand::Local(temp));
                 }
                 ParamMode::Mut | ParamMode::MutReceiver => {
-                    if !matches!(operand, Operand::Local(_)) {
+                    let Operand::Local(local) = operand else {
                         return Err(self.internal(
                             arg.span,
                             "`mut` argument did not lower to a local binding",
                         ));
+                    };
+                    if self.mut_loop_bindings.contains_key(&local) {
+                        loop_writebacks.push(local);
                     }
-                    operands.push(operand);
+                    operands.push(Operand::Local(local));
                 }
                 ParamMode::Read => {
                     if matches!(arg.kind, HirExprKind::MutArg(_) | HirExprKind::MoveArg(_)) {
@@ -3384,6 +4006,9 @@ impl<'a> FunctionLowerer<'a> {
                 },
                 span,
             );
+        }
+        for local in loop_writebacks {
+            self.emit_mut_loop_writeback(local, span);
         }
         let result = dest_local.map(|dest| {
             if needs_drop_type(result_ty) {

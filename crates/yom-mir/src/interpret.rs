@@ -21,8 +21,8 @@ use yom_types::{
 };
 
 use crate::ir::{
-    BinaryOp, ContractTrapInput, Instruction, InstructionKind, MAX_CONTRACT_DETAIL_LINE_BYTES,
-    MirEnum, MirFunction, MirModule, Operand, TrapKind,
+    BinaryOp, ContractTrapInput, Instruction, InstructionKind, IterMode, IterSourceKind,
+    MAX_CONTRACT_DETAIL_LINE_BYTES, MirEnum, MirFunction, MirModule, Operand, TrapKind,
 };
 use crate::verify::VerifiedMir;
 
@@ -1544,6 +1544,324 @@ impl<'a, 'i> Runner<'a, 'i> {
         }
     }
 
+    fn read_int_local(
+        &self,
+        locals: &[Option<Value>],
+        local: crate::ir::LocalId,
+    ) -> Result<i64, RunError> {
+        match locals.get(local.index()).and_then(|slot| slot.as_ref()) {
+            Some(Value::Int(value)) => Ok(*value),
+            Some(Value::Uint(value)) => i64::try_from(*value)
+                .map_err(|_| RunError::Internal("loop cursor exceeds int range".to_owned())),
+            _ => Err(RunError::Internal(format!(
+                "loop cursor local {local} is not an initialized int"
+            ))),
+        }
+    }
+
+    fn write_bool_local(
+        locals: &mut [Option<Value>],
+        local: crate::ir::LocalId,
+        value: bool,
+    ) -> Result<(), RunError> {
+        Self::write_local(locals, local, Value::Bool(value))
+    }
+
+    fn write_slot_local(
+        &mut self,
+        locals: &mut [Option<Value>],
+        local: crate::ir::LocalId,
+        slot: usize,
+    ) -> Result<(), RunError> {
+        let value = i64::try_from(slot)
+            .map_err(|_| RunError::Internal("loop slot exceeds int range".to_owned()))?;
+        Self::write_local(locals, local, Value::Int(value))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn exec_iter_next(
+        &mut self,
+        locals: &mut [Option<Value>],
+        dest: crate::ir::LocalId,
+        root: crate::ir::LocalId,
+        cursor: crate::ir::LocalId,
+        slot_local: crate::ir::LocalId,
+        found: crate::ir::LocalId,
+        source: IterSourceKind,
+        mode: IterMode,
+    ) -> Result<(), RunError> {
+        let root_value = locals
+            .get(root.index())
+            .and_then(|entry| entry.clone())
+            .ok_or_else(|| RunError::Internal("iteration root is uninitialized".to_owned()))?;
+        let cursor_value = self.read_int_local(locals, cursor)?;
+        if cursor_value < 0 {
+            return Err(RunError::Internal("negative iteration cursor".to_owned()));
+        }
+        let cursor_index = usize::try_from(cursor_value)
+            .map_err(|_| RunError::Internal("iteration cursor overflow".to_owned()))?;
+        let mut value: Option<Value> = None;
+        let mut slot_index: Option<usize> = None;
+        let mut next_cursor = cursor_index;
+        let mut drop_after: Option<Value> = None;
+        match source {
+            IterSourceKind::Array { length } => {
+                let Value::Array {
+                    id, length: actual, ..
+                } = root_value
+                else {
+                    return Err(RunError::Internal(
+                        "array iteration root is not an array".to_owned(),
+                    ));
+                };
+                if actual != length {
+                    return Err(RunError::Internal(
+                        "array iteration length metadata mismatch".to_owned(),
+                    ));
+                }
+                if cursor_index < actual
+                    && let Some(HeapObject::Array { values }) = self.heap.get_mut(&id)
+                {
+                    let current = values.get_mut(cursor_index).ok_or_else(|| {
+                        RunError::Internal("array iteration slot out of range".to_owned())
+                    })?;
+                    if matches!(current, Value::Uninit) {
+                        return Err(RunError::Internal(
+                            "read of uninitialized array element".to_owned(),
+                        ));
+                    }
+                    value = Some(current.clone());
+                    if mode == IterMode::Take {
+                        *current = Value::Uninit;
+                    }
+                    slot_index = Some(cursor_index);
+                    next_cursor = cursor_index + 1;
+                } else {
+                    next_cursor = actual;
+                }
+            }
+            IterSourceKind::List => {
+                let Value::Collection(id) = root_value else {
+                    return Err(RunError::Internal(
+                        "List iteration root is not a collection".to_owned(),
+                    ));
+                };
+                let Some(HeapObject::Collection { info, elements, .. }) = self.heap.get_mut(&id)
+                else {
+                    return Err(RunError::Internal(format!(
+                        "invalid collection handle {id}"
+                    )));
+                };
+                if info.kind != yom_types::CollectionKind::List {
+                    return Err(RunError::Internal(
+                        "List iteration root is not a List".to_owned(),
+                    ));
+                }
+                if cursor_index < elements.len() {
+                    let current = elements.get_mut(cursor_index).ok_or_else(|| {
+                        RunError::Internal("List iteration slot out of range".to_owned())
+                    })?;
+                    value = Some(current.clone());
+                    if mode == IterMode::Take {
+                        *current = Value::Uninit;
+                    }
+                    slot_index = Some(cursor_index);
+                    next_cursor = cursor_index + 1;
+                } else {
+                    next_cursor = elements.len();
+                }
+            }
+            IterSourceKind::MapKeys | IterSourceKind::Set => {
+                let Value::Collection(id) = root_value else {
+                    return Err(RunError::Internal(
+                        "Map/Set iteration root is not a collection".to_owned(),
+                    ));
+                };
+                let Some(HeapObject::Collection {
+                    info,
+                    states,
+                    keys,
+                    values,
+                    ..
+                }) = self.heap.get_mut(&id)
+                else {
+                    return Err(RunError::Internal(format!(
+                        "invalid collection handle {id}"
+                    )));
+                };
+                let expected = if source == IterSourceKind::MapKeys {
+                    yom_types::CollectionKind::Map
+                } else {
+                    yom_types::CollectionKind::Set
+                };
+                if info.kind != expected {
+                    return Err(RunError::Internal(
+                        "Map/Set iteration root kind mismatch".to_owned(),
+                    ));
+                }
+                let mut scan = cursor_index;
+                while scan < states.len() {
+                    if states[scan] == 1 {
+                        slot_index = Some(scan);
+                        next_cursor = scan + 1;
+                        if mode == IterMode::Take {
+                            states[scan] = 0;
+                            value = keys[scan].take();
+                            if source == IterSourceKind::MapKeys {
+                                drop_after = values[scan].take();
+                            }
+                        } else {
+                            value = keys[scan].clone();
+                        }
+                        break;
+                    }
+                    scan += 1;
+                }
+                if slot_index.is_none() {
+                    next_cursor = states.len();
+                }
+            }
+        }
+        let has_value = value.is_some();
+        if let Some(value) = value {
+            Self::write_local(locals, dest, value)?;
+        }
+        if let Some(index) = slot_index {
+            self.write_slot_local(locals, slot_local, index)?;
+        }
+        let next_cursor_i64 = i64::try_from(next_cursor)
+            .map_err(|_| RunError::Internal("iteration cursor overflow".to_owned()))?;
+        Self::write_local(locals, cursor, Value::Int(next_cursor_i64))?;
+        Self::write_bool_local(locals, found, has_value)?;
+        if let Some(value) = drop_after {
+            self.drop_value(value)?;
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn exec_iter_write_back(
+        &mut self,
+        locals: &[Option<Value>],
+        value: crate::ir::LocalId,
+        root: crate::ir::LocalId,
+        slot: crate::ir::LocalId,
+        source: IterSourceKind,
+        span: SourceSpan,
+    ) -> Result<(), RunError> {
+        let root_value = locals
+            .get(root.index())
+            .and_then(|entry| entry.clone())
+            .ok_or_else(|| RunError::Internal("writeback root is uninitialized".to_owned()))?;
+        let slot_value = self.read_int_local(locals, slot)?;
+        if slot_value < 0 {
+            return Err(RunError::Internal("negative writeback slot".to_owned()));
+        }
+        let slot_index = usize::try_from(slot_value)
+            .map_err(|_| RunError::Internal("writeback slot overflow".to_owned()))?;
+        let new_value = locals
+            .get(value.index())
+            .and_then(|entry| entry.clone())
+            .ok_or_else(|| RunError::Internal("writeback binding is uninitialized".to_owned()))?;
+        let old = match source {
+            IterSourceKind::Array { length } => {
+                let Value::Array {
+                    id, length: actual, ..
+                } = root_value
+                else {
+                    return Err(RunError::Internal(
+                        "array writeback root is not an array".to_owned(),
+                    ));
+                };
+                if actual != length {
+                    return Err(RunError::Internal(
+                        "array writeback length metadata mismatch".to_owned(),
+                    ));
+                }
+                let Some(HeapObject::Array { values }) = self.heap.get_mut(&id) else {
+                    return Err(RunError::Internal(format!("invalid array handle {id}")));
+                };
+                let entry = values.get_mut(slot_index).ok_or_else(|| {
+                    RunError::Internal("array writeback slot out of range".to_owned())
+                })?;
+                let old = entry.clone();
+                if matches!(old, Value::Uninit) {
+                    return Err(RunError::Internal(
+                        "writeback into uninitialized slot".to_owned(),
+                    ));
+                }
+                if let Some(old_handle) = Self::slot_handle_id(&old)
+                    && Self::slot_handle_id(&new_value) == Some(old_handle)
+                {
+                    return Ok(());
+                }
+                *entry = new_value;
+                old
+            }
+            IterSourceKind::List => {
+                let Value::Collection(id) = root_value else {
+                    return Err(RunError::Internal(
+                        "List writeback root is not a collection".to_owned(),
+                    ));
+                };
+                let Some(HeapObject::Collection { info, elements, .. }) = self.heap.get_mut(&id)
+                else {
+                    return Err(RunError::Internal(format!(
+                        "invalid collection handle {id}"
+                    )));
+                };
+                if info.kind != yom_types::CollectionKind::List {
+                    return Err(RunError::Internal(
+                        "List writeback root is not a List".to_owned(),
+                    ));
+                }
+                let entry = elements.get_mut(slot_index).ok_or_else(|| {
+                    RunError::Internal("List writeback slot out of range".to_owned())
+                })?;
+                let old = entry.clone();
+                if matches!(old, Value::Uninit) {
+                    return Err(RunError::Internal(
+                        "writeback into uninitialized slot".to_owned(),
+                    ));
+                }
+                if let Some(old_handle) = Self::slot_handle_id(&old)
+                    && Self::slot_handle_id(&new_value) == Some(old_handle)
+                {
+                    return Ok(());
+                }
+                *entry = new_value;
+                old
+            }
+            IterSourceKind::MapKeys | IterSourceKind::Set => {
+                return Err(self.trap(TrapKind::Unreachable, span));
+            }
+        };
+        if Self::slot_handle_id(&old).is_some() {
+            self.drop_value(old)?;
+        }
+        Ok(())
+    }
+
+    fn slot_handle_id(value: &Value) -> Option<(u8, u64)> {
+        match value {
+            Value::String(id) => Some((1, *id)),
+            Value::Buffer(id) => Some((2, *id)),
+            Value::Struct { id, .. } => Some((3, *id)),
+            Value::Enum { id, .. } => Some((4, *id)),
+            Value::Array { id, .. } => Some((5, *id)),
+            Value::Collection(id) => Some((6, *id)),
+            Value::Arguments(id) => Some((7, *id)),
+            Value::ProcessOutput(id) => Some((8, *id)),
+            Value::Child(id) => Some((9, *id)),
+            Value::Json(id) => Some((10, *id)),
+            Value::Bool(_)
+            | Value::Int(_)
+            | Value::Uint(_)
+            | Value::F32(_)
+            | Value::F64(_)
+            | Value::Uninit => None,
+        }
+    }
     fn collection_info_for_type(&self, ty: Type) -> Result<CollectionInfo, RunError> {
         let Type::Struct(symbol) = ty else {
             return Err(RunError::Internal(format!(
@@ -3194,6 +3512,25 @@ impl<'a, 'i> Runner<'a, 'i> {
                 let value = self.read_operand(locals, source)?;
                 let cloned = self.clone_value(&value)?;
                 Self::write_local(locals, *dest, cloned)?;
+            }
+            InstructionKind::IterNext {
+                dest,
+                root,
+                cursor,
+                slot,
+                found,
+                source,
+                mode,
+            } => {
+                self.exec_iter_next(locals, *dest, *root, *cursor, *slot, *found, *source, *mode)?;
+            }
+            InstructionKind::IterWriteBack {
+                value,
+                root,
+                slot,
+                source,
+            } => {
+                self.exec_iter_write_back(locals, *value, *root, *slot, *source, span)?;
             }
             InstructionKind::Unary { dest, op, operand } => {
                 let value = self.read_operand(locals, operand)?;

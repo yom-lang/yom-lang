@@ -498,6 +498,20 @@ pub struct Block {
     pub span: SourceSpan,
 }
 
+/// The iterable source of a `for` statement.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ForSource {
+    /// An exclusive-next integer range `start..end` (ADR-041).
+    Range {
+        /// The inclusive start expression, evaluated once.
+        start: Expr,
+        /// The exclusive end expression, evaluated once.
+        end: Expr,
+    },
+    /// An array, collection or owned iterator expression (ADR-041).
+    Value(Expr),
+}
+
 /// A statement with its full source span.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stmt {
@@ -558,6 +572,21 @@ pub enum StmtKind {
         /// Loop invariants at the start of the loop body.
         invariants: Vec<InvariantClause>,
         /// The loop body.
+        body: Block,
+    },
+    /// `for [mut] name in [move] source: invariant* body` (ADR-041).
+    For {
+        /// The loop element binding name.
+        name: Ident,
+        /// Whether the binding is `mut` (mutable/exclusive access).
+        binding_mutable: bool,
+        /// Whether the source is prefixed by `move` (consuming iteration).
+        move_source: bool,
+        /// The evaluated-once iterable source.
+        source: ForSource,
+        /// Loop invariants at the start of the loop body.
+        invariants: Vec<InvariantClause>,
+        /// The loop body block.
         body: Block,
     },
     /// `with name = initializer:` followed by an indented suite

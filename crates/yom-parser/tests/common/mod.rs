@@ -187,6 +187,32 @@ fn render_statement(statement: &Stmt, indent: usize, output: &mut String) {
             }
             render_block(body, indent + 2, output);
         }
+        StmtKind::For {
+            name,
+            binding_mutable,
+            move_source,
+            source,
+            invariants,
+            body,
+        } => {
+            let binding = if *binding_mutable {
+                format!("mut {}", name.name)
+            } else {
+                name.name.clone()
+            };
+            let source_text = match source {
+                yom_ast::ForSource::Range { start, end } => {
+                    format!("{}..{}", render_expr(start), render_expr(end))
+                }
+                yom_ast::ForSource::Value(value) => render_expr(value),
+            };
+            let prefix = if *move_source { "move " } else { "" };
+            output.push_str(&format!("{pad}for {binding} in {prefix}{source_text}\n"));
+            for clause in invariants {
+                output.push_str(&format!("{pad}  invariant {}\n", render_expr(&clause.expr)));
+            }
+            render_block(body, indent + 2, output);
+        }
         StmtKind::With { name, value, body } => {
             output.push_str(&format!(
                 "{pad}with {} = {}\n",

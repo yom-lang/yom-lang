@@ -221,7 +221,16 @@ impl<'a> Lexer<'a> {
                 }
                 b':' => self.single(TokenKind::Colon),
                 b',' => self.single(TokenKind::Comma),
-                b'.' => self.single(TokenKind::Dot),
+                b'.' => {
+                    let start = self.pos;
+                    if self.peek(1) == Some(b'.') {
+                        self.pos += 2;
+                        self.emit(TokenKind::DotDot, start, self.pos);
+                    } else {
+                        self.pos += 1;
+                        self.emit(TokenKind::Dot, start, self.pos);
+                    }
+                }
                 b'?' => self.single(TokenKind::Question),
                 b';' => self.single(TokenKind::Semicolon),
                 _ => {

@@ -256,6 +256,33 @@ pub struct MirEnum {
     pub layout: Layout,
 }
 
+/// Concrete iterable category for `IterNext`/`IterWriteBack` (ADR-041).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IterSourceKind {
+    /// Fixed-size array with its static length.
+    Array {
+        /// Static element count.
+        length: usize,
+    },
+    /// Compiler-known `List[T]` handle.
+    List,
+    /// Compiler-known `Map[K, V]` key table.
+    MapKeys,
+    /// Compiler-known `Set[T]` key table.
+    Set,
+}
+
+/// Ownership mode of `IterNext` (ADR-041).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IterMode {
+    /// Read-only borrowed element view.
+    Read,
+    /// Exclusive mutable borrowed element view.
+    Mut,
+    /// Owned moved-out element.
+    Take,
+}
+
 /// MIR instruction forms for Phase 1 and Phase 2.
 #[derive(Clone, Debug, PartialEq)]
 pub enum InstructionKind {
@@ -462,6 +489,38 @@ pub enum InstructionKind {
         target: CallTarget,
         /// Arguments in source order.
         args: Vec<Operand>,
+    },
+    /// Advance an array/collection iteration cursor (ADR-041). Writes the
+    /// element/key into `dest` (borrowed view for Read/Mut, moved owner for
+    /// Take), records its storage index in `slot`, and writes whether an
+    /// element exists into `found`.
+    IterNext {
+        /// Yielded binding local.
+        dest: LocalId,
+        /// Array/collection handle local.
+        root: LocalId,
+        /// Cursor scan/index local updated in place.
+        cursor: LocalId,
+        /// Storage slot/index local written for the current element.
+        slot: LocalId,
+        /// Bool local indicating whether an element was found.
+        found: LocalId,
+        /// Concrete iterable kind.
+        source: IterSourceKind,
+        /// Read, exclusive mut or consuming mode.
+        mode: IterMode,
+    },
+    /// Commit a mutable loop binding back to its array/List storage slot
+    /// (ADR-041). Emitted after direct mutation of a `for mut` binding.
+    IterWriteBack {
+        /// Mutable borrowed loop binding local.
+        value: LocalId,
+        /// Array/collection handle local.
+        root: LocalId,
+        /// Storage slot/index local from the matching `IterNext`.
+        slot: LocalId,
+        /// Concrete iterable kind (Array or List).
+        source: IterSourceKind,
     },
 }
 

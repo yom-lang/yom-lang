@@ -250,6 +250,16 @@ fn instruction_uses(kind: &InstructionKind) -> Vec<(LocalId, &'static str)> {
             .iter()
             .flat_map(|arg| operand_uses(arg, "call argument"))
             .collect(),
+        InstructionKind::IterNext { root, cursor, .. } => {
+            vec![(*root, "iteration root"), (*cursor, "iteration cursor")]
+        }
+        InstructionKind::IterWriteBack {
+            value, root, slot, ..
+        } => vec![
+            (*value, "writeback binding"),
+            (*root, "writeback root"),
+            (*slot, "writeback slot"),
+        ],
     }
 }
 

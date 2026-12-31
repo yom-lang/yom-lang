@@ -103,6 +103,30 @@ fn find_in_block(block: &HirBlock, found: &mut Vec<HirExpr>) {
                 find_propagations(condition, found);
                 find_in_block(body, found);
             }
+            HirStmtKind::For {
+                source,
+                invariants,
+                body,
+                ..
+            } => {
+                match source {
+                    yom_hir::HirForSource::Range { start, end, .. } => {
+                        find_propagations(start, found);
+                        find_propagations(end, found);
+                    }
+                    yom_hir::HirForSource::Array { value, .. }
+                    | yom_hir::HirForSource::List { value }
+                    | yom_hir::HirForSource::MapKeys { value }
+                    | yom_hir::HirForSource::Set { value }
+                    | yom_hir::HirForSource::Iterator { value, .. } => {
+                        find_propagations(value, found);
+                    }
+                }
+                for invariant in invariants {
+                    find_propagations(&invariant.expr, found);
+                }
+                find_in_block(body, found);
+            }
             HirStmtKind::With { value, body, .. } => {
                 find_propagations(value, found);
                 find_in_block(body, found);
