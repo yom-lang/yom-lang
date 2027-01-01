@@ -25,12 +25,14 @@ mod conversions;
 mod env_calls;
 mod iteration;
 mod nominal;
+mod observations;
 mod signatures;
 
 pub use aggregates::{AggregateFacts, AggregateRow};
 pub use collections::CollectionFacts;
 pub use env_calls::EnvGrants;
 use nominal::NominalFacts;
+pub use observations::ObservationFacts;
 pub use signatures::{SignatureFacts, SignatureRow};
 
 /// Grants for validated native-package foreign calls (ADR-034):
@@ -329,6 +331,36 @@ pub fn verify_module_with_signature_facts(
     aggregates: &AggregateFacts,
     signatures: &SignatureFacts,
 ) -> Result<VerifiedMir, Vec<Diagnostic>> {
+    verify_module_with_observation_facts(
+        module,
+        env,
+        foreign,
+        collections,
+        aggregates,
+        signatures,
+        &ObservationFacts::default(),
+    )
+}
+
+/// Additionally bind length-observation capture and outcome-guard
+/// obligations projected from trusted checked HIR before MIR
+/// lowering (ADR-045, F05-04A). The obligations are checked
+/// against the candidate MIR by structure — call target and
+/// traced entry place, capture initialization and dominance, the
+/// actual result local, selected tag and selected-branch
+/// reachability — never by local name or span alone, so a
+/// missing, bypassed, redirected or retagged obligation is
+/// `E9000` invalid MIR even when the mutation is otherwise
+/// structurally well-formed.
+pub fn verify_module_with_observation_facts(
+    module: &MirModule,
+    env: Option<&EnvGrants>,
+    foreign: &ForeignGrants,
+    collections: &CollectionFacts,
+    aggregates: &AggregateFacts,
+    signatures: &SignatureFacts,
+    observations: &ObservationFacts,
+) -> Result<VerifiedMir, Vec<Diagnostic>> {
     if collections.invalid {
         return Err(vec![Diagnostic::error(
             DiagnosticCode::INVALID_MIR,
@@ -347,12 +379,19 @@ pub fn verify_module_with_signature_facts(
             "conflicting function signature facts",
         )]);
     }
+    if observations.invalid {
+        return Err(vec![Diagnostic::error(
+            DiagnosticCode::INVALID_MIR,
+            "conflicting length observation facts",
+        )]);
+    }
     let mut verifier =
         Verifier::new_with_grants(env.cloned(), foreign.clone(), collections.clone());
     verifier.verify(module);
     aggregates.verify(module, &mut verifier);
     signatures.verify(module, &mut verifier);
     conversions::verify(module, aggregates, &mut verifier);
+    observations.verify(module, &mut verifier);
     if verifier.diagnostics.is_empty() {
         Ok(VerifiedMir {
             module: module.clone(),

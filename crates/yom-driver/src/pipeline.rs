@@ -775,6 +775,7 @@ fn finish_verified_analysis(
     prepared: &[PreparedModule],
     bases: &HashMap<crate::modules::ModuleIdentity, usize>,
     identities: crate::modules::MergedIdentities,
+    observations: &yom_mir::ObservationFacts,
     mir: &yom_mir::MirModule,
 ) -> Analysis {
     let merged_keys = identities.enum_keys;
@@ -817,13 +818,14 @@ fn finish_verified_analysis(
             .flatten(),
     )
     .with_result_symbols(result_symbols);
-    match yom_mir::verify_module_with_signature_facts(
+    match yom_mir::verify_module_with_observation_facts(
         mir,
         env_grants.as_ref(),
         &foreign_grants,
         &identities.collections,
         &identities.aggregates,
         &identities.signatures,
+        observations,
     ) {
         Ok(verified) => Analysis {
             sources,
@@ -1334,6 +1336,10 @@ pub(crate) fn analyze_graph(
             internal,
         };
     }
+    // ADR-045: bind length-observation capture/guard obligations
+    // from the trusted monomorphized HIR before MIR lowering, so
+    // verification checks them independently of candidate MIR.
+    let observations = yom_mir::ObservationFacts::from_hir_module(&merged_hir);
     let mir = match lower_mir(&merged_hir) {
         Ok(mir) => mir,
         Err(error) => {
@@ -1389,6 +1395,7 @@ pub(crate) fn analyze_graph(
         &prepared,
         &bases,
         identities,
+        &observations,
         &mir,
     )
 }
@@ -1753,6 +1760,10 @@ fn analyze_merged_project_graph(
             internal,
         };
     }
+    // ADR-045: bind length-observation capture/guard obligations
+    // from the trusted monomorphized HIR before MIR lowering, so
+    // verification checks them independently of candidate MIR.
+    let observations = yom_mir::ObservationFacts::from_hir_module(&merged_hir);
     let mir = match lower_mir(&merged_hir) {
         Ok(mir) => mir,
         Err(error) => {
@@ -1801,6 +1812,7 @@ fn analyze_merged_project_graph(
         &prepared,
         &bases,
         identities,
+        &observations,
         &mir,
     )
 }
@@ -3100,6 +3112,7 @@ mod driver_signed_grant_tail {
                 aggregates: Default::default(),
                 signatures: Default::default(),
             },
+            &yom_mir::ObservationFacts::default(),
             &mir,
         )
     }
@@ -3295,6 +3308,7 @@ mod driver_signed_grant_tail {
                 aggregates,
                 signatures,
             },
+            &yom_mir::ObservationFacts::default(),
             &valid_call_module(),
         );
         assert!(analysis.internal);

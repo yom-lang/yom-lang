@@ -66,6 +66,48 @@ Effective purity (P2.21): a predicate is impure not only when it calls a functio
 
 Everyday fallback calls (P3.22): `len` and `to_string` do not extend the purity whitelist in any way. They are ordinary calls for contract purposes, so a `requires`/`ensures` use reports `E2013` at the call span and a structure/loop invariant use reports `E2020`, and a field default that calls either operation and is selected by a struct literal in a predicate is impure under the effective-purity rule above (the call in the default declaration is reported) — including the signed-minimum conversion, which is not special-cased as pure. The same calls in ordinary code and in defaults evaluated by ordinary construction are unaffected.
 
+## Length observations (ADR-045, F05-04A)
+
+The resolved builtin length operations — never a user, local, method or
+imported declaration spelled the same way — are admitted in `requires`,
+`ensures` and structure, resource and loop invariants: `buffer_len` on a
+readable live `buffer` and `string_len` on a readable live `string`, each
+returning the `int` byte count (including embedded NUL). The observation
+borrows for the read only: it allocates nothing, mutates nothing, moves
+nothing and retains nothing, on either backend. Arguments are recursively
+purity-checked, including defaults selected by a struct literal in the
+predicate, and ordinary type, mode and ownership rules still apply (a
+wrong-typed argument is `E2005`, an explicit `mut`/`move` argument is
+`E2010`). Checked predicate helper eligibility is unchanged — a helper
+whose body calls a length builtin is not thereby eligible — and every
+other call (an impostor or foreign call, allocation such as `buffer_new`
+or `clone`, mutation such as `buffer_push`, `len`, `to_string`,
+conversions, resource construction) remains `E2013` in function contracts
+and `E2020` in invariants at the call's span, while an unavailable owner
+remains `E2001`.
+
+In `ensures`, `old(buffer_len(b))` and `old(string_len(p.text))` extend
+the scalar capture rule to the entry byte count: each occurrence is
+evaluated once after the preconditions and before body effects, including
+for guarded clauses, and only the resulting `int` is kept — never the
+owner or an outstanding loan, and no contract-detail label is produced
+for it. Whole-owner, `result`, nested-`old`, computed-path and
+unrelated-call captures remain `E2019`, as does any other invalid place
+inside `old(...)`; a post-state length read independently requires the
+owner to be live at the exit check (reading a `take` parameter after it
+was moved into the result is `E2001`, while an `old(...)`-only reference
+stays valid). The same rules apply to imported, inherited (with renamed
+parameters) and generic clauses where the operation and operand type are
+established at the definition; defining-clause spans, cleanup,
+single evaluation of the return expression, actual-tag guards (including
+propagated `Err`) and debug/release checks are preserved. The MIR
+verifier binds the expected capture and guard obligations from the
+checked HIR before lowering and rejects candidate MIR in which a
+capture is missing, bypassed or redirected to another source, or a
+guard is bypassed, inverted or retagged (`E9000`), before execution on
+either backend. No payload binding, native permission or proof inference
+is added, and a passing check is never proof.
+
 ## Old values and invariants (P2 onward)
 ```yom
 struct BankAccount:
