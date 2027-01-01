@@ -1,5 +1,5 @@
 {
-  "id":"F06-03A","phase":4,"required_phase_gate":"P3","status":"ready","owner":"Lead","review_required":true,
+  "id":"F06-03A","phase":4,"required_phase_gate":"P3","status":"in_progress","owner":"Lead","review_required":true,
   "design_review":"Independent ACCEPT e6fe500 and combined isolation with F04-03A d2271db, no blockers. P3 approved and five dependencies completed. Qualify together on isolated ni/g2-private, separate and combined verdicts.",
   "title":"Private bounded binary file engine on Windows and Linux",
   "dependencies":["F01-01","INT-02","F06-01","F06-02A","F03-06A"],

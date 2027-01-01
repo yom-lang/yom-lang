@@ -1,5 +1,5 @@
 {
-  "id":"F04-03A","phase":4,"required_phase_gate":"P3","status":"ready","owner":"Lead","review_required":true,
+  "id":"F04-03A","phase":4,"required_phase_gate":"P3","status":"in_progress","owner":"Lead","review_required":true,
   "title":"Compiler integer conversion range catalog, without language activation",
   "design_review":"Independent ACCEPT d2271db and ADR-043 58a2315, no blockers. P3 approved and four dependencies completed. Check source min-1/max+1 and i128 extrema on every ordered row, including widening Total rows. Include crate docs in test. Combined isolation ACCEPT with F06-03A at e6fe500. Qualify together on isolated ni/g2-private, separate and combined verdicts.",
   "dependencies":["F01-01","F04-01","F04-02A","F03-06A"],
