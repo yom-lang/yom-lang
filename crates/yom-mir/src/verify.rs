@@ -22,9 +22,11 @@ mod borrow_lifetimes;
 mod collections;
 mod env_calls;
 mod iteration;
+mod nominal;
 
 pub use collections::CollectionFacts;
 pub use env_calls::EnvGrants;
+use nominal::NominalFacts;
 
 /// Grants for validated native-package foreign calls (ADR-034):
 /// the exact virtual symbol spans built from
@@ -320,6 +322,11 @@ struct Verifier {
     signatures: HashMap<SymbolId, FunctionSig>,
     structs: HashMap<SymbolId, crate::ir::MirStruct>,
     enums: HashMap<SymbolId, crate::ir::MirEnum>,
+    /// Private per-module nominal graph facts (F03-05A), computed once
+    /// after both symbol tables are populated and before metadata
+    /// validation. Never carried across modules and never trusted
+    /// from stored metadata bits.
+    nominal: NominalFacts,
     diagnostics: Vec<Diagnostic>,
     /// Function symbols claimed as resource destruction hooks
     /// (ADR-021), from either side of the verified correspondence.
@@ -361,6 +368,7 @@ impl Verifier {
             signatures: HashMap::new(),
             structs: HashMap::new(),
             enums: HashMap::new(),
+            nominal: NominalFacts::default(),
             diagnostics: Vec::new(),
             resource_hooks: HashSet::new(),
             env_grants,
@@ -414,6 +422,10 @@ impl Verifier {
                 self.enums.insert(enumeration.symbol, enumeration.clone());
             }
         }
+        // Compute the nominal graph facts once both symbol tables are
+        // populated (first entries win, as in the tables themselves)
+        // and before any metadata validation consumes them.
+        self.nominal = NominalFacts::compute(&module.structs, &module.enums);
         self.validate_struct_metadata(&module.structs);
         self.validate_enum_metadata(&module.enums);
         self.validate_nominal_cycles(&module.structs, &module.enums);
@@ -637,8 +649,7 @@ impl Verifier {
                             structure.name
                         ));
                     }
-                    let mut visiting = HashSet::new();
-                    if self.type_contains_resource(*argument, &mut visiting) {
+                    if self.type_contains_resource(*argument) {
                         errors.push(format!(
                             "collection `{}` type argument `{argument}` stores a resource; nested resource storage is invalid",
                             structure.name
@@ -754,12 +765,11 @@ impl Verifier {
             // ADR-021: recompute copyability (a resource is never Copy)
             // and reject nested resource storage, without trusting the
             // stored `copyable` bit.
-            let mut visiting = HashSet::new();
             let expected_copyable = structure.destruction_hook.is_none()
                 && structure
                     .fields
                     .iter()
-                    .all(|field| self.mir_copyable(field.ty, &mut visiting));
+                    .all(|field| self.mir_copyable(field.ty));
             if structure.copyable != expected_copyable {
                 errors.push(format!(
                     "struct `{}` copyable {} does not match computed copyability {}",
@@ -767,8 +777,7 @@ impl Verifier {
                 ));
             }
             for field in &structure.fields {
-                let mut visiting = HashSet::new();
-                if self.type_contains_resource(field.ty, &mut visiting) {
+                if self.type_contains_resource(field.ty) {
                     errors.push(format!(
                         "struct `{}` field `{}` stores a resource; nested resource storage is invalid",
                         structure.name, field.name
@@ -881,8 +890,7 @@ impl Verifier {
                     variant_layouts.push(layout);
                     // ADR-021: a resource payload (including either
                     // Option/Result slot) is nested storage and invalid.
-                    let mut visiting = HashSet::new();
-                    if self.type_contains_resource(field.ty, &mut visiting) {
+                    if self.type_contains_resource(field.ty) {
                         errors.push(format!(
                             "enum `{}` variant `{}` field {index} stores a resource; \
                              nested resource storage is invalid",
@@ -1010,12 +1018,11 @@ impl Verifier {
                         }
                     }
                 }
-                let mut visiting = HashSet::new();
                 let expected_copyable = enumeration.variants.iter().all(|variant| {
                     variant
                         .payload
                         .iter()
-                        .all(|field| self.mir_copyable(field.ty, &mut visiting))
+                        .all(|field| self.mir_copyable(field.ty))
                 });
                 if enumeration.copyable != expected_copyable {
                     errors.push(format!(
@@ -1030,57 +1037,6 @@ impl Verifier {
         }
     }
 
-    /// Recomputed copyability for verifier metadata checks (ADR-021:
-    /// computed from declaration kind and nested fields/payloads,
-    /// never trusting the stored bits): scalars are Copy, heap handles
-    /// are not (including the sealed `Arguments`/`ProcessOutput`
-    /// owners of ADR-029, the sealed `JsonValue` owner of
-    /// ADR-030 and the sealed `Child` owner of ADR-031, so
-    /// aggregates containing them are never Copy), a resource
-    /// struct is never Copy, and other nominal
-    /// types are Copy exactly when every nested field/payload type is.
-    /// Cycles and unknown symbols read as non-Copy here (the cycle and
-    /// unknown-type checks reject those modules separately).
-    fn mir_copyable(&self, ty: Type, visiting: &mut HashSet<(u8, SymbolId)>) -> bool {
-        match ty {
-            Type::Primitive(Primitive::String | Primitive::Buffer | Primitive::Void) => false,
-            Type::Arguments | Type::ProcessOutput | Type::Child | Type::JsonValue => false,
-            Type::Primitive(_) => true,
-            Type::Struct(symbol) => {
-                if !visiting.insert((0, symbol)) {
-                    return false;
-                }
-                let result = self.structs.get(&symbol).is_some_and(|structure| {
-                    structure.collection.is_none()
-                        && structure.destruction_hook.is_none()
-                        && structure
-                            .fields
-                            .iter()
-                            .all(|field| self.mir_copyable(field.ty, visiting))
-                });
-                visiting.remove(&(0, symbol));
-                result
-            }
-            Type::Enum(symbol) => {
-                if !visiting.insert((1, symbol)) {
-                    return false;
-                }
-                let result = self.enums.get(&symbol).is_some_and(|enumeration| {
-                    enumeration.variants.iter().all(|variant| {
-                        variant
-                            .payload
-                            .iter()
-                            .all(|field| self.mir_copyable(field.ty, visiting))
-                    })
-                });
-                visiting.remove(&(1, symbol));
-                result
-            }
-            Type::Array { element, .. } => self.mir_copyable(element.to_type(), visiting),
-            Type::Error => false,
-        }
-    }
-
     /// Returns whether `ty` is directly a resource struct type.
     fn is_resource_ty(&self, ty: Type) -> bool {
         match ty {
@@ -1088,101 +1044,6 @@ impl Verifier {
                 .structs
                 .get(&symbol)
                 .is_some_and(|structure| structure.destruction_hook.is_some()),
-            _ => false,
-        }
-    }
-
-    /// Returns whether `ty` stores a resource anywhere inside it
-    /// (directly, as an array element, or through struct fields / enum
-    /// payloads), cycle-safe. Nested resource storage is invalid MIR
-    /// (ADR-021): descriptor cleanup cannot invoke nested hooks.
-    fn type_contains_resource(&self, ty: Type, visiting: &mut HashSet<(u8, SymbolId)>) -> bool {
-        match ty {
-            Type::Struct(symbol) => {
-                if !visiting.insert((0, symbol)) {
-                    return false;
-                }
-                let result = self.structs.get(&symbol).is_some_and(|structure| {
-                    structure.collection.as_ref().is_some_and(|collection| {
-                        collection
-                            .arguments
-                            .iter()
-                            .any(|argument| self.type_contains_resource(*argument, visiting))
-                    }) || structure.destruction_hook.is_some()
-                        || structure
-                            .fields
-                            .iter()
-                            .any(|field| self.type_contains_resource(field.ty, visiting))
-                });
-                visiting.remove(&(0, symbol));
-                result
-            }
-            Type::Enum(symbol) => {
-                if !visiting.insert((1, symbol)) {
-                    return false;
-                }
-                let result = self.enums.get(&symbol).is_some_and(|enumeration| {
-                    enumeration.variants.iter().any(|variant| {
-                        variant
-                            .payload
-                            .iter()
-                            .any(|field| self.type_contains_resource(field.ty, visiting))
-                    })
-                });
-                visiting.remove(&(1, symbol));
-                result
-            }
-            Type::Array { element, .. } => self.type_contains_resource(element.to_type(), visiting),
-            _ => false,
-        }
-    }
-
-    /// Returns whether `ty` is the sealed `Child` owner (ADR-031) or
-    /// stores one anywhere inside it (directly, as an array element,
-    /// or through struct fields / enum payloads), cycle-safe. A
-    /// `Child` is movable but never cloneable or copyable — including
-    /// inside aggregates such as a struct field, an `Option[Child]`
-    /// payload or the `Result[Child, ProcessError]` success payload —
-    /// so forged `Clone`/`Copy`/`clone(...)` instructions naming any
-    /// Child-containing destination type are rejected whatever the
-    /// stored copyable bits claim.
-    fn type_contains_child(&self, ty: Type, visiting: &mut HashSet<(u8, SymbolId)>) -> bool {
-        match ty {
-            Type::Child => true,
-            Type::Struct(symbol) => {
-                if !visiting.insert((0, symbol)) {
-                    return false;
-                }
-                let result = self.structs.get(&symbol).is_some_and(|structure| {
-                    structure.collection.as_ref().is_some_and(|collection| {
-                        collection
-                            .arguments
-                            .iter()
-                            .any(|argument| self.type_contains_child(*argument, visiting))
-                    }) || structure
-                        .fields
-                        .iter()
-                        .any(|field| self.type_contains_child(field.ty, visiting))
-                });
-                visiting.remove(&(0, symbol));
-                result
-            }
-            Type::Enum(symbol) => {
-                if !visiting.insert((1, symbol)) {
-                    return false;
-                }
-                let result = self.enums.get(&symbol).is_some_and(|enumeration| {
-                    enumeration.variants.iter().any(|variant| {
-                        variant
-                            .payload
-                            .iter()
-                            .any(|field| self.type_contains_child(field.ty, visiting))
-                    })
-                });
-                visiting.remove(&(1, symbol));
-                result
-            }
-            Type::Array { element, .. } => self.type_contains_child(element.to_type(), visiting),
             _ => false,
         }
     }
@@ -1308,127 +1169,6 @@ impl Verifier {
             if test.function.destruction_hook_for.is_some() {
                 self.error(test.span, "test body cannot be a destruction hook");
             }
-        }
-    }
-
-    /// Rejects recursive by-value cycles across structs and enums
-    /// (including self-recursion and cross-kind cycles) with the
-    /// established per-kind messages.
-    fn validate_nominal_cycles(
-        &mut self,
-        structures: &[crate::ir::MirStruct],
-        enumerations: &[crate::ir::MirEnum],
-    ) {
-        #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-        enum Nominal {
-            Struct(SymbolId),
-            Enum(SymbolId),
-        }
-        fn nominal_edges(
-            node: Nominal,
-            structs: &HashMap<SymbolId, crate::ir::MirStruct>,
-            enums: &HashMap<SymbolId, crate::ir::MirEnum>,
-        ) -> Vec<Nominal> {
-            let mut targets = Vec::new();
-            let push_ty = |ty: Type, targets: &mut Vec<Nominal>| match ty {
-                Type::Struct(target) => targets.push(Nominal::Struct(target)),
-                Type::Enum(target) => targets.push(Nominal::Enum(target)),
-                Type::Array {
-                    element: ArrayElement::Struct(target),
-                    ..
-                } => targets.push(Nominal::Struct(target)),
-                _ => {}
-            };
-            match node {
-                Nominal::Struct(symbol) => {
-                    if let Some(structure) = structs.get(&symbol) {
-                        for field in &structure.fields {
-                            push_ty(field.ty, &mut targets);
-                        }
-                    }
-                }
-                Nominal::Enum(symbol) => {
-                    if let Some(enumeration) = enums.get(&symbol) {
-                        for variant in &enumeration.variants {
-                            for field in &variant.payload {
-                                push_ty(field.ty, &mut targets);
-                            }
-                        }
-                    }
-                }
-            }
-            targets
-        }
-        fn nominal_name(
-            node: Nominal,
-            structs: &HashMap<SymbolId, crate::ir::MirStruct>,
-            enums: &HashMap<SymbolId, crate::ir::MirEnum>,
-        ) -> String {
-            match node {
-                Nominal::Struct(symbol) => structs
-                    .get(&symbol)
-                    .map(|structure| structure.name.clone())
-                    .unwrap_or_else(|| format!("struct#{symbol}")),
-                Nominal::Enum(symbol) => enums
-                    .get(&symbol)
-                    .map(|enumeration| enumeration.name.clone())
-                    .unwrap_or_else(|| format!("enum#{symbol}")),
-            }
-        }
-        fn visit(
-            node: Nominal,
-            structs: &HashMap<SymbolId, crate::ir::MirStruct>,
-            enums: &HashMap<SymbolId, crate::ir::MirEnum>,
-            states: &mut HashMap<Nominal, u8>,
-            errors: &mut Vec<String>,
-        ) {
-            states.insert(node, 1);
-            for target in nominal_edges(node, structs, enums) {
-                let known = match target {
-                    Nominal::Struct(symbol) => structs.contains_key(&symbol),
-                    Nominal::Enum(symbol) => enums.contains_key(&symbol),
-                };
-                if !known {
-                    continue;
-                }
-                match states.get(&target).copied().unwrap_or(0) {
-                    1 => {
-                        let (kind, noun) = match node {
-                            Nominal::Struct(_) => ("struct", "field"),
-                            Nominal::Enum(_) => ("enum", "payload"),
-                        };
-                        errors.push(format!(
-                            "{kind} `{}` has a recursive by-value {noun} cycle involving `{}`",
-                            nominal_name(node, structs, enums),
-                            nominal_name(target, structs, enums)
-                        ));
-                    }
-                    0 => visit(target, structs, enums, states, errors),
-                    _ => {}
-                }
-            }
-            states.insert(node, 2);
-        }
-        let mut states = HashMap::new();
-        let mut errors = Vec::new();
-        for structure in structures {
-            let node = Nominal::Struct(structure.symbol);
-            if states.get(&node).copied().unwrap_or(0) == 0
-                && self.structs.contains_key(&structure.symbol)
-            {
-                visit(node, &self.structs, &self.enums, &mut states, &mut errors);
-            }
-        }
-        for enumeration in enumerations {
-            let node = Nominal::Enum(enumeration.symbol);
-            if states.get(&node).copied().unwrap_or(0) == 0
-                && self.enums.contains_key(&enumeration.symbol)
-            {
-                visit(node, &self.structs, &self.enums, &mut states, &mut errors);
-            }
-        }
-        for error in errors {
-            self.error_spanless(error);
         }
     }
 
@@ -2246,8 +1986,7 @@ impl Verifier {
                 // forged stored copyable bit claims. (Ordinary `Copy`
                 // of a heap value remains the deep-copy snapshot the
                 // borrow-lifetime rules describe for non-resources.)
-                let mut visiting = HashSet::new();
-                if self.type_contains_resource(dest_ty, &mut visiting) {
+                if self.type_contains_resource(dest_ty) {
                     self.error(
                         span,
                         format!(
@@ -2259,8 +1998,7 @@ impl Verifier {
                 // ADR-031: a `Child` owner identity may never be
                 // duplicated by a forged `Copy` either, directly or
                 // transitively inside an aggregate.
-                let mut visiting = HashSet::new();
-                if self.type_contains_child(dest_ty, &mut visiting) {
+                if self.type_contains_child(dest_ty) {
                     self.error(
                         span,
                         format!(
@@ -2852,8 +2590,7 @@ impl Verifier {
                 }
                 // ADR-021: resources are move-only; cloning one would
                 // duplicate the owner identity.
-                let mut visiting = HashSet::new();
-                if self.type_contains_resource(dest_ty, &mut visiting) {
+                if self.type_contains_resource(dest_ty) {
                     self.error(
                         span,
                         format!(
@@ -2866,8 +2603,7 @@ impl Verifier {
                 // including transitively inside aggregates (struct
                 // fields and enum payloads such as `Option[Child]`
                 // or `Result[Child, ProcessError]`).
-                let mut visiting = HashSet::new();
-                if self.type_contains_child(dest_ty, &mut visiting) {
+                if self.type_contains_child(dest_ty) {
                     self.error(
                         span,
                         format!(
@@ -3429,8 +3165,7 @@ impl Verifier {
                             if matches!(dest_ty, Type::Primitive(Primitive::Void)) {
                                 self.error(span, "`clone` destination cannot be void");
                             }
-                            let mut visiting = HashSet::new();
-                            if self.type_contains_resource(dest_ty, &mut visiting) {
+                            if self.type_contains_resource(dest_ty) {
                                 self.error(
                                     span,
                                     format!(
@@ -3444,8 +3179,7 @@ impl Verifier {
                             // types exactly like the `Clone`
                             // instruction, transitively through
                             // aggregates.
-                            let mut visiting = HashSet::new();
-                            if self.type_contains_child(dest_ty, &mut visiting) {
+                            if self.type_contains_child(dest_ty) {
                                 self.error(
                                     span,
                                     format!(

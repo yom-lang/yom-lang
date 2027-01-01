@@ -310,15 +310,9 @@ impl Verifier {
             CollectionKind::List | CollectionKind::Set => element,
             CollectionKind::Map => key,
         };
-        let expect_copy_a = first_slot.is_some_and(|ty| {
-            let mut visiting = HashSet::new();
-            self.mir_copyable(ty, &mut visiting)
-        });
+        let expect_copy_a = first_slot.is_some_and(|ty| self.mir_copyable(ty));
         let expect_copy_b = info.kind == CollectionKind::Map
-            && value.is_some_and(|ty| {
-                let mut visiting = HashSet::new();
-                self.mir_copyable(ty, &mut visiting)
-            });
+            && value.is_some_and(|ty| self.mir_copyable(ty));
         if copy_a != expect_copy_a {
             if copy_a {
                 self.error(span, "collection copy slot must have a Copy type");
@@ -463,8 +457,7 @@ impl Verifier {
         match op {
             CollectionOp::ListGetCopy | CollectionOp::ListSetCopy => {
                 if let Some(element) = element {
-                    let mut visiting = HashSet::new();
-                    if !self.mir_copyable(element, &mut visiting) {
+                    if !self.mir_copyable(element) {
                         self.error(
                             span,
                             "collection copy operation requires a Copy element type",
@@ -474,8 +467,7 @@ impl Verifier {
             }
             CollectionOp::MapGetCopy => {
                 if let Some(value) = value {
-                    let mut visiting = HashSet::new();
-                    if !self.mir_copyable(value, &mut visiting) {
+                    if !self.mir_copyable(value) {
                         self.error(span, "Map.get_copy requires a Copy value type");
                     }
                 }
