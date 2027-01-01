@@ -13,7 +13,9 @@ compiler baseline, not Alpha adoption. Review and owner gates still apply.
 production MIR admission for ordinary fields and variants. Design accepted
 after B1-B5 resolution at `8f8b2d9`. Test-only `90130f6` confirmed the
 legacy verifier accepts both same-layout field and payload substitutions.
-Production implementation `32ceca1` is testing on `ni/aggregate-facts`.
+Production candidate `32ceca1` rejected both substitutions under checker
+facts. Nine types/MIR and five driver tests passed. Formatting and Clippy
+corrections requested before full qualification on `ni/aggregate-facts`.
 Owner approved [STR-02](native/STR-02.json) direct counted string ordering;
 ADR-042 is on `ni/str-02` at `6e98582`. Design accepted; `a8cbf2e` reproduced
 four E2007 rejections. `3354fa9` preserves contextual diagnostic spans and
