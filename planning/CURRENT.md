@@ -48,7 +48,8 @@ integrated unchanged. This verifies concrete signatures, not full G1.
 [F04-04A](native/F04-04A.json) through both backends and the owner's
 `255` application: design accepted at `d01c003` after B1-B5. Isolated
 catalog join `55251ad` reconciled with accepted signatures at `a9c8b60`;
-real Yom example checkpoint in progress on `ni/convert-e2e`.
+`d120f1a` confirmed only E2024 missing `to_int` and `try_u8` in the
+owner example. Full implementation underway on `ni/convert-e2e`.
 Public binary file and byte operations follow F04/F05;
 structured native returns require F06/F08 and an approved wire contract.
 [F04-03A](native/F04-03A.json) integer catalog `834ba38` and
