@@ -24,11 +24,13 @@ mod collections;
 mod env_calls;
 mod iteration;
 mod nominal;
+mod signatures;
 
 pub use aggregates::{AggregateFacts, AggregateRow};
 pub use collections::CollectionFacts;
 pub use env_calls::EnvGrants;
 use nominal::NominalFacts;
+pub use signatures::{SignatureFacts, SignatureRow};
 
 /// Grants for validated native-package foreign calls (ADR-034):
 /// the exact virtual symbol spans built from
@@ -307,6 +309,25 @@ pub fn verify_module_with_aggregate_facts(
     collections: &CollectionFacts,
     aggregates: &AggregateFacts,
 ) -> Result<VerifiedMir, Vec<Diagnostic>> {
+    verify_module_with_signature_facts(
+        module,
+        env,
+        foreign,
+        collections,
+        aggregates,
+        &SignatureFacts::default(),
+    )
+}
+
+/// Additionally bind direct function headers to relocated checker signatures.
+pub fn verify_module_with_signature_facts(
+    module: &MirModule,
+    env: Option<&EnvGrants>,
+    foreign: &ForeignGrants,
+    collections: &CollectionFacts,
+    aggregates: &AggregateFacts,
+    signatures: &SignatureFacts,
+) -> Result<VerifiedMir, Vec<Diagnostic>> {
     if collections.invalid {
         return Err(vec![Diagnostic::error(
             DiagnosticCode::INVALID_MIR,
@@ -319,10 +340,17 @@ pub fn verify_module_with_aggregate_facts(
             "conflicting aggregate identity facts",
         )]);
     }
+    if signatures.invalid {
+        return Err(vec![Diagnostic::error(
+            DiagnosticCode::INVALID_MIR,
+            "conflicting function signature facts",
+        )]);
+    }
     let mut verifier =
         Verifier::new_with_grants(env.cloned(), foreign.clone(), collections.clone());
     verifier.verify(module);
     aggregates.verify(module, &mut verifier);
+    signatures.verify(module, &mut verifier);
     if verifier.diagnostics.is_empty() {
         Ok(VerifiedMir {
             module: module.clone(),

@@ -2450,6 +2450,7 @@ pub(crate) fn validate_env_trusted_grant(
 #[derive(Default)]
 pub(crate) struct CollectionBindings {
     aggregates: Vec<yom_mir::AggregateRow>,
+    signatures: Vec<yom_mir::SignatureRow>,
     options: Vec<(SymbolId, Type)>,
     collections: Vec<(SymbolId, yom_types::CollectionInfo)>,
 }
@@ -2460,6 +2461,7 @@ impl CollectionBindings {
         aggregates.extend(yom_mir::AggregateRow::from_results(info));
         Self {
             aggregates,
+            signatures: yom_mir::SignatureRow::from_checked(info),
             options: info.option_bindings().collect(),
             collections: info
                 .structs()
@@ -2471,6 +2473,9 @@ impl CollectionBindings {
 
     fn remap(&mut self, map: &dyn Fn(SymbolId) -> SymbolId) {
         for row in &mut self.aggregates {
+            row.remap(map, &|ty| remap_type(ty, map));
+        }
+        for row in &mut self.signatures {
             row.remap(map, &|ty| remap_type(ty, map));
         }
         for (symbol, payload) in &mut self.options {
@@ -2488,6 +2493,7 @@ impl CollectionBindings {
 
 pub(crate) struct MergedIdentities {
     pub aggregates: yom_mir::AggregateFacts,
+    pub signatures: yom_mir::SignatureFacts,
     pub enum_keys: HashMap<CanonicalType, SymbolId>,
     pub collections: yom_mir::CollectionFacts,
 }
@@ -2619,6 +2625,7 @@ pub(crate) fn merge_hir_modules(
         remap_hir_module(&mut imported.hir, &map);
         imported.bindings.remap(&map);
         bindings.aggregates.extend(imported.bindings.aggregates);
+        bindings.signatures.extend(imported.bindings.signatures);
         bindings.options.extend(imported.bindings.options);
         bindings.collections.extend(imported.bindings.collections);
         let prefix = imported.path.join(".");
@@ -2658,6 +2665,7 @@ pub(crate) fn merge_hir_modules(
     };
     let identities = MergedIdentities {
         aggregates: yom_mir::AggregateFacts::from_rows(bindings.aggregates),
+        signatures: yom_mir::SignatureFacts::from_rows(bindings.signatures),
         enum_keys: merged_keys,
         collections: yom_mir::CollectionFacts::from_pairs(bindings.options, bindings.collections),
     };
@@ -3422,6 +3430,61 @@ mod tests {
             bindings: super::CollectionBindings::checked(info),
             external_targets: Default::default(),
         }
+    }
+
+    #[test]
+    fn direct_signature_relocates_target_and_nested_results() {
+        use yom_mir::{ForeignGrants, verify_module_with_signature_facts};
+        use yom_types::Type;
+
+        let entry = bundle("struct Seed:\n    value: int\n");
+        let imported = bundle(
+            "fn relay(x: Result[int, bool]) -> Result[Result[int, bool], int]:\n    return Result.Ok(x)\n",
+        );
+        let target = imported.hir.functions[0].symbol;
+        let keys = imported.enum_keys.clone();
+        assert_eq!(keys.len(), 2);
+        let (hir, identities) = super::merge_hir_modules(
+            entry.hir,
+            entry.symbol_count,
+            &Default::default(),
+            vec![imported],
+            &entry.enum_keys,
+            entry.bindings,
+        );
+        let relocated = hir.functions[0].symbol;
+        assert_ne!(relocated, target);
+        for (symbol, key) in keys {
+            assert_ne!(identities.enum_keys[&key], symbol);
+        }
+        let mut mir = yom_mir::lower_module(&hir).unwrap();
+        let verify = |module: &yom_mir::MirModule| {
+            verify_module_with_signature_facts(
+                module,
+                None,
+                &ForeignGrants::default(),
+                &identities.collections,
+                &identities.aggregates,
+                &identities.signatures,
+            )
+        };
+        verify(&mir).unwrap();
+        let relay = &mir.functions[0];
+        assert_eq!(relay.return_type, Type::Enum(mir.enums[1].symbol));
+        assert_eq!(
+            relay.locals[relay.params[0].index()].ty,
+            Type::Enum(mir.enums[0].symbol)
+        );
+        mir.functions.clear();
+        assert_eq!(
+            verify(&mir).unwrap_err(),
+            [yom_diagnostics::Diagnostic::error(
+                yom_diagnostics::DiagnosticCode::INVALID_MIR,
+                format!(
+                    "internal compiler error: invalid MIR: function signature mismatch for symbol {relocated}"
+                ),
+            )]
+        );
     }
 
     #[test]
