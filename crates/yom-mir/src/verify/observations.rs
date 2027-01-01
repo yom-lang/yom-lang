@@ -1464,26 +1464,6 @@ fn value_feeds_trap(
     false
 }
 
-/// Whether two index operands provably denote the same index:
-/// both resolve to the same constant, or they are the same
-/// operand. Anything else is not a precise match.
-fn index_operands_match(
-    analysis: &FunctionAnalysis<'_>,
-    left: &Operand,
-    right: &Operand,
-    left_bound: (usize, usize),
-    right_bound: (usize, usize),
-) -> bool {
-    match (
-        resolve_int_operand(analysis, left, left_bound),
-        resolve_int_operand(analysis, right, right_bound),
-    ) {
-        (Some(left_value), Some(right_value)) => left_value == right_value,
-        (None, None) => left == right,
-        _ => false,
-    }
-}
-
 /// The unique instruction defining `local` strictly before
 /// `bound` (dominating def), if exactly one exists.
 fn single_preceding_def<'a>(
