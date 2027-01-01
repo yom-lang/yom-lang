@@ -3,7 +3,7 @@
 **Native priority on `ni/yni`:** New integrations paused for foundation work.
 Owner authorized six parallel workstreams with balanced agent allocation.
 Thirty-three bounded foundation assignments completed, not thirty-three capabilities.
-[F03-05A](native/F03-05A.json) is ready after independent design ACCEPT on
+[F03-05A](native/F03-05A.json) is in progress after independent design ACCEPT on
 the accepted `e84a943` baseline. Replace recursive MIR metadata walks for
 Copy, resource and Child containment and cycle checks. First measure the
 unchanged verifier with an 8,192-declaration chain on YomYNI01.
