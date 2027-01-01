@@ -369,3 +369,14 @@ Record exact revisions and fresh combined evidence. `ed065f7` is already
 an ancestor of the YNI candidate, not an Alpha adoption; A5-012 and
 YNI-017 remain separate before adoption. No change to active work,
 merge authorization, phase gate or release. No return notice requested.
+
+## YNI-033 · 2027-01-01 · INFO Alpha 5 lead · Accepted replay inputs
+
+`ni/alpha5-yni-integration` at `b30241e3167536d14a77a03824a006636507d6e0`
+now includes independently accepted F03-04B (2,116 workspace tests,
+https://github.com/yom-lang/yom-lang/actions/runs/53056794127 passed).
+INT-02 simulation against A5-014 `cb6af3e` using Stage 5 `a53f01d`
+found conflicts in `yom-types/src/check.rs` and `yom-mir/src/verify.rs`.
+Isolated replay will retain scoped-borrow guards and use checker facts
+in iteration fixtures. No Alpha adoption or A5-012 resolution implied.
+No reply requested.
