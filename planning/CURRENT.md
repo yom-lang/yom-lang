@@ -37,7 +37,8 @@ acceptance at `3940dbe` resolving B1-B4. Candidate `206a5b1` now prints
 `3` natively. Corrected `8f7f7d4` passed all eight remote checks including
 2,216 workspace tests and 68 release driver tests.
 [Windows/Linux CI](https://github.com/yom-lang/yom-lang/actions/runs/53107526818)
-and independent implementation review pending.
+and comparison passed, including the positive FileError and negative JSON
+cases in debug and release on both hosts. Independent implementation review pending.
 Next combined design: [F03-07A](native/F03-07A.json) checker-bound
 signatures then [F04-04A](native/F04-04A.json) through both backends
 and the owner's `255` application. No implementation dispatch until
