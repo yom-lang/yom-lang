@@ -6,3 +6,52 @@ pub fn text(take value: Result[string, int]) -> Result[string, int]:
 
 pub fn bytes(take value: Result[buffer, int]) -> Result[buffer, int]:
     return value
+
+pub fn refused() -> Result[int, string]:
+    return Result.Err("no")
+
+pub fn flag() -> Result[bool, int]:
+    return Result.Ok(true)
+
+pub fn pass_flag(value: Result[bool, int]) -> Result[bool, int]:
+    return value
+
+pub fn file_number() -> Result[int, FileError]:
+    return Result.Ok(3)
+
+pub fn file_bytes() -> Result[buffer, FileError]:
+    let data = buffer_new()
+    buffer_push(data, 0)
+    buffer_push(data, 255)
+    buffer_push(data, 128)
+    return Result.Ok(data)
+
+pub fn done() -> Result[void, int]:
+    return Result.Ok()
+
+pub fn maybe_number() -> Result[Option[int], FileError]:
+    return Result.Ok(Option.Some(7))
+
+pub fn nested() -> Result[Result[int, string], FileError]:
+    return Result.Ok(Result.Ok(9))
+
+pub fn pass_nested(take value: Result[Result[int, string], FileError]) -> Result[Result[int, string], FileError]:
+    return value
+
+pub fn numbers() -> Result[[int; 2], int]:
+    return Result.Ok([4, 5])
+
+pub fn pass_numbers(value: Result[[int; 2], int]) -> Result[[int; 2], int]:
+    return value
+
+pub fn words() -> Result[[string; 2], int]:
+    return Result.Ok(["a", "b"])
+
+pub fn pass_words(take value: Result[[string; 2], int]) -> Result[[string; 2], int]:
+    return value
+
+pub fn json_done() -> Result[void, JsonError]:
+    return Result.Ok()
+
+pub fn pass_json(value: Result[void, JsonError]) -> Result[void, JsonError]:
+    return value

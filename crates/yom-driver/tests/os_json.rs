@@ -14,16 +14,16 @@ fn unsupported_local_json_export_is_e2024_without_artifact() {
     let source = fixture("bad/main.yom");
     let checked = check_file(&source);
     assert!(!checked.internal, "{:?}", checked.diagnostics);
-    assert!(
-        checked
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.code.as_str() == "E2024"),
-        "{:?}",
-        checked.diagnostics
-    );
+    assert_eq!(checked.diagnostics.len(), 1, "{:?}", checked.diagnostics);
+    let error = &checked.diagnostics[0];
+    assert_eq!(error.code.as_str(), "E2024");
+    assert!(error.message.contains("cannot cross a module boundary"));
+    let span = error.span.unwrap();
+    let dependency = checked.sources.file(span.file()).unwrap();
+    assert_eq!(&dependency.text()[span.start()..span.end()], "unsupported");
     let output = std::env::temp_dir().join(format!("yom-bad-json-{}.exe", std::process::id()));
     let built = build_file(&source, &output);
+    assert!(!built.internal, "{:?}", built.diagnostics);
     assert!(built.artifact.is_none());
     assert!(!output.exists());
 }

@@ -39,6 +39,47 @@ fn check(source: &str, external: &[CanonicalType]) -> TypeInfo {
 }
 
 #[test]
+fn source_result_bindings_use_provenance_and_checked_order() {
+    let user = check("enum Result:\n    Ok(int)\n    Err(int)\n", &[]);
+    assert_eq!(user.result_bindings().count(), 0);
+    assert_eq!(user.declared_enums().count(), 1);
+
+    let info = check(
+        "struct A:\n    n: int\nstruct B:\n    n: int\nfn probe(x: Result[Result[A, B], Result[B, A]]) -> int:\n    return 1\n",
+        &[],
+    );
+    let a = Type::Struct(info.struct_by_name("A").unwrap().symbol);
+    let b = Type::Struct(info.struct_by_name("B").unwrap().symbol);
+    let symbols: Vec<_> = info.enums().iter().map(|e| e.symbol).collect();
+    assert_eq!(symbols.len(), 3);
+    assert_eq!(
+        info.result_bindings().collect::<Vec<_>>(),
+        [
+            (symbols[0], a, b),
+            (symbols[1], b, a),
+            (symbols[2], Type::Enum(symbols[0]), Type::Enum(symbols[1])),
+        ]
+    );
+}
+
+#[test]
+fn source_result_materialized_unit_success() {
+    let key = CanonicalType::Result(
+        Box::new(CanonicalType::Primitive(Primitive::Void)),
+        Box::new(CanonicalType::JsonError),
+    );
+    let info = check("enum Result:\n    Done\n", std::slice::from_ref(&key));
+    let rows: Vec<_> = info.result_bindings().collect();
+    assert_eq!(rows.len(), 1);
+    let (symbol, ok, err) = rows[0];
+    assert_eq!(ok, Type::void());
+    assert_eq!(info.canonical_type_of(err), Some(CanonicalType::JsonError));
+    assert_eq!(info.canonical_type_of(Type::Enum(symbol)), Some(key));
+    let unit = info.enum_by_symbol(symbol).unwrap();
+    assert!(unit.variants[0].payload.is_empty());
+}
+
+#[test]
 fn declared_aggregates_preserve_order_and_nominal_references() {
     let info = check(
         "pub struct A:

@@ -607,48 +607,67 @@ fn build_external_signatures(
                 module.loaded.dotted_path()
             ))));
         };
-        let parsed = module
-            .loaded
-            .parsed()
-            .expect("source module body carries its parse result");
-        let export_span = parsed
-            .module
-            .functions
-            .iter()
-            .find(|function| {
-                module
-                    .resolution()
-                    .and_then(|resolution| resolution.symbol_at(function.name.span))
-                    == Some(external.export_symbol)
-            })
-            .map(|function| function.name.span)
-            .unwrap_or(parsed.module.span);
-        let Some(canonical) =
-            canonical_external_signature(info, module.source_info()?, export_span)
-        else {
-            if module.loaded.bundled {
-                return Err(Box::new(internal_diagnostic(format!(
-                    "exported function `{}` of `{}` has an unsupported signature shape",
-                    external.name,
-                    module.loaded.dotted_path()
-                ))));
-            }
-            return Err(Box::new(
-                Diagnostic::error(
-                    DiagnosticCode::UNKNOWN_MODULE,
-                    format!(
-                        "exported function `{}` of `{}` has a type that cannot cross a module boundary; \
-                         use primitive types, OS types or the supported Option/Result forms",
-                        external.name,
-                        module.loaded.dotted_path()
-                    ),
-                )
-                .with_span(export_span),
-            ));
-        };
+        let export_span = module
+            .resolution()
+            .and_then(|resolution| resolution.symbols().get(external.export_symbol))
+            .and_then(|symbol| symbol.span)
+            .ok_or_else(|| Box::new(internal_diagnostic("source export has no defining span")))?;
+        let canonical = canonical_external_signature(info, module.source_info()?, export_span)
+            .ok_or_else(|| export_error(&module.loaded, &external.name, export_span))?;
         external_signatures.insert(external.symbol, canonical);
     }
     Ok(external_signatures)
+}
+
+fn export_error(
+    loaded: &crate::modules::LoadedModule,
+    name: &str,
+    span: SourceSpan,
+) -> Box<Diagnostic> {
+    let path = loaded.dotted_path();
+    if loaded.bundled {
+        return Box::new(internal_diagnostic(format!(
+            "exported function `{name}` of `{path}` has an unsupported signature shape"
+        )));
+    }
+    Box::new(
+        Diagnostic::error(
+            DiagnosticCode::UNKNOWN_MODULE,
+            format!(
+                "exported function `{name}` of `{path}` has a type that cannot cross a module boundary"
+            ),
+        )
+        .with_span(span),
+    )
+}
+
+/// Check unused exports too. Index by definition span, but visit declarations
+/// in source order so the first error is independent of import use and hashing.
+fn validate_source_exports(
+    loaded: &crate::modules::LoadedModule,
+    resolution: &Resolution,
+    info: &TypeInfo,
+) -> Result<(), Box<Diagnostic>> {
+    let parsed = loaded.parsed().expect("checked source dependency");
+    let signatures: HashMap<_, _> = info
+        .function_signatures()
+        .iter()
+        .filter_map(|(id, signature)| Some((resolution.symbols().get(*id)?.span?, signature)))
+        .collect();
+    for function in parsed.module.functions.iter().filter(|f| f.is_pub) {
+        let span = function.name.span;
+        let Some(signature) = signatures.get(&span) else {
+            return Err(Box::new(internal_diagnostic(format!(
+                "exported function `{}` of `{}` has no checked signature",
+                function.name.name,
+                loaded.dotted_path()
+            ))));
+        };
+        if canonical_external_signature(signature, info, span).is_none() {
+            return Err(export_error(loaded, &function.name.name, span));
+        }
+    }
+    Ok(())
 }
 
 fn module_base(
@@ -1038,6 +1057,18 @@ pub(crate) fn analyze_graph(
             };
         }
         warnings.extend(checked.diagnostics);
+        if let Err(error) = validate_source_exports(&loaded, &resolved.resolution, &checked.info) {
+            let internal = error.code.is_internal();
+            warnings.push(*error);
+            return Analysis {
+                sources,
+                verified: None,
+                protected_paths,
+                native_inputs: Vec::new(),
+                diagnostics: warnings,
+                internal,
+            };
+        }
         let enum_keys = canonical_enum_keys(&checked.info);
         prepared.push(PreparedModule {
             loaded,
@@ -1427,6 +1458,18 @@ fn analyze_merged_project_graph(
                 };
             }
             warnings.extend(checked.diagnostics);
+            let exports = validate_source_exports(&loaded, &resolved.resolution, &checked.info);
+            if let Err(error) = exports {
+                warnings.push(*error);
+                return Analysis {
+                    sources,
+                    verified: None,
+                    protected_paths,
+                    native_inputs: Vec::new(),
+                    diagnostics: warnings,
+                    internal: true,
+                };
+            }
             let enum_keys = canonical_enum_keys(&checked.info);
             prepared.push(PreparedModule {
                 loaded,
@@ -2338,117 +2381,68 @@ fn canonical_enum_keys(info: &TypeInfo) -> HashMap<SymbolId, CanonicalType> {
         .collect()
 }
 
-/// Admit only reviewed shapes that the importer can intern by semantic
-/// identity. Bundled modules additionally pass exact catalog validation.
+/// ADR-044: compose only checked, portable value types. Sealed owners
+/// cannot enter through recursion, even inside an otherwise valid Result.
+fn result_component(ty: &CanonicalType) -> bool {
+    use CanonicalType as C;
+    match ty {
+        C::Primitive(p) => *p != Primitive::Void,
+        C::InputError | C::Os(_) | C::JsonError => true,
+        C::Array(element, _) => matches!(**element, C::Primitive(p) if p != Primitive::Void),
+        C::Option(inner) => result_component(inner),
+        C::Result(ok, err) => {
+            (matches!(**ok, C::Primitive(Primitive::Void)) || result_component(ok))
+                && result_component(err)
+        }
+        C::Arguments | C::ProcessOutput | C::Child | C::JsonValue => false,
+    }
+}
+
+fn source_signature_type(ty: &CanonicalType, is_return: bool) -> bool {
+    use CanonicalType as C;
+    use yom_types::OsEnum;
+
+    match ty {
+        C::Primitive(_)
+        | C::Os(_)
+        | C::Arguments
+        | C::ProcessOutput
+        | C::Child
+        | C::JsonValue
+        | C::JsonError => true,
+        C::Option(inner) => matches!(
+            **inner,
+            C::Primitive(Primitive::Int | Primitive::String) | C::Child
+        ),
+        // Owner exceptions apply only to the entire signature slot. Never
+        // recurse with these privileges or grant the corresponding host op.
+        C::Result(ok, err) => match (&**ok, &**err) {
+            (C::Child, C::Os(OsEnum::ProcessError)) | (C::JsonValue, C::JsonError) => true,
+            (C::Option(inner), C::JsonError) if matches!(**inner, C::JsonValue) => true,
+            (C::Arguments, C::Os(OsEnum::EnvError))
+            | (C::ProcessOutput, C::Os(OsEnum::ProcessError)) => is_return,
+            _ => result_component(ty),
+        },
+        C::Array(..) | C::InputError => false,
+    }
+}
+
+/// Bundled modules additionally pass exact catalog validation.
 fn canonical_external_signature(
     info: &FunctionInfo,
     exporter: &TypeInfo,
     span: SourceSpan,
 ) -> Option<ExternalFunctionInfo> {
-    // ADR-039: a concrete source Result is independent of its producer.
-    fn is_concrete_result(success: &CanonicalType, error: &CanonicalType) -> bool {
-        matches!(error, CanonicalType::Primitive(Primitive::Int))
-            && matches!(
-                success,
-                CanonicalType::Primitive(Primitive::Int | Primitive::String | Primitive::Buffer)
-            )
-    }
-    fn is_option_int_or_string(canonical: &CanonicalType) -> bool {
-        matches!(
-            canonical,
-            CanonicalType::Option(payload)
-                if matches!(
-                    **payload,
-                    CanonicalType::Primitive(Primitive::Int | Primitive::String)
-                )
-        )
-    }
-    fn is_json_result_shape(success: &CanonicalType, error: &CanonicalType) -> bool {
-        matches!(error, CanonicalType::JsonError)
-            && (matches!(
-                success,
-                CanonicalType::JsonValue
-                    | CanonicalType::Primitive(
-                        Primitive::String | Primitive::Int | Primitive::Bool
-                    )
-            ) || matches!(
-                success,
-                CanonicalType::Option(inner) if matches!(**inner, CanonicalType::JsonValue)
-            ))
-    }
-    fn is_allowed_param(canonical: &CanonicalType) -> bool {
-        match canonical {
-            CanonicalType::Primitive(_)
-            | CanonicalType::Os(_)
-            | CanonicalType::Arguments
-            | CanonicalType::ProcessOutput
-            | CanonicalType::Child
-            | CanonicalType::JsonValue
-            | CanonicalType::JsonError => true,
-            CanonicalType::Option(inner) => {
-                is_option_int_or_string(canonical) || matches!(**inner, CanonicalType::Child)
-            }
-            CanonicalType::Result(success, error) => {
-                is_concrete_result(success, error)
-                    || (matches!(**success, CanonicalType::Primitive(Primitive::Int))
-                        && matches!(**error, CanonicalType::InputError))
-                    || is_json_result_shape(success, error)
-                    || (matches!(**success, CanonicalType::Child)
-                        && matches!(**error, CanonicalType::Os(yom_types::OsEnum::ProcessError)))
-            }
-            _ => false,
-        }
-    }
     let mut params = Vec::with_capacity(info.params.len());
     for param in &info.params {
         let canonical = exporter.canonical_type_of(*param)?;
-        if !is_allowed_param(&canonical) {
+        if !source_signature_type(&canonical, false) {
             return None;
         }
         params.push(canonical);
     }
     let return_type = exporter.canonical_type_of(info.return_type)?;
-    let return_ok = match &return_type {
-        CanonicalType::Primitive(_)
-        | CanonicalType::Os(_)
-        | CanonicalType::Arguments
-        | CanonicalType::ProcessOutput
-        | CanonicalType::Child
-        | CanonicalType::JsonValue
-        | CanonicalType::JsonError => true,
-        CanonicalType::Option(inner) => {
-            is_option_int_or_string(&return_type) || matches!(**inner, CanonicalType::Child)
-        }
-        CanonicalType::Result(success, error) => match &**error {
-            _ if is_concrete_result(success, error) => true,
-            CanonicalType::InputError => matches!(**success, CanonicalType::Primitive(_)),
-            CanonicalType::Os(yom_types::OsEnum::FileError) => matches!(
-                **success,
-                CanonicalType::Primitive(Primitive::String | Primitive::Void)
-            ),
-            CanonicalType::Os(yom_types::OsEnum::EnvError) => {
-                matches!(**success, CanonicalType::Arguments)
-                    || matches!(
-                        &**success,
-                        CanonicalType::Option(inner)
-                            if matches!(**inner, CanonicalType::Primitive(Primitive::String))
-                    )
-            }
-            CanonicalType::Os(yom_types::OsEnum::ProcessError) => {
-                matches!(
-                    **success,
-                    CanonicalType::ProcessOutput
-                        | CanonicalType::Child
-                        | CanonicalType::Primitive(Primitive::Int | Primitive::Void)
-                        | CanonicalType::Os(yom_types::OsEnum::Termination)
-                )
-            }
-            CanonicalType::JsonError => is_json_result_shape(success, error),
-            _ => false,
-        },
-        _ => false,
-    };
-    if !return_ok {
+    if !source_signature_type(&return_type, true) {
         return None;
     }
     Some(ExternalFunctionInfo {
@@ -2510,6 +2504,27 @@ mod collection_project_tests {
         assert_eq!(result.outcome, ExecutionOutcome::Exited { code: 0 });
         assert_eq!(result.stdout, expected);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn source_result_interpreter_applications() {
+        let relay = include_str!("../tests/support/relay.yom");
+        let exercise = include_str!("../tests/support/exercise.yom").replace("relay.", "lists.");
+        for (label, library) in [
+            ("results-separate", relay.to_owned()),
+            (
+                "results-merged",
+                format!("{relay}\npub struct Size:\n    width: int\n"),
+            ),
+        ] {
+            for (helper, expected) in [
+                ("exercise_results", "no\ntrue\n3\n0\n255\n128\n1\n7\n"),
+                ("exercise_composition", "9\n5\nb\n1\n"),
+            ] {
+                let main = format!("import lists\n\n{exercise}\nfn main():\n    {helper}()\n");
+                run_project(label, Some(&library), &main, expected);
+            }
+        }
     }
 
     #[test]

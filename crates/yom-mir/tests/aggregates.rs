@@ -50,6 +50,84 @@ fn mismatch(kind: &str, symbol: SymbolId, name: &str) -> Diagnostic {
 }
 
 #[test]
+fn source_result_unused_shells_bind_both_nominal_slots() {
+    let (mut original, info) = lower(
+        "struct A:
+    value: int
+struct B:
+    value: int
+fn probe(x: Result[A, B], y: Result[void, int]) -> int:
+    return 1
+",
+    );
+    // Leave no use sites that might independently constrain the two shells.
+    original.functions.clear();
+    let rows = AggregateRow::from_results(&info);
+    assert_eq!(rows.len(), 2);
+    let facts = AggregateFacts::from_rows(rows.iter().chain(&rows).cloned());
+    verify(&original, &facts).unwrap();
+    let result = &original.enums[0];
+    let unit = &original.enums[1];
+    let a = &original.structs[0];
+    let b = &original.structs[1];
+    assert_ne!(a.symbol, b.symbol);
+    assert_eq!(a.layout, b.layout);
+    assert!(unit.variants[0].payload.is_empty());
+    let error = mismatch("enum", result.symbol, "Result");
+    for (slot, replacement) in [(0, b.symbol), (1, a.symbol)] {
+        let mut changed = original.clone();
+        changed.enums[0].variants[slot].payload[0].ty = Type::Struct(replacement);
+        verify_module(&changed).expect("a same-layout substitution is structurally legal");
+        assert_eq!(verify(&changed, &facts).unwrap_err(), from_ref(&error));
+    }
+
+    let mut changed = original.clone();
+    changed.enums[0].name = "different display metadata".into();
+    verify(&changed, &facts).unwrap();
+    changed.enums[0].variants[1].discriminant = 7;
+    assert_eq!(verify(&changed, &facts).unwrap_err(), from_ref(&error));
+    let mut missing = original.clone();
+    missing.enums.pop();
+    verify_module(&missing).unwrap();
+    assert_eq!(
+        verify(&missing, &facts).unwrap_err(),
+        [mismatch("enum", unit.symbol, "Result")]
+    );
+
+    let mut duplicate = original.clone();
+    duplicate.enums.push(result.clone());
+    let mut expected = verify_module(&duplicate).unwrap_err();
+    expected.push(error);
+    assert_eq!(verify(&duplicate, &facts).unwrap_err(), expected);
+    let mut conflict = rows[1].clone();
+    conflict.remap(&|_| result.symbol, &|_| {});
+    let invalid_facts = AggregateFacts::from_rows([rows[0].clone(), conflict, rows[0].clone()]);
+    assert_eq!(
+        verify(&original, &invalid_facts).unwrap_err(),
+        [invalid("conflicting aggregate identity facts")]
+    );
+}
+
+#[test]
+fn source_result_nested_slots_and_user_enum() {
+    let (_, user) = lower("enum Result:\n    Ok(int)\n    Err(int)\n");
+    assert!(AggregateRow::from_results(&user).is_empty());
+    let (mut module, info) = lower(
+        "fn probe(x: Result[Result[int, bool], Result[bool, int]]) -> int:\n    return 1\n",
+    );
+    let facts = AggregateFacts::from_rows(AggregateRow::from_results(&info));
+    verify(&module, &facts).unwrap();
+    let outer = &mut module.enums[2];
+    let symbol = outer.symbol;
+    outer.variants[0].payload[0].ty = outer.variants[1].payload[0].ty;
+    assert!(
+        verify(&module, &facts)
+            .unwrap_err()
+            .contains(&mismatch("enum", symbol, "Result"))
+    );
+}
+
+#[test]
 fn aggregate_identity_same_layout() {
     let (original, info) = lower(
         "struct A:

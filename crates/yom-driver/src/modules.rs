@@ -2456,8 +2456,10 @@ pub(crate) struct CollectionBindings {
 
 impl CollectionBindings {
     pub(crate) fn checked(info: &yom_types::TypeInfo) -> Self {
+        let mut aggregates = yom_mir::AggregateRow::from_checked(info);
+        aggregates.extend(yom_mir::AggregateRow::from_results(info));
         Self {
-            aggregates: yom_mir::AggregateRow::from_checked(info),
+            aggregates,
             options: info.option_bindings().collect(),
             collections: info
                 .structs()
@@ -3397,9 +3399,78 @@ mod tests {
         parsed
     }
 
+    fn bundle(source: &str) -> super::BundledHir {
+        use yom_types::Type;
+
+        let parsed = parse_source(source);
+        let resolved = yom_resolve::resolve_module(&parsed.module);
+        assert!(resolved.diagnostics.is_empty());
+        let checked = yom_types::check_module(&parsed.module, &resolved.resolution);
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+        let info = &checked.info;
+        let hir = yom_hir::lower_module(&parsed.module, &resolved.resolution, info).unwrap();
+        let enum_keys = info
+            .enums()
+            .iter()
+            .filter_map(|e| Some((e.symbol, info.canonical_type_of(Type::Enum(e.symbol))?)))
+            .collect();
+        super::BundledHir {
+            path: vec!["synthetic".into()],
+            hir,
+            symbol_count: resolved.resolution.symbols().len() + info.synthetic_symbol_count(),
+            enum_keys,
+            bindings: super::CollectionBindings::checked(info),
+            external_targets: Default::default(),
+        }
+    }
+
+    #[test]
+    fn source_result_relocates_outer_and_nested_bindings() {
+        use yom_mir::{ForeignGrants, verify_module_with_aggregate_facts};
+        use yom_types::Type;
+
+        let entry = bundle("struct Seed:\n    value: int\n");
+        let imported = bundle(
+            "fn probe(x: Result[Result[int, bool], Result[bool, int]]) -> int:\n    return 1\n",
+        );
+        let local = imported.enum_keys.clone();
+        assert_eq!(local.len(), 3);
+        let (hir, identities) = super::merge_hir_modules(
+            entry.hir,
+            entry.symbol_count,
+            &Default::default(),
+            vec![imported],
+            &entry.enum_keys,
+            entry.bindings,
+        );
+        for (symbol, key) in local {
+            assert_ne!(identities.enum_keys[&key], symbol);
+        }
+        let mut mir = yom_mir::lower_module(&hir).unwrap();
+        let verify = |module: &yom_mir::MirModule| {
+            verify_module_with_aggregate_facts(
+                module,
+                None,
+                &ForeignGrants::default(),
+                &identities.collections,
+                &identities.aggregates,
+            )
+        };
+        verify(&mir).unwrap();
+        let [left, right, outer] = mir.enums.as_mut_slice() else {
+            panic!("expected two nested results and their outer shell");
+        };
+        assert_eq!(outer.variants[0].payload[0].ty, Type::Enum(left.symbol));
+        assert_eq!(outer.variants[1].payload[0].ty, Type::Enum(right.symbol));
+        outer.variants[0].payload[0].ty = Type::Enum(right.symbol);
+        assert!(verify(&mir).unwrap_err().iter().any(|error| {
+            error.span.is_none() && error.message.contains("aggregate identity mismatch")
+        }));
+    }
+
     #[test]
     fn aggregate_identity_import_relocation_and_bundle_conflicts() {
-        use super::{BundledHir, CollectionBindings, merge_hir_modules};
+        use super::merge_hir_modules;
         use std::collections::HashMap;
         use yom_mir::{ForeignGrants, verify_module_with_aggregate_facts};
         use yom_resolve::SymbolId;
@@ -3407,28 +3478,6 @@ mod tests {
 
         // Synthetic bundled import: force both offset mapping and reuse of
         // an entry canonical enum rather than relying on today's catalog.
-        let bundle = |source: &str| {
-            let parsed = parse_source(source);
-            let resolved = yom_resolve::resolve_module(&parsed.module);
-            assert!(resolved.diagnostics.is_empty());
-            let checked = yom_types::check_module(&parsed.module, &resolved.resolution);
-            assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
-            let info = &checked.info;
-            let hir = yom_hir::lower_module(&parsed.module, &resolved.resolution, info).unwrap();
-            let enum_keys = info
-                .enums()
-                .iter()
-                .filter_map(|e| Some((e.symbol, info.canonical_type_of(Type::Enum(e.symbol))?)))
-                .collect();
-            BundledHir {
-                path: vec!["synthetic".into()],
-                hir,
-                symbol_count: resolved.resolution.symbols().len() + info.synthetic_symbol_count(),
-                enum_keys,
-                bindings: CollectionBindings::checked(info),
-                external_targets: HashMap::new(),
-            }
-        };
         let source = "struct A:
     value: int
 struct Holder:

@@ -1,4 +1,5 @@
-import std.json
+pub fn unsupported(x: Result[JsonValue, int]) -> int:
+    return 1
 
-pub fn unsupported() -> Result[void, JsonError]:
-    return Result.Ok()
+pub fn one() -> int:
+    return 1

@@ -189,30 +189,96 @@ fn imported_result_precondition_runs_before_body() {
 }
 
 #[test]
-fn unsupported_source_exports_still_fail_closed() {
-    for library in [
-        "pub fn other() -> Result[int, string]:\n    return Result.Err(\"no\")\n",
-        "pub fn other() -> Result[bool, int]:\n    return Result.Ok(true)\n",
-        "pub fn other(x: Result[bool, int]) -> int:\n    return 1\n",
+fn source_result_native_applications() {
+    for (label, library) in [
+        ("separate", RELAY.to_owned()),
+        (
+            "merged",
+            format!("{RELAY}\npub struct Size:\n    width: int\n"),
+        ),
     ] {
-        let root = TempDir::new("unsupported-export");
-        let app = result_app(&root, library, "fn main():\n    let x = relay.other()\n");
-        let exe = root.join(&executable_name("invalid"));
-        let built = build_file(&app, &exe);
-        assert!(
-            !built.internal && built.artifact.is_none() && !exe.exists(),
-            "{library}: {:?}",
-            built.diagnostics
-        );
-        assert!(
-            built.diagnostics.iter().any(|d| {
-                d.code == DiagnosticCode::UNKNOWN_MODULE
-                    && d.message.contains("cannot cross a module boundary")
-            }),
-            "{library}: {:?}",
-            built.diagnostics
+        for (helper, expected) in [
+            ("exercise_results", "no\ntrue\n3\n0\n255\n128\n1\n7\n0\n"),
+            ("exercise_composition", "9\n5\nb\n1\n0\n"),
+        ] {
+            let root = TempDir::new(label);
+            let exercise = include_str!("support/exercise.yom");
+            let main = format!(
+                "{exercise}\nfn main():\n    let base = live_allocations()\n    {helper}()\n    print(live_allocations() - base)\n"
+            );
+            let app = result_app(&root, &library, &main);
+            assert_eq!(run_native(label, &app), expected, "{label}: {helper}");
+        }
+    }
+}
+
+fn reject_unused(declaration: &str, code: DiagnosticCode, message: &str, token: Option<&str>) {
+    let root = TempDir::new("unused-export");
+    let library = format!("{declaration}\n\npub fn one() -> int:\n    return 1\n");
+    let app = result_app(&root, &library, "fn main():\n    print(relay.one())\n");
+    let exe = root.join(&executable_name("invalid"));
+    let built = build_file(&app, &exe);
+    assert!(
+        !built.internal && built.artifact.is_none() && !exe.exists(),
+        "{library}: {:?}",
+        built.diagnostics
+    );
+    let diagnostic = &built.diagnostics[0];
+    assert_eq!(diagnostic.code, code, "{library}: {:?}", built.diagnostics);
+    assert!(diagnostic.message.contains(message), "{diagnostic:?}");
+    let span = diagnostic.span.unwrap();
+    assert_eq!(built.sources.file(span.file()).unwrap().text(), library);
+    if let Some(token) = token {
+        assert_eq!(span_text(&library, diagnostic), token);
+    }
+}
+
+#[test]
+fn source_result_unused_boundary_rejections() {
+    for ty in [
+        "Result[Arguments, int]",
+        "Result[Arguments, EnvError]",
+        "Result[ProcessOutput, ProcessError]",
+        "Result[Option[Child], ProcessError]",
+        "Result[int, Option[JsonValue]]",
+        "Result[Result[Child, ProcessError], int]",
+        "[int; 2]",
+    ] {
+        reject_unused(
+            &format!("pub fn unused(x: {ty}) -> int:\n    return 1"),
+            DiagnosticCode::UNKNOWN_MODULE,
+            "cannot cross a module boundary",
+            Some("unused"),
         );
     }
+    reject_unused(
+        "pub fn unused() -> Result[JsonValue, int]:\n    return Result.Err(1)",
+        DiagnosticCode::UNKNOWN_MODULE,
+        "cannot cross a module boundary",
+        Some("unused"),
+    );
+}
+
+#[test]
+fn source_result_invalid_payloads_remain_source_errors() {
+    for (ty, message) in [
+        ("Result[int, void]", "error payload cannot be `void`"),
+        ("Result[[void; 2], int]", "void"),
+        ("Result[[Option[int]; 2], int]", "array element type"),
+    ] {
+        reject_unused(
+            &format!("pub fn unused(x: {ty}) -> int:\n    return 1"),
+            DiagnosticCode::UNKNOWN_TYPE,
+            message,
+            None,
+        );
+    }
+    reject_unused(
+        "struct Size:\n    width: int\n\npub fn unused(x: Result[Option[Size], int]) -> int:\n    return 1",
+        DiagnosticCode::UNKNOWN_MODULE,
+        "public declaration exposes private type `Size`",
+        Some("Size"),
+    );
 }
 
 #[test]
@@ -311,33 +377,14 @@ fn sealed_owners_cannot_be_forged_from_ordinary_values() {
 }
 
 #[test]
-fn non_catalog_os_result_shape_is_rejected_at_project_boundary() {
-    let root = TempDir::new("unsupported-os-result");
-    root.write("sample/yom.toml", &library_manifest("sample"));
-    root.write(
-        "sample/src/lib.yom",
-        "pub fn number() -> Result[int, FileError]:\n    return Result.Ok(3)\n",
+fn source_result_child_read_parameter_is_valid() {
+    let root = TempDir::new("child-read");
+    let app = result_app(
+        &root,
+        "pub fn unused(x: Result[Child, ProcessError]) -> int:\n    return 1\n\npub fn one() -> int:\n    return 1\n",
+        "fn main():\n    print(relay.one())\n",
     );
-    root.write(
-        "app/yom.toml",
-        &format!(
-            "{}\n[dependencies]\nsample = {{ path = \"../sample\" }}\n",
-            library_manifest("app")
-        ),
-    );
-    let source = root.write(
-        "app/src/lib.yom",
-        "import sample\n\nfn main():\n    sample.number()\n",
-    );
-    let output = root.join("program");
-    let built = build_file(&source, &output);
-    assert!(!built.internal && built.artifact.is_none() && !output.exists());
-    assert!(built.diagnostics.iter().any(|diagnostic| {
-        diagnostic.code == DiagnosticCode::UNKNOWN_MODULE
-            && diagnostic
-                .message
-                .contains("cannot cross a module boundary")
-    }));
+    assert_eq!(run_native("child-read", &app), "1\n");
 }
 
 #[test]

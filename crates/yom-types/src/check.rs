@@ -1292,6 +1292,17 @@ impl TypeInfo {
             .filter(|e| e.template.is_none() && !self.builtin_enums.contains_key(&e.symbol))
     }
 
+    /// Compiler Result identities and ordered payloads in checked enum order.
+    /// Keep graph-local types even when no portable canonical key exists.
+    pub fn result_bindings(&self) -> impl Iterator<Item = (SymbolId, Type, Type)> + '_ {
+        self.enums.iter().enumerate().filter_map(|(index, e)| {
+            let &(BuiltinEnum::Result(ok, err), i) = self.builtin_enums.get(&e.symbol)? else {
+                return None;
+            };
+            (i == index && e.template.is_none()).then_some((e.symbol, ok, err))
+        })
+    }
+
     /// Checker-interned Option symbols and their exact graph-local payloads,
     /// including nominal types without a portable canonical key.
     pub fn option_bindings(&self) -> impl Iterator<Item = (SymbolId, Type)> + '_ {
@@ -1358,6 +1369,11 @@ impl TypeInfo {
             .rev()
             .find(|(recorded, _)| *recorded == symbol)
             .map(|(_, info)| info)
+    }
+
+    /// Checked signatures for indexing a whole module without repeated scans.
+    pub fn function_signatures(&self) -> &[(SymbolId, FunctionInfo)] {
+        &self.function_infos
     }
 
     /// Returns whether `ty` is a resource type (ADR-021): a direct

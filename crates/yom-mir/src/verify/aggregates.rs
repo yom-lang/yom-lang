@@ -13,7 +13,8 @@ use crate::{MirEnum, MirModule, MirStruct};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AggregateRow {
     symbol: SymbolId,
-    name: String,
+    // Synthesized Result display names are not declaration identities.
+    name: Option<String>,
     members: Members,
 }
 
@@ -35,12 +36,12 @@ impl AggregateRow {
     pub fn from_checked(info: &TypeInfo) -> Vec<Self> {
         let structs = info.declared_structs().map(|s| Self {
             symbol: s.symbol,
-            name: s.name.clone(),
+            name: Some(s.name.clone()),
             members: Members::Struct(s.fields.iter().map(|f| (f.name.clone(), f.ty)).collect()),
         });
         let enums = info.declared_enums().map(|e| Self {
             symbol: e.symbol,
-            name: e.name.clone(),
+            name: Some(e.name.clone()),
             members: Members::Enum(
                 e.variants
                     .iter()
@@ -53,6 +54,29 @@ impl AggregateRow {
             ),
         });
         structs.chain(enums).collect()
+    }
+
+    /// Bind the logical Result shell directly from checker provenance, not
+    /// from lowered variants or their physical representation.
+    pub fn from_results(info: &TypeInfo) -> Vec<Self> {
+        info.result_bindings()
+            .map(|(symbol, ok, err)| Self {
+                symbol,
+                name: None,
+                members: Members::Enum(vec![
+                    Variant {
+                        name: "Ok".into(),
+                        discriminant: 0,
+                        payload: if ok.is_void() { vec![] } else { vec![ok] },
+                    },
+                    Variant {
+                        name: "Err".into(),
+                        discriminant: 1,
+                        payload: vec![err],
+                    },
+                ]),
+            })
+            .collect()
     }
 
     /// Apply the driver's declaration map and its corresponding type remapper
@@ -78,7 +102,7 @@ impl AggregateRow {
     fn matches(&self, actual: &Declaration<'_>) -> bool {
         match (&self.members, actual) {
             (Members::Struct(fields), Declaration::Struct(s)) => {
-                self.name == s.name
+                self.name.as_ref() == Some(&s.name)
                     && s.collection.is_none()
                     && s.destruction_hook.is_none()
                     && fields
@@ -87,7 +111,7 @@ impl AggregateRow {
                         .eq(s.fields.iter().map(|f| (&f.name, f.ty)))
             }
             (Members::Enum(variants), Declaration::Enum(e)) => {
-                self.name == e.name
+                self.name.as_ref().is_none_or(|name| name == &e.name)
                     && variants.len() == e.variants.len()
                     && variants.iter().zip(&e.variants).all(|(expected, v)| {
                         expected.name == v.name
@@ -173,7 +197,8 @@ impl AggregateFacts {
             };
             verifier.error_spanless(format!(
                 "aggregate identity mismatch for {kind} symbol {} (`{}`)",
-                row.symbol, row.name
+                row.symbol,
+                row.name.as_deref().unwrap_or("Result")
             ));
         }
     }
