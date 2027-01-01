@@ -3,23 +3,24 @@
   "title": "Bring the accepted Alpha Stage 6 head into the shared integration lane, requalify, and merge to dx/alpha5 only after Stage 6 acceptance",
   "phase": 4,
   "required_phase_gate": "P3",
-  "status": "blocked",
+  "status": "pending",
   "owner": "Lead",
   "review_required": true,
-  "blocked_reason": "A5-013: Alpha continues Stage 6 independently; candidate 2af658e is in independent review, not accepted. Wait for Alpha's accepted Stage 6 PIN SHA and overlap summary. Do not edit dx/alpha5 or merge before acceptance; A5-012 still requires declaration-key adoption after Stage 6 acceptance.",
+  "unblocked":"A5-014 accepted P4.16 at cb6af3e437a7599d7c64ecab63aee0fc5e06a729; completed ledger at 8043474 differs only in planning. YNI-032 ACK. P3 approved. Replay permitted; adoption still requires A5-012/YNI-017 resolution.",
   "owner_authorization": "Owner authorized starting the shared integration lane and merging the qualified combined candidate into dx/alpha5 after Stage 6 acceptance and fresh combined qualification.",
   "dependencies": [
-    "INT-01 accepted integration candidate efc386c1bbb905839068befabf4f603af9340687",
-    "Alpha Stage 6 independent review and acceptance (pending; immutable accepted PIN required)"
+    "INT-01","F03-04A","F03-04B","P4.16"
   ],
   "inputs": [
-    "INT-01 efc386c1bbb905839068befabf4f603af9340687 advanced on ni/alpha5-yni-integration to accepted 7994247a1d617af524d7d2a8b3cfd261debaed06. Preserve F03-04A check_option_shell and Stage 6 iteration protections in verify/collections.rs. Reconfirm tip before simulation.",
-    "Alpha Stage 6 accepted revision (not yet provided; 2af658e1bdeaea79d36177d37864dc8868eeb7e5 is review candidate only, not a PIN).",
-    "A5-011, A5-012 and A5-013 coordination decisions; Alpha owns Stage 6 and dx/alpha5."
+    "YNI accepted b30241e3167536d14a77a03824a006636507d6e0, Stage 6 cb6af3e437a7599d7c64ecab63aee0fc5e06a729, semantic Stage 5 baseline a53f01d5fd72bae81eef6a1b83f0a53ea4bcf991. Git ancestry base 584c513 is not the replay base.",
+    "Lead simulation git merge-tree --write-tree --merge-base=a53f01d b30241e cb6af3e yielded 1eb2d968d57ecf3776d560b165d5e892789ff927, two conflicts. Lead stages only crates and docs from that tree (exact 60 paths git diff --name-only a53f01d cb6af3e -- crates docs) on ni/int-02 in ../Yom-int-02. Do not import four Alpha planning files or mark Alpha history merged. Single-parent replay, not ancestry merge."
   ],
   "scope": "After Alpha accepts Stage 6, simulate and review the merge of the accepted Stage 6 head into ni/alpha5-yni-integration. Resolve only integration conflicts, preserve both accepted semantics, run one combined qualification and fresh independent review on the exact merged revision, then merge to dx/alpha5 only with Alpha coordination and the owner-authorized scope. Do not touch the active alpha checkout.",
-  "allowed_files": [],
-  "pending_refinement": "Lead will simulate the merge from the exact accepted Stage 6 PIN and set exact allowed files, validation commands, and merge resolution before any builder dispatch.",
+  "specifications":["A5-011, A5-012, A5-014, YNI-028 through YNI-032","Alpha cb6af3e docs/ADR-041.md and P4.16","docs/ADR-002.md, CONTRACTS.md, ADR-034 through ADR-040","planning/native/INT-01.json, F03-04A.json, F03-04B.json"],
+  "allowed_files":["crates/yom-mir/src/verify.rs","crates/yom-types/src/check.rs","crates/yom-codegen/tests/foreign_calls.rs","crates/yom-driver/src/pipeline.rs","crates/yom-mir/tests/foreign_calls.rs","crates/yom-driver/tests/iteration.rs","crates/yom-mir/tests/iteration.rs","crates/yom-mir/tests/common/mod.rs"],
+  "deliverables":["Builder edits only allowed_files relative to Lead mechanical staging. Union both Verifier fields and initializer groups, keep BuiltinEnum and ForSourceKind/loop info as distinct complete definitions. Keep all auto-merged iteration guards, dominance, typed grants, declaration remaps, counted strings, contracts and runtime helpers. Add lexical_mut_loops: Vec::new() only to three non-loop YNI MirFunction test constructors (pipeline, codegen and MIR foreign tests).","Use CollectionFacts::from_checked with verify_module_with_facts for positive source iteration fixtures requiring Option-producing operations. Driver tests use existing checked.info; MIR tests extract lower_source_with_facts alongside unchanged lower_source semantics. Never derive trusted facts from MIR. Keep malformed verification assertions intact. Stop if additional integration paths required."],
+  "fixtures":["Pinned iteration suites driver 31, MIR 19, ownership 9, runtime 1 including map insert/get_copy, borrowed projections, unreachable dominance and lexical mutation. No skips or loosened expectations.","F03-04B collection_option_destination 9 and driver collection_identity_ 4, signed grants 6, native_plan 12, guarded selector relocation, counted collection keys/hash, native/project/traits/contracts, collections and protocols, F06 80+4, SDK and CLI."],
+  "validation_commands":["rbuild","rbuild --profile fmt","rbuild cargo test --locked -p yom-mir --test collections collection_option_destination","rbuild cargo test --locked -p yom-driver --lib","rbuild cargo test --locked --release -p yom-driver -p yom-mir -p yom-ownership -p yom-runtime --test iteration","rbuild cargo test --locked --release -p yom-driver --test collections --test protocols --test native_packages --test project_modules --test project_traits --test result_contracts","rbuild cargo test --locked -p yom-mir --test collections --test foreign_calls --test verify","rbuild cargo test --locked -p yom-codegen --test foreign_calls","rbuild cargo build --locked -p yom-cli","rbuild python3 native-lab/sdk/yni/check.py","rbuild python3 -O native-lab/foundation/cases/F06/check.py","rbuild --profile check","windows-native.yml Linux Windows and comparison on exact SHA"],
   "acceptance_criteria": [
     "Accepted Stage 6 PIN is recorded and merged into the integration lane without altering unrelated code or weakening either parent's checks.",
     "Combined revision passes full remote workspace, focused interaction suites, release collections/protocols, formatting/Clippy, CLI/SDK and Linux/Windows comparison.",
@@ -30,5 +31,5 @@
     "No Stage 6 implementation, review verdict, phase-gate approval or release by YNI.",
     "No new F04 conversion semantics, F06 binary work, F08 new ABI transport or F09 structured returns before integration stabilizes."
   ],
-  "rollback": "Preserve the accepted integration tip (currently 7994247) and accepted Stage 6 parent; discard the unaccepted merge candidate if needed."
+  "rollback": "Preserve b30241e and cb6af3e; leave isolated replay unadopted. Reconcile actual Alpha tip and require review of any further delta before adoption."
 }

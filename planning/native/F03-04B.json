@@ -1,6 +1,7 @@
 {
   "id":"F03-04B","title":"Bind collection Option results and receivers to checker facts across module merging",
-  "phase":4,"required_phase_gate":"P3","status":"review","owner":"Lead","review_required":true,
+  "phase":4,"required_phase_gate":"P3","status":"completed","owner":"Lead","review_required":true,
+  "acceptance":"Independent ACCEPT b30241e3167536d14a77a03824a006636507d6e0, no blockers. Confirmed fail-closed checker bindings, both graph paths, nested mismatch propagation and unchanged structural checks. Shared integration lane fast-forwarded to exact candidate. Not general nominal authority; optional separate-route nested case and doc clarification deferred.",
   "ci":"b30241e3167536d14a77a03824a006636507d6e0 https://github.com/yom-lang/yom-lang/actions/runs/53056794127 passed Linux 164291933587, Windows 164291933953, comparison 164297069197. Integrated main 164291936167 skipped as expected.",
   "candidate":"b30241e3167536d14a77a03824a006636507d6e0; nine allowed paths, checker-backed facts through both graph routes, conflict and nested checks.",
   "qualification":"Clean checkout-index b30241e3167536d14a77a03824a006636507d6e0 with only dedicated YomYNI01 config substituted. Remote validation and https://github.com/yom-lang/yom-lang/actions/runs/53056794127 launched.",

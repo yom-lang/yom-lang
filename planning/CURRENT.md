@@ -2,7 +2,7 @@
 
 **Native priority on `ni/yni`:** New integrations paused for foundation work.
 Owner authorized six parallel workstreams with balanced agent allocation.
-Thirty-two bounded foundation assignments completed, not thirty-two capabilities.
+Thirty-three bounded foundation assignments completed, not thirty-three capabilities.
 [Parallel preparation](native/foundation/value-wave.md) accepted from
 INT-01 after combined design ACCEPT `dcd9c8c`: F04-01 proposal corrections,
 F06-01 binary reference corpus, F08-02B schema 3 tests and F09-01 logical
@@ -14,19 +14,20 @@ both malformed collection Option shapes reproduced and corrected;
 combined `7994247` passed all ten remote jobs (2,106 workspace tests).
 [Dual-host CI and comparison](https://github.com/yom-lang/yom-lang/actions/runs/53051246871)
 passed. Shared candidate `ni/alpha5-yni-integration` advanced by fast-forward
-to `7994247`. [F03-04B](native/F03-04B.json) in review on
+to `7994247`. [F03-04B](native/F03-04B.json) accepted on
 `ni/collection-identities`: equal-shape Option symbol substitution reproduced
 at `cad3708`; candidate `b30241e` binds collection receivers and destinations
 to checked identities. All ten remote jobs passed (2,116 workspace tests).
 [Linux, Windows and comparison](https://github.com/yom-lang/yom-lang/actions/runs/53056794127)
-passed; independent acceptance pending.
+passed; independent ACCEPT. Shared lane advanced to `b30241e`.
 The original integration baseline `efc386c` combined `a7d4a91` with Stage 5 replay
 `89509ce` (merge base `38bccb7`). See [INT-01](native/INT-01.json), now
 completed after independent ACCEPT: 2,103 workspace tests and
 [Linux, Windows and comparison](https://github.com/yom-lang/yom-lang/actions/runs/53025043513)
-passed. Next [INT-02](native/INT-02.json) is blocked pending Alpha's
-accepted Stage 6 PIN per A5-013; no `dx/alpha5` merge before Stage 6
-acceptance and fresh combined qualification on that accepted head.
+passed. [INT-02](native/INT-02.json) planning resumes with accepted
+Stage 6 PIN `cb6af3e` (A5-014). Replay only from Stage 5 `a53f01d` on
+`b30241e`; no Alpha adoption until fresh qualification and review, separate
+declaration-key agreement and coordinated handoff.
 Accepted: [checker-backed recursive projection](native/F02-04A.json)
 and [native export normalization](native/F08-02A.json) share a qualification
 candidate based on `a15c7cb`. [Stage 5 replay](native/F07-01A.json) stays
