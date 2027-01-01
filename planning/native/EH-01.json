@@ -1,5 +1,6 @@
 {
-  "id":"EH-01","phase":4,"required_phase_gate":"P3","status":"review","owner":"Lead","review_required":true,
+  "id":"EH-01","phase":4,"required_phase_gate":"P3","status":"completed","owner":"Lead","review_required":true,
+  "acceptance":"Independent implementation review ACCEPT 94763636382a2839723d6aeb101d78908186d150, no blockers. Owner draft delta 145 additions/67 deletions; only comparison changed. Corrected ADR-025 baseline, proposal labels and follow-up dependencies. Both recorded remote checks passed. No compiler delta; proposals are not approved or executable.",
   "validation":"Clean 94763636382a2839723d6aeb101d78908186d150 YomYNI01 config only. Both validation_commands passed: inline doc_check 20270101T130636Z-cec92209e5c4; rbuild --no-sync cargo test --locked -p yom-driver --test result_contracts 20270101T130725Z-cc5a9c76e39b passed 15/15. Proposal sketches not compiled. Original Alpha draft hash unchanged.",
   "candidate":"94763636382a2839723d6aeb101d78908186d150 at ni/error-handling, only the copied comparison changed. No compiler delta.",
   "dispatch":"Contracts specialist assigned as sole active builder after confirming unchanged draft. Same approved scope.",
