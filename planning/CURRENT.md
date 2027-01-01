@@ -67,8 +67,9 @@ and comparison passed, including both generic regressions, the matrix and
 the owner example in debug and release. Second independent review requested
 B1-1/B1-2 corrections: concrete composite operands and concrete
 ConversionError matching/construction in generic functions. Lead
-corrections `3158e5f` and `447d002` are testing; full qualification
-and re-review pending.
+corrections `3158e5f` and `447d002` passed all ten remote jobs including
+2,253 workspace tests. [Dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/53151076245)
+and fresh review pending.
 Still isolated until G1 and D12 are satisfied.
 Public binary file and byte operations follow F04/F05;
 structured native returns require F06/F08 and an approved wire contract.
