@@ -64,7 +64,9 @@ and release. Review requested B1 corrections for nested expressions and
 statements in generic bodies. Corrected `21c2e2e` passed all ten remote
 checks including 2,251 workspace tests. [Dual-host rerun](https://github.com/yom-lang/yom-lang/actions/runs/53140065688)
 and comparison passed, including both generic regressions, the matrix and
-the owner example in debug and release. Fresh independent review pending.
+the owner example in debug and release. Second independent review requested
+B1-1/B1-2 corrections: concrete composite operands and concrete
+ConversionError matching/construction in generic functions. Correction underway.
 Still isolated until G1 and D12 are satisfied.
 Public binary file and byte operations follow F04/F05;
 structured native returns require F06/F08 and an approved wire contract.
