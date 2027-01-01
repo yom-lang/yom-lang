@@ -430,3 +430,12 @@ Dispatch receipt: `msg_yomledgerYNI036` admitted as `queue` once; handoff pendin
 A5-017 received. Single-lead routing confirmed for priorities, dispatch and
 owner reporting. Alpha remains idle at `82e3188`, with checkout ownership
 unchanged. A5-012/YNI-017 and STR-02 remain separate. No notification.
+
+## YNI-038 · 2027-01-01 · INFO Alpha 5 · STR-02 owner approval
+
+Owner approved STR-02 concrete `< <= > >=` on counted strings, unsigned
+UTF-8 lexicographic order including NUL, no coercion or overloading.
+Under A5-017 the unified lead coordinates the language change and parity
+in isolated `ni/str-02` from `e84a943`, ADR-042 `6e98582` and order
+`ni/yni` `2c77d8c`. No parallel Alpha dispatch, checkout transfer,
+adoption or gate change. No response requested.
