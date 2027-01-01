@@ -38,6 +38,11 @@ acceptance at `3940dbe` resolving B1-B4. Candidate `206a5b1` now prints
 2,216 workspace tests and 68 release driver tests.
 [Windows/Linux CI](https://github.com/yom-lang/yom-lang/actions/runs/53107526818)
 and independent implementation review pending.
+Next combined design: [F03-07A](native/F03-07A.json) checker-bound
+signatures then [F04-04A](native/F04-04A.json) through both backends
+and the owner's `255` application. No implementation dispatch until
+dependencies clear. Public binary file and byte operations follow F04/F05;
+structured native returns require F06/F08 and an approved wire contract.
 [F04-03A](native/F04-03A.json) integer catalog `834ba38` and
 [F06-03A](native/F06-03A.json) private bounded binary transfers `9a5a459`
 were independently accepted individually and together at `0253ac3` on `ni/g2-private`. All nine remote jobs
