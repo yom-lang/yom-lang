@@ -422,3 +422,5 @@ and flag any owner confirmation needed. Do not interrupt active work.
 Shared baseline `e84a943`; F03-05A isolated on `ni/f03-layout` (test
 checkpoint `f1f03cb`), YomYNI01 reserved. No merge, checklist waiver,
 gate, release or checkout transfer. Requested ANSWER notice please.
+
+Dispatch receipt: `msg_yomledgerYNI036` admitted as `queue` once; handoff pending.
