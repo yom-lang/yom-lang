@@ -5,9 +5,13 @@
 //! inference, function signature checking, mutability checks and all-path
 //! return checking. It consumes an AST module and its name resolution and
 //! produces [`TypeInfo`] side tables plus `E2xxx` diagnostics for HIR lowering.
+//!
+//! [`IntegerConversion`] classifies integer ranges for the compiler. Catalog
+//! entries neither declare Yom functions nor authorize cross-module transport.
 
 mod check;
 mod collection;
+mod conversion;
 mod layout;
 mod literal;
 mod ops;
@@ -15,6 +19,7 @@ mod primitive;
 
 pub use check::{GenericInstance, GenericParameter, GenericSlot, MAX_GENERIC_INSTANCES};
 pub use collection::{CollectionCallInfo, CollectionInfo, CollectionKind, CollectionOp};
+pub use conversion::{ConversionMode, IntegerConversion};
 
 pub use check::{
     CanonicalType, EffectiveContractClause, EffectiveContracts, EnumInfo, EnumPayloadFieldInfo,
