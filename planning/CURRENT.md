@@ -43,7 +43,7 @@ review accepted without blockers. Integrated unchanged.
 [F03-07A](native/F03-07A.json) checkpoint `27a363c` confirmed legacy
 acceptance of a substituted parameter type. Candidate `42dcb32` passed all
 eight remote checks including 2,226 workspace tests. [Dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/53113280888)
-and independent review pending.
+and comparison passed. Independent signature implementation review pending.
 [F04-04A](native/F04-04A.json) through both backends and the owner's
 `255` application: design accepted at `d01c003` after B1-B5. Isolated
 catalog join `55251ad` awaits F03-07A acceptance before implementation.
