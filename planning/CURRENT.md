@@ -11,7 +11,7 @@ compiler baseline, not Alpha adoption. Review and owner gates still apply.
 **Native priority on `ni/yni`:** New integrations paused for foundation work.
 Owner authorized six parallel workstreams with balanced agent allocation.
 Thirty-three bounded foundation assignments completed, not thirty-three capabilities.
-[F03-05A](native/F03-05A.json) is testing `e80ed9d` after independent design ACCEPT on
+[F03-05A](native/F03-05A.json) is testing `33ceeb9` after independent design ACCEPT on
 the accepted `e84a943` baseline. Replace recursive MIR metadata walks for
 Copy, resource and Child containment and cycle checks. Test-only `f1f03cb`
 reproduced stack overflow on a valid 8,192-declaration chain on YomYNI01.
