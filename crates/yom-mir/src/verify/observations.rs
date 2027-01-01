@@ -888,6 +888,19 @@ impl<'a> FunctionAnalysis<'a> {
             .iter()
             .any(|successor| *successor < ancestors.len() && ancestors[*successor])
     }
+
+    /// The immediate dominator of `block`: the strict
+    /// dominator dominated by every other strict dominator.
+    fn immediate_dominator(&self, block: usize) -> Option<usize> {
+        let strict: Vec<usize> = (0..self.function.blocks.len())
+            .filter(|candidate| *candidate != block && self.dominates(*candidate, block))
+            .collect();
+        strict.iter().copied().find(|candidate| {
+            strict
+                .iter()
+                .all(|other| other == candidate || self.dominates(*other, *candidate))
+        })
+    }
 }
 
 /// Reverse reachability from `seeds` over predecessor lists:
@@ -1179,6 +1192,12 @@ fn value_feeds_trap(
 ) -> bool {
     let function = analysis.function;
     let mut stack: Vec<(LocalId, (usize, usize))> = Vec::new();
+    // Predicate-region roots (one per final branch block):
+    // immediate dominators of the final branch targeting each
+    // trap. Join control expansion below seeds only branches
+    // dominated by a root, so true short-circuit predicate
+    // branches count but reconverging body branches do not.
+    let mut region_roots: Vec<usize> = Vec::new();
     for trap_block in trap_blocks {
         // Seed only the final predicate condition: branch
         // blocks targeting this trap. Short-circuit left
@@ -1199,6 +1218,11 @@ fn value_feeds_trap(
                         function.blocks[*predecessor].instructions.len(),
                     ),
                 ));
+                if let Some(root) = analysis.immediate_dominator(*predecessor)
+                    && !region_roots.contains(&root)
+                {
+                    region_roots.push(root);
+                }
             }
         }
     }
@@ -1241,15 +1265,20 @@ fn value_feeds_trap(
         };
         if used_may_reach {
             // Control dependence at a join (short-circuit
-            // predicate): the branch conditions dominating each
-            // may-reach definition block steer which definition
-            // executes, so they are dependencies too. This only
-            // triggers on may-reach (join) definitions — a
-            // simple predicate with a dominating definition
-            // never expands to body branches.
+            // predicate): branch conditions dominating each
+            // may-reach definition block and lying inside the
+            // predicate region (dominated by a region root)
+            // steer which definition executes, so they are
+            // dependencies too. This only triggers on may-reach
+            // (join) definitions — a simple predicate with a
+            // dominating definition never expands, and body
+            // branches before the region are never seeded.
             for (def_pos, _) in &defs {
                 for (block_index, block) in function.blocks.iter().enumerate() {
                     if analysis.dominates(block_index, def_pos.0)
+                        && region_roots
+                            .iter()
+                            .any(|root| analysis.dominates(*root, block_index))
                         && let TerminatorKind::Branch { condition, .. } = &block.terminator.kind
                         && let Some(local) = operand_local(condition)
                     {
@@ -1264,9 +1293,14 @@ fn value_feeds_trap(
             for operand_local in operand_locals {
                 stack.push((operand_local, def_pos));
             }
-            // Memory roundtrip: a load whose dest feeds the
-            // trap also depends on values stored into the same
-            // object field/element before it.
+            // Memory roundtrip, precisely: a load whose dest
+            // feeds the trap also depends only on the reaching
+            // store into the same proven-fresh aggregate object
+            // and field/element (exact index) before it — never
+            // on stores into parameters or other objects, wrong
+            // indices, or stores overwritten before the load.
+            // Genuine predicate aggregate construction
+            // (struct/array literals) is the only store source.
             match kind {
                 InstructionKind::FieldLoad {
                     dest,
@@ -1275,10 +1309,12 @@ fn value_feeds_trap(
                     field_index,
                     ..
                 } if *dest == local => {
+                    let mut candidates: Vec<((usize, usize), LocalId)> = Vec::new();
                     for (block_index, block) in function.blocks.iter().enumerate() {
                         for (instruction_index, instruction) in
                             block.instructions.iter().enumerate()
                         {
+                            let store_pos = (block_index, instruction_index);
                             let InstructionKind::FieldStore {
                                 object: store_object,
                                 struct_symbol: store_symbol,
@@ -1291,22 +1327,38 @@ fn value_feeds_trap(
                             if *store_object == *object
                                 && *store_symbol == *struct_symbol
                                 && *store_field == *field_index
+                                && analysis.precedes(store_pos, def_pos)
+                                && is_proven_fresh_object(analysis, *object, store_pos)
                                 && let Some(store_local) = operand_local(store_value)
                             {
-                                stack.push((store_local, (block_index, instruction_index)));
+                                candidates.push((store_pos, store_local));
                             }
                         }
+                    }
+                    for (store_pos, store_local) in candidates {
+                        let overwritten = candidates.iter().any(|(other_pos, _)| {
+                            *other_pos != store_pos
+                                && analysis.precedes(store_pos, *other_pos)
+                                && analysis.precedes(*other_pos, def_pos)
+                        });
+                        if overwritten {
+                            continue;
+                        }
+                        stack.push((store_local, store_pos));
                     }
                 }
                 InstructionKind::IndexLoad {
                     dest,
                     object: Operand::Local(object),
+                    index: load_index,
                     ..
                 } if *dest == local => {
+                    let mut candidates: Vec<((usize, usize), LocalId)> = Vec::new();
                     for (block_index, block) in function.blocks.iter().enumerate() {
                         for (instruction_index, instruction) in
                             block.instructions.iter().enumerate()
                         {
+                            let store_pos = (block_index, instruction_index);
                             let InstructionKind::IndexStore {
                                 object: store_object,
                                 index: store_index,
@@ -1316,15 +1368,32 @@ fn value_feeds_trap(
                             else {
                                 continue;
                             };
-                            if *store_object == *object {
-                                if let Some(store_local) = operand_local(store_value) {
-                                    stack.push((store_local, (block_index, instruction_index)));
-                                }
-                                if let Some(index_local) = operand_local(store_index) {
-                                    stack.push((index_local, (block_index, instruction_index)));
-                                }
+                            if *store_object == *object
+                                && analysis.precedes(store_pos, def_pos)
+                                && is_proven_fresh_object(analysis, *object, store_pos)
+                                && index_operands_match(
+                                    analysis,
+                                    store_index,
+                                    load_index,
+                                    store_pos,
+                                    def_pos,
+                                )
+                                && let Some(store_local) = operand_local(store_value)
+                            {
+                                candidates.push((store_pos, store_local));
                             }
                         }
+                    }
+                    for (store_pos, store_local) in candidates {
+                        let overwritten = candidates.iter().any(|(other_pos, _)| {
+                            *other_pos != store_pos
+                                && analysis.precedes(store_pos, *other_pos)
+                                && analysis.precedes(*other_pos, def_pos)
+                        });
+                        if overwritten {
+                            continue;
+                        }
+                        stack.push((store_local, store_pos));
                     }
                 }
                 _ => {}
@@ -1332,6 +1401,26 @@ fn value_feeds_trap(
         }
     }
     false
+}
+
+/// Whether two index operands provably denote the same index:
+/// both resolve to the same constant, or they are the same
+/// operand. Anything else is not a precise match.
+fn index_operands_match(
+    analysis: &FunctionAnalysis<'_>,
+    left: &Operand,
+    right: &Operand,
+    left_bound: (usize, usize),
+    right_bound: (usize, usize),
+) -> bool {
+    match (
+        resolve_int_operand(analysis, left, left_bound),
+        resolve_int_operand(analysis, right, right_bound),
+    ) {
+        (Some(left_value), Some(right_value)) => left_value == right_value,
+        (None, None) => left == right,
+        _ => false,
+    }
 }
 
 /// The unique instruction defining `local` strictly before
@@ -1422,6 +1511,111 @@ fn follow_copy_chain<'a>(
     }
 }
 
+/// Whether every definition in the operand's derivation chain
+/// was evaluated inside the selected edge's region (blocks
+/// dominated by `region_root`): an entry snapshot copy (of an
+/// index parameter, a field read, or any intermediate) used as
+/// the exit operand after the source mutated in the body is
+/// stale and rejected, while a chain evaluated in the
+/// predicate itself — including through aggregate stores into
+/// proven-fresh locals — is preserved.
+fn operand_chain_in_region(
+    analysis: &FunctionAnalysis<'_>,
+    operand: &Operand,
+    bound: (usize, usize),
+    result_local: LocalId,
+    region_root: usize,
+) -> bool {
+    let function = analysis.function;
+    let Some(local) = operand_local(operand) else {
+        return true;
+    };
+    let mut stack: Vec<(LocalId, (usize, usize))> = vec![(local, bound)];
+    let mut visited: HashSet<(LocalId, (usize, usize))> = HashSet::new();
+    while let Some((current, use_pos)) = stack.pop() {
+        if current == result_local || function.params.contains(&current) {
+            continue;
+        }
+        if !visited.insert((current, use_pos)) {
+            continue;
+        }
+        let Some((def_pos, kind)) = single_preceding_def(analysis, current, use_pos) else {
+            return false;
+        };
+        if !analysis.dominates(region_root, def_pos.0) {
+            return false;
+        }
+        let mut operand_locals = Vec::new();
+        collect_instruction_uses(kind, &mut operand_locals);
+        for operand_local in operand_locals {
+            stack.push((operand_local, def_pos));
+        }
+        // Through aggregate stores: values stored into the
+        // loaded object before the load are part of the chain.
+        match kind {
+            InstructionKind::FieldLoad {
+                object: Operand::Local(object),
+                struct_symbol,
+                field_index,
+                ..
+            } => {
+                for (bi, block) in function.blocks.iter().enumerate() {
+                    for (ii, instruction) in block.instructions.iter().enumerate() {
+                        let InstructionKind::FieldStore {
+                            object: store_object,
+                            struct_symbol: store_symbol,
+                            field_index: store_field,
+                            value: store_value,
+                        } = &instruction.kind
+                        else {
+                            continue;
+                        };
+                        if *store_object == *object
+                            && *store_symbol == *struct_symbol
+                            && *store_field == *field_index
+                            && analysis.precedes((bi, ii), def_pos)
+                        {
+                            if !analysis.dominates(region_root, bi) {
+                                return false;
+                            }
+                            if let Some(store_local) = operand_local(store_value) {
+                                stack.push((store_local, (bi, ii)));
+                            }
+                        }
+                    }
+                }
+            }
+            InstructionKind::IndexLoad {
+                object: Operand::Local(object),
+                ..
+            } => {
+                for (bi, block) in function.blocks.iter().enumerate() {
+                    for (ii, instruction) in block.instructions.iter().enumerate() {
+                        let InstructionKind::IndexStore {
+                            object: store_object,
+                            value: store_value,
+                            ..
+                        } = &instruction.kind
+                        else {
+                            continue;
+                        };
+                        if *store_object == *object && analysis.precedes((bi, ii), def_pos) {
+                            if !analysis.dominates(region_root, bi) {
+                                return false;
+                            }
+                            if let Some(store_local) = operand_local(store_value) {
+                                stack.push((store_local, (bi, ii)));
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
 /// Whether a candidate operand matches trusted live-operand
 /// provenance for every operand shape: places trace to their
 /// root, literals trace through copies/moves to their
@@ -1497,10 +1691,24 @@ fn operand_matches(
             let Some((_, def_pos, kind)) = follow_copy_chain(analysis, local, bound) else {
                 return false;
             };
-            let InstructionKind::IndexLoad { object, index, .. } = kind else {
+            let InstructionKind::IndexLoad {
+                object,
+                index,
+                length,
+                ..
+            } = kind
+            else {
                 return false;
             };
-            operand_matches(analysis, object, object_expected, def_pos, result_local)
+            // Exact extent: a literal/repeat object's load must
+            // carry its construction length, not a forged one.
+            let extent_ok = match &**object_expected {
+                LiveOperand::ArrayLit(elements) => *length == elements.len(),
+                LiveOperand::ArrayRepeat(_, count) => *length == *count,
+                _ => true,
+            };
+            extent_ok
+                && operand_matches(analysis, object, object_expected, def_pos, result_local)
                 && operand_matches(analysis, index, index_expected, def_pos, result_local)
         }
         LiveOperand::Binary(op, left, right) => {
@@ -1712,40 +1920,56 @@ fn operand_matches(
             let Some((alloc_local, _, kind)) = follow_copy_chain(analysis, local, bound) else {
                 return false;
             };
-            if !matches!(kind, InstructionKind::ArrayAlloc { .. }) {
+            let InstructionKind::ArrayAlloc {
+                length: alloc_length,
+                ..
+            } = kind
+            else {
+                return false;
+            };
+            if *alloc_length != elements.len() {
                 return false;
             }
-            !elements.is_empty()
-                && elements.iter().all(|expected| {
-                    analysis
-                        .function
-                        .blocks
-                        .iter()
-                        .enumerate()
-                        .any(|(bi, block)| {
-                            block
-                                .instructions
-                                .iter()
-                                .enumerate()
-                                .any(|(ii, instruction)| {
-                                    analysis.precedes((bi, ii), bound)
-                                        && matches!(
-                                            &instruction.kind,
-                                            InstructionKind::IndexStore {
-                                                object,
-                                                value,
-                                                ..
-                                            } if *object == alloc_local
-                                                && operand_matches(
-                                                    analysis,
-                                                    value,
-                                                    expected,
-                                                    (bi, ii),
-                                                    result_local,
-                                                )
-                                        )
-                                })
-                        })
+            // Exact construction: one store per position, each
+            // at its constant index with a matching value —
+            // swapped, missing or duplicated stores all fail.
+            let mut by_index: HashMap<i128, Vec<((usize, usize), &Operand)>> = HashMap::new();
+            for (bi, block) in analysis.function.blocks.iter().enumerate() {
+                for (ii, instruction) in block.instructions.iter().enumerate() {
+                    let InstructionKind::IndexStore {
+                        object,
+                        index,
+                        value,
+                        ..
+                    } = &instruction.kind
+                    else {
+                        continue;
+                    };
+                    if *object == alloc_local && analysis.precedes((bi, ii), bound) {
+                        let Some(index_value) = resolve_int_operand(analysis, index, (bi, ii))
+                        else {
+                            return false;
+                        };
+                        by_index
+                            .entry(index_value)
+                            .or_default()
+                            .push(((bi, ii), value));
+                    }
+                }
+            }
+            by_index.len() == elements.len()
+                && elements.iter().enumerate().all(|(position, expected)| {
+                    let Some(entries) = by_index.get(&(position as i128)) else {
+                        return false;
+                    };
+                    entries.len() == 1
+                        && operand_matches(
+                            analysis,
+                            entries[0].1,
+                            expected,
+                            entries[0].0,
+                            result_local,
+                        )
                 })
         }
         LiveOperand::ArrayRepeat(value_expected, count) => {
@@ -1755,26 +1979,56 @@ fn operand_matches(
             let Some((alloc_local, _, kind)) = follow_copy_chain(analysis, local, bound) else {
                 return false;
             };
-            if !matches!(kind, InstructionKind::ArrayAlloc { .. }) {
+            let InstructionKind::ArrayAlloc {
+                length: alloc_length,
+                ..
+            } = kind
+            else {
+                return false;
+            };
+            if *alloc_length != *count {
                 return false;
             }
-            let mut stores = 0usize;
-            let mut all_match = true;
+            // Exact extent: one store per index in `0..count`,
+            // each with a matching value.
+            let mut by_index: HashMap<i128, Vec<((usize, usize), &Operand)>> = HashMap::new();
             for (bi, block) in analysis.function.blocks.iter().enumerate() {
                 for (ii, instruction) in block.instructions.iter().enumerate() {
-                    if let InstructionKind::IndexStore { object, value, .. } = &instruction.kind
-                        && *object == alloc_local
-                        && analysis.precedes((bi, ii), bound)
-                    {
-                        stores += 1;
-                        if !operand_matches(analysis, value, value_expected, (bi, ii), result_local)
-                        {
-                            all_match = false;
-                        }
+                    let InstructionKind::IndexStore {
+                        object,
+                        index,
+                        value,
+                        ..
+                    } = &instruction.kind
+                    else {
+                        continue;
+                    };
+                    if *object == alloc_local && analysis.precedes((bi, ii), bound) {
+                        let Some(index_value) = resolve_int_operand(analysis, index, (bi, ii))
+                        else {
+                            return false;
+                        };
+                        by_index
+                            .entry(index_value)
+                            .or_default()
+                            .push(((bi, ii), value));
                     }
                 }
             }
-            all_match && stores == *count
+            by_index.len() == *count
+                && (0..*count).all(|position| {
+                    let Some(entries) = by_index.get(&(position as i128)) else {
+                        return false;
+                    };
+                    entries.len() == 1
+                        && operand_matches(
+                            analysis,
+                            entries[0].1,
+                            value_expected,
+                            entries[0].0,
+                            result_local,
+                        )
+                })
         }
     }
 }
@@ -2144,17 +2398,30 @@ fn verify_capture(analysis: &FunctionAnalysis<'_>, row: &CaptureRow, verifier: &
     // a constant-substituted predicate with a decoy copy in
     // the body or the shared exit does not satisfy this row.
     // When no normal exit is reachable the postcondition never
-    // runs and this check is vacuous.
-    if any_reachable_exit {
-        let trap_blocks = trap_blocks_for(function, row.clause_span);
-        if trap_blocks.is_empty() || !value_feeds_trap(analysis, capture_local, &trap_blocks) {
-            capture_fail(
-                verifier,
-                row,
-                "the captured value does not feed its postcondition trap predicate; \
-                 the predicate does not observe the entry capture",
-            );
-        }
+    // runs and the dependency check is vacuous — but trap
+    // uniqueness is not: exactly one effective trap block at
+    // this clause span may exist, reachable or not, so a fake
+    // sibling trap cannot feed the slice while the real
+    // predicate is replaced with a constant.
+    let trap_blocks = trap_blocks_for(function, row.clause_span);
+    if trap_blocks.len() != 1 {
+        capture_fail(
+            verifier,
+            row,
+            format!(
+                "expected exactly one effective postcondition trap for this clause, found {}",
+                trap_blocks.len()
+            ),
+        );
+        return;
+    }
+    if any_reachable_exit && !value_feeds_trap(analysis, capture_local, &trap_blocks) {
+        capture_fail(
+            verifier,
+            row,
+            "the captured value does not feed its postcondition trap predicate; \
+             the predicate does not observe the entry capture",
+        );
     }
 }
 
@@ -2368,11 +2635,15 @@ fn verify_guard(analysis: &FunctionAnalysis<'_>, row: &GuardRow, verifier: &mut 
         return;
     }
     let trap_blocks = trap_blocks_for(function, row.clause_span);
-    if trap_blocks.is_empty() {
+    if trap_blocks.len() != 1 {
         guard_fail(
             verifier,
             row,
-            "the guarded predicate has no postcondition trap at the clause span",
+            format!(
+                "expected exactly one effective postcondition trap for the guarded \
+                 clause, found {}",
+                trap_blocks.len()
+            ),
         );
         return;
     }
@@ -2494,6 +2765,21 @@ fn verify_guard(analysis: &FunctionAnalysis<'_>, row: &GuardRow, verifier: &mut 
                 row,
                 "a live length observation reads a different operand than its \
                  trusted provenance",
+            );
+            return;
+        }
+        if !operand_chain_in_region(
+            analysis,
+            &call_args[0],
+            (call_block, call_index),
+            result_local,
+            selected_target,
+        ) {
+            guard_fail(
+                verifier,
+                row,
+                "a live length observation operand chain was evaluated outside \
+                 the selected edge; it may be a stale entry copy",
             );
             return;
         }

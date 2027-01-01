@@ -1187,6 +1187,412 @@ fn observation_live_computed_index_retarget_is_rejected() {
     expect_rejected(&mir, &facts, "observation clause");
 }
 
+fn first_trap_block(function: &MirFunction) -> usize {
+    for (index, block) in function.blocks.iter().enumerate() {
+        if matches!(
+            &block.terminator.kind,
+            TerminatorKind::Trap {
+                kind: TrapKind::PostconditionFailed,
+            } | TerminatorKind::ContractTrap {
+                kind: TrapKind::PostconditionFailed,
+                ..
+            }
+        ) {
+            return index;
+        }
+    }
+    panic!("postcondition trap present");
+}
+
+fn fresh_local(function: &mut MirFunction, ty: yom_types::Type, name: &str) -> LocalId {
+    let local = LocalId::from_index(function.locals.len());
+    function.locals.push(yom_mir::MirLocal {
+        ty,
+        name: name.to_owned(),
+        span: None,
+        mutable: false,
+        is_param: false,
+        is_borrowed: false,
+        param_mode: ParamMode::Read,
+    });
+    local
+}
+
+#[test]
+fn observation_capture_fake_sibling_trap_is_rejected() {
+    let (mut mir, facts) = lower_factored(CAPTURE_SOURCE);
+    let function = function_mut(&mut mir, "g");
+    let (_call_block, _call_index, _copy_index, capture) = capture_call_and_copy(function);
+    // Real predicate replaced with a constant...
+    rewire_local_uses_to_const(function, capture, 2);
+    // ...plus a fake sibling trap at the same span (cloned
+    // terminator) fed by a fresh branch on the capture.
+    let trap_index = first_trap_block(function);
+    let fake_trap = function.blocks[trap_index].clone();
+    let fake_index = function.blocks.len();
+    function.blocks.push(fake_trap);
+    let bool_local = fresh_local(function, yom_types::Type::bool(), "decoy");
+    let span = function.span;
+    function.blocks.push(BasicBlock {
+        instructions: vec![Instruction {
+            kind: InstructionKind::Binary {
+                dest: bool_local,
+                op: BinaryOp::Eq,
+                operand_ty: yom_types::Type::int(),
+                lhs: Operand::Local(capture),
+                rhs: Operand::Const(yom_types::ConstValue::Int(2)),
+            },
+            span,
+        }],
+        terminator: Terminator {
+            kind: TerminatorKind::Branch {
+                condition: Operand::Local(bool_local),
+                then_block: BlockId::from_index(fake_index),
+                else_block: BlockId::from_index(fake_index),
+            },
+            span,
+        },
+        span,
+    });
+    expect_rejected(&mir, &facts, "observation capture");
+}
+
+const LOGICAL_SOURCE: &str = concat!(
+    "fn g(mut b: buffer) -> int:\n",
+    "    ensures old(buffer_len(b)) == 2 and buffer_len(b) == 3\n",
+    "    buffer_push(b, 65)\n",
+    "    return 3\n",
+);
+
+const OR_SOURCE: &str = concat!(
+    "fn g(mut b: buffer) -> int:\n",
+    "    ensures old(buffer_len(b)) == 99 or buffer_len(b) == 3\n",
+    "    buffer_push(b, 65)\n",
+    "    return 3\n",
+);
+
+#[test]
+fn observation_capture_logical_short_circuit_verifies() {
+    for source in [LOGICAL_SOURCE, OR_SOURCE] {
+        let (mir, facts) = lower_factored(source);
+        verify_module(&mir).expect("structurally verifies without facts");
+        verify_facts(&mir, &facts).expect("verifies with observation facts (short circuit)");
+    }
+}
+
+#[test]
+fn observation_capture_logical_body_branch_decoy_is_rejected() {
+    let (mut mir, facts) = lower_factored(LOGICAL_SOURCE);
+    let function = function_mut(&mut mir, "g");
+    let (call_block, _call_index, _copy_index, capture) = capture_call_and_copy(function);
+    // Left operand of the logical predicate replaced with a
+    // constant; only a reconverging body branch still reads
+    // the capture.
+    rewire_local_uses_to_const(function, capture, 2);
+    let bool_local = fresh_local(function, yom_types::Type::bool(), "decoy");
+    let span = function.span;
+    let original_target = match &function.blocks[call_block].terminator.kind {
+        TerminatorKind::Goto { target } => *target,
+        other => panic!("expected goto terminator in capture block, got {other:?}"),
+    };
+    function.blocks[call_block].instructions.push(Instruction {
+        kind: InstructionKind::Binary {
+            dest: bool_local,
+            op: BinaryOp::Eq,
+            operand_ty: yom_types::Type::int(),
+            lhs: Operand::Local(capture),
+            rhs: Operand::Const(yom_types::ConstValue::Int(2)),
+        },
+        span,
+    });
+    let then_block = BlockId::from_index(function.blocks.len());
+    let else_block = BlockId::from_index(function.blocks.len() + 1);
+    for _ in 0..2 {
+        function.blocks.push(BasicBlock {
+            instructions: Vec::new(),
+            terminator: Terminator {
+                kind: TerminatorKind::Goto {
+                    target: original_target,
+                },
+                span,
+            },
+            span,
+        });
+    }
+    function.blocks[call_block].terminator.kind = TerminatorKind::Branch {
+        condition: Operand::Local(bool_local),
+        then_block,
+        else_block,
+    };
+    expect_rejected(&mir, &facts, "observation capture");
+}
+
+const ARR_SOURCE: &str = concat!(
+    "fn g(arr: [int; 2], mut b: buffer) -> int:\n",
+    "    ensures old(buffer_len(b)) == arr[0]\n",
+    "    return 0\n",
+);
+
+#[test]
+fn observation_capture_wrong_index_store_decoy_is_rejected() {
+    let (mut mir, facts) = lower_factored(ARR_SOURCE);
+    let function = function_mut(&mut mir, "g");
+    let (call_block, _call_index, copy_index, capture) = capture_call_and_copy(function);
+    rewire_local_uses_to_const(function, capture, 0);
+    let arr = function.params[0];
+    let span = function.span;
+    // Store the capture into arr[1] (predicate reads arr[0])
+    // in the body, after the capture copy.
+    function.blocks[call_block].instructions.insert(
+        copy_index + 1,
+        Instruction {
+            kind: InstructionKind::IndexStore {
+                object: arr,
+                index: Operand::Const(yom_types::ConstValue::Int(1)),
+                length: 2,
+                value: Operand::Local(capture),
+            },
+            span,
+        },
+    );
+    expect_rejected(&mir, &facts, "observation capture");
+}
+
+const FIELD_OVERWRITE_SOURCE: &str = concat!(
+    "struct Holder:\n",
+    "    text: string\n",
+    "    n: int\n",
+    "fn g(mut p: Holder, mut b: buffer) -> int:\n",
+    "    ensures old(buffer_len(b)) == p.n\n",
+    "    return 0\n",
+);
+
+#[test]
+fn observation_capture_overwritten_field_store_decoy_is_rejected() {
+    let (mut mir, facts) = lower_factored(FIELD_OVERWRITE_SOURCE);
+    let holder = mir
+        .structs
+        .iter()
+        .find(|structure| structure.name == "Holder")
+        .expect("holder struct present")
+        .symbol;
+    let function = function_mut(&mut mir, "g");
+    let (call_block, _call_index, copy_index, capture) = capture_call_and_copy(function);
+    let param = function.params[0];
+    rewire_local_uses_to_const(function, capture, 0);
+    let span = function.span;
+    // p.n = capture, then overwritten with a constant, both
+    // before the exit predicate reads p.n.
+    function.blocks[call_block].instructions.insert(
+        copy_index + 1,
+        Instruction {
+            kind: InstructionKind::FieldStore {
+                object: param,
+                struct_symbol: holder,
+                field_index: 1,
+                value: Operand::Local(capture),
+            },
+            span,
+        },
+    );
+    function.blocks[call_block].instructions.insert(
+        copy_index + 2,
+        Instruction {
+            kind: InstructionKind::FieldStore {
+                object: param,
+                struct_symbol: holder,
+                field_index: 1,
+                value: Operand::Const(yom_types::ConstValue::Int(7)),
+            },
+            span,
+        },
+    );
+    expect_rejected(&mir, &facts, "observation capture");
+}
+
+const ROUNDTRIP_SOURCE: &str = concat!(
+    "struct Holder:\n",
+    "    x: int\n",
+    "fn g(mut b: buffer) -> int:\n",
+    "    ensures Holder { x: old(buffer_len(b)) }.x == 2\n",
+    "    return 0\n",
+);
+
+#[test]
+fn observation_capture_aggregate_roundtrip_verifies() {
+    let (mir, facts) = lower_factored(ROUNDTRIP_SOURCE);
+    verify_module(&mir).expect("structurally verifies without facts");
+    verify_facts(&mir, &facts).expect("verifies with observation facts (aggregate roundtrip)");
+}
+
+const STALE_INDEX_SOURCE: &str = concat!(
+    "fn f(buffers: [buffer; 2], mut i: int) -> Result[int, int]:\n",
+    "    ensures Result.Ok: buffer_len(buffers[i]) == 2\n",
+    "    ensures Result.Err: buffer_len(buffers[i]) == 2\n",
+    "    i = 0\n",
+    "    return Result.Ok(0)\n",
+);
+
+#[test]
+fn observation_live_stale_entry_index_copy_is_rejected() {
+    let (mut mir, facts) = lower_factored(STALE_INDEX_SOURCE);
+    let function = function_mut(&mut mir, "f");
+    let index_param = function.params[1];
+    // Snapshot the index at entry (block 0), before the body
+    // overwrites `i`, and use the snapshot at the exit load.
+    let snapshot = fresh_local(function, yom_types::Type::int(), "snapshot");
+    let span = function.span;
+    function.blocks[0].instructions.insert(
+        0,
+        Instruction {
+            kind: InstructionKind::Copy {
+                dest: snapshot,
+                source: Operand::Local(index_param),
+            },
+            span,
+        },
+    );
+    let mut retargeted = false;
+    for block in &mut function.blocks {
+        for instruction in &mut block.instructions {
+            if let InstructionKind::IndexLoad { index, .. } = &mut instruction.kind {
+                *index = Operand::Local(snapshot);
+                retargeted = true;
+                break;
+            }
+        }
+        if retargeted {
+            break;
+        }
+    }
+    assert!(retargeted, "first index load present");
+    expect_rejected(&mir, &facts, "observation clause");
+}
+
+const ARRAY_SOURCE: &str = concat!(
+    "fn f() -> Result[int, int]:\n",
+    "    ensures Result.Ok: string_len([\"abc\", \"d\"][0]) == 3 and string_len([\"ab\"; 2][1]) == 2\n",
+    "    ensures Result.Err: string_len(\"x\") == 1\n",
+    "    return Result.Ok(0)\n",
+);
+
+fn nth_array_alloc(function: &MirFunction, nth: usize) -> LocalId {
+    let mut seen = 0usize;
+    for block in &function.blocks {
+        for instruction in &block.instructions {
+            if let InstructionKind::ArrayAlloc { dest, .. } = &instruction.kind {
+                if seen == nth {
+                    return *dest;
+                }
+                seen += 1;
+            }
+        }
+    }
+    panic!("array alloc {nth} present");
+}
+
+fn index_stores_into(function: &MirFunction, alloc: LocalId) -> Vec<(usize, usize)> {
+    let mut positions = Vec::new();
+    for (bi, block) in function.blocks.iter().enumerate() {
+        for (ii, instruction) in block.instructions.iter().enumerate() {
+            if matches!(
+                &instruction.kind,
+                InstructionKind::IndexStore { object, .. } if *object == alloc
+            ) {
+                positions.push((bi, ii));
+            }
+        }
+    }
+    positions
+}
+
+#[test]
+fn observation_live_array_constructions_verify() {
+    let (mir, facts) = lower_factored(ARRAY_SOURCE);
+    verify_module(&mir).expect("structurally verifies without facts");
+    verify_facts(&mir, &facts).expect("verifies with observation facts (array constructions)");
+}
+
+#[test]
+fn observation_live_array_swapped_store_indices_is_rejected() {
+    let (mut mir, facts) = lower_factored(ARRAY_SOURCE);
+    let function = function_mut(&mut mir, "f");
+    let alloc = nth_array_alloc(function, 0);
+    let stores = index_stores_into(function, alloc);
+    assert_eq!(stores.len(), 2, "literal stores present: {stores:?}");
+    let (first_block, first_index) = stores[0];
+    let (second_block, second_index) = stores[1];
+    let first_value = match &function.blocks[first_block].instructions[first_index].kind {
+        InstructionKind::IndexStore { value, .. } => value.clone(),
+        other => panic!("index store expected, got {other:?}"),
+    };
+    let second_value = match &function.blocks[second_block].instructions[second_index].kind {
+        InstructionKind::IndexStore { value, .. } => value.clone(),
+        other => panic!("index store expected, got {other:?}"),
+    };
+    for (block_index, instruction_index, value) in [
+        (first_block, first_index, second_value),
+        (second_block, second_index, first_value),
+    ] {
+        if let InstructionKind::IndexStore { value: slot, .. } =
+            &mut function.blocks[block_index].instructions[instruction_index].kind
+        {
+            *slot = value;
+        }
+    }
+    expect_rejected(&mir, &facts, "observation clause");
+}
+
+#[test]
+fn observation_live_repeat_missing_store_is_rejected() {
+    let (mut mir, facts) = lower_factored(ARRAY_SOURCE);
+    let function = function_mut(&mut mir, "f");
+    let alloc = nth_array_alloc(function, 1);
+    let stores = index_stores_into(function, alloc);
+    assert_eq!(stores.len(), 2, "repeat stores present: {stores:?}");
+    let (block_index, instruction_index) = stores[1];
+    function.blocks[block_index]
+        .instructions
+        .remove(instruction_index);
+    expect_rejected(&mir, &facts, "observation clause");
+}
+
+#[test]
+fn observation_live_repeat_duplicate_store_is_rejected() {
+    let (mut mir, facts) = lower_factored(ARRAY_SOURCE);
+    let function = function_mut(&mut mir, "f");
+    let alloc = nth_array_alloc(function, 1);
+    let stores = index_stores_into(function, alloc);
+    assert_eq!(stores.len(), 2, "repeat stores present: {stores:?}");
+    let (block_index, instruction_index) = stores[0];
+    let duplicate = function.blocks[block_index].instructions[instruction_index].clone();
+    function.blocks[block_index]
+        .instructions
+        .insert(instruction_index + 1, duplicate);
+    expect_rejected(&mir, &facts, "observation clause");
+}
+
+#[test]
+fn observation_live_wrong_load_length_is_rejected() {
+    let (mut mir, facts) = lower_factored(ARRAY_SOURCE);
+    let function = function_mut(&mut mir, "f");
+    let mut retargeted = false;
+    for block in &mut function.blocks {
+        for instruction in &mut block.instructions {
+            if let InstructionKind::IndexLoad { length, .. } = &mut instruction.kind {
+                *length = 3;
+                retargeted = true;
+                break;
+            }
+        }
+        if retargeted {
+            break;
+        }
+    }
+    assert!(retargeted, "index load present");
+    expect_rejected(&mir, &facts, "observation clause");
+}
+
 #[test]
 fn observation_live_index_retarget_is_rejected() {
     let (mut mir, facts) = lower_factored(COMPUTED_SOURCE);
