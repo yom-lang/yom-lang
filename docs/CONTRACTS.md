@@ -78,7 +78,9 @@ nothing and retains nothing, on either backend. Arguments are recursively
 purity-checked, including defaults selected by a struct literal in the
 predicate, and ordinary type, mode and ownership rules still apply (a
 wrong-typed argument is `E2005`, an explicit `mut`/`move` argument is
-`E2010`). Checked predicate helper eligibility is unchanged — a helper
+`E2010` — inside `old(...)` the same wrapper instead makes the capture
+place invalid, so it remains `E2019` like every other invalid capture).
+Checked predicate helper eligibility is unchanged — a helper
 whose body calls a length builtin is not thereby eligible — and every
 other call (an impostor or foreign call, allocation such as `buffer_new`
 or `clone`, mutation such as `buffer_push`, `len`, `to_string`,

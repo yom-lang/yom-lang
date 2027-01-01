@@ -10,9 +10,9 @@ use yom_diagnostics::Diagnostic;
 use yom_hir::CallTarget;
 use yom_lexer::lex;
 use yom_mir::{
-    AggregateFacts, BlockId, CollectionFacts, Instruction, InstructionKind, MirFunction, MirModule,
-    ObservationFacts, Operand, SignatureFacts, TerminatorKind, verify_module,
-    verify_module_with_observation_facts,
+    AggregateFacts, BasicBlock, BinaryOp, BlockId, CollectionFacts, Instruction, InstructionKind,
+    LocalId, MirFunction, MirModule, ObservationFacts, Operand, ParamMode, SignatureFacts,
+    Terminator, TerminatorKind, TrapKind, verify_module, verify_module_with_observation_facts,
 };
 use yom_parser::parse;
 use yom_resolve::resolve_module;
@@ -459,5 +459,278 @@ fn observation_guard_result_replacement_is_rejected() {
             span: dispatch_span.expect("dispatch span present"),
         },
     );
+    expect_rejected(&mir, &facts, "observation clause");
+}
+
+#[test]
+fn observation_capture_early_buffer_push_forged_span_is_rejected() {
+    let (mut mir, facts) = lower_factored(CAPTURE_SOURCE);
+    let function = function_mut(&mut mir, "g");
+    let (call_block, call_index, copy_index, _capture) = capture_call_and_copy(function);
+    let param = function.params[0];
+    let old_span = function.blocks[call_block].instructions[copy_index].span;
+    // A mutating push before the capture, forged with the
+    // capture's own entry span so span-based body checks miss it.
+    function.blocks[call_block].instructions.insert(
+        call_index,
+        Instruction {
+            kind: InstructionKind::Call {
+                dest: None,
+                target: CallTarget::BufferPush,
+                args: vec![
+                    Operand::Local(param),
+                    Operand::Const(yom_types::ConstValue::Int(65)),
+                ],
+            },
+            span: old_span,
+        },
+    );
+    expect_rejected(&mir, &facts, "observation capture");
+}
+
+const FIELD_SOURCE: &str = concat!(
+    "struct Holder:\n",
+    "    text: string\n",
+    "    n: int\n",
+    "fn g(p: Holder) -> int:\n",
+    "    ensures old(string_len(p.text)) == 2\n",
+    "    ensures string_len(p.text) == 2\n",
+    "    return 2\n",
+);
+
+/// Finds the `FieldLoad` feeding the capture call in FIELD_SOURCE.
+fn field_load_before_capture(
+    function: &MirFunction,
+    call_block: usize,
+    call_index: usize,
+) -> (usize, LocalId) {
+    for (index, instruction) in function.blocks[call_block].instructions[..call_index]
+        .iter()
+        .enumerate()
+    {
+        if let InstructionKind::FieldLoad { dest, .. } = &instruction.kind {
+            return (index, *dest);
+        }
+    }
+    panic!("field load before capture present");
+}
+
+#[test]
+fn observation_capture_field_store_into_source_is_rejected() {
+    let (mut mir, facts) = lower_factored(FIELD_SOURCE);
+    let holder = mir
+        .structs
+        .iter()
+        .find(|structure| structure.name == "Holder")
+        .expect("holder struct present")
+        .symbol;
+    let function = function_mut(&mut mir, "g");
+    let (call_block, call_index, copy_index, _capture) = capture_call_and_copy(function);
+    let param = function.params[0];
+    let (_load_index, field_temp) = field_load_before_capture(function, call_block, call_index);
+    let old_span = function.blocks[call_block].instructions[copy_index].span;
+    // Store into the traced source field, forged with the
+    // capture's entry span, before the capture call.
+    function.blocks[call_block].instructions.insert(
+        call_index,
+        Instruction {
+            kind: InstructionKind::FieldStore {
+                object: param,
+                struct_symbol: holder,
+                field_index: 0,
+                value: Operand::Local(field_temp),
+            },
+            span: old_span,
+        },
+    );
+    expect_rejected(&mir, &facts, "observation capture");
+}
+
+#[test]
+fn observation_capture_param_overwrite_is_rejected() {
+    let (mut mir, facts) = lower_factored(FIELD_SOURCE);
+    let function = function_mut(&mut mir, "g");
+    let (call_block, call_index, copy_index, _capture) = capture_call_and_copy(function);
+    let param = function.params[0];
+    let (load_index, _field_temp) = field_load_before_capture(function, call_block, call_index);
+    let old_span = function.blocks[call_block].instructions[copy_index].span;
+    // Redefine the traced parameter itself before the field
+    // load feeding the capture call.
+    function.blocks[call_block].instructions.insert(
+        load_index,
+        Instruction {
+            kind: InstructionKind::Clone {
+                dest: param,
+                source: Operand::Local(param),
+            },
+            span: old_span,
+        },
+    );
+    expect_rejected(&mir, &facts, "observation capture");
+}
+
+#[test]
+fn observation_capture_dead_only_use_is_rejected() {
+    let (mut mir, facts) = lower_factored(CAPTURE_SOURCE);
+    {
+        let function = function_mut(&mut mir, "g");
+        let (_call_block, _call_index, _copy_index, capture) = capture_call_and_copy(function);
+        // Rewire every reachable predicate use of the capture
+        // local to a constant...
+        for block in &mut function.blocks {
+            for instruction in &mut block.instructions {
+                match &mut instruction.kind {
+                    InstructionKind::Binary { lhs, rhs, .. } => {
+                        if matches!(lhs, Operand::Local(local) if *local == capture) {
+                            *lhs = Operand::Const(yom_types::ConstValue::Int(2));
+                        }
+                        if matches!(rhs, Operand::Local(local) if *local == capture) {
+                            *rhs = Operand::Const(yom_types::ConstValue::Int(2));
+                        }
+                    }
+                    InstructionKind::Copy { source, .. } => {
+                        if matches!(source, Operand::Local(local) if *local == capture) {
+                            *source = Operand::Const(yom_types::ConstValue::Int(2));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // ...leaving only a decoy use in an unreachable block.
+        let decoy = LocalId::from_index(function.locals.len());
+        function.locals.push(yom_mir::MirLocal {
+            ty: yom_types::Type::int(),
+            name: "decoy".to_owned(),
+            span: None,
+            mutable: false,
+            is_param: false,
+            is_borrowed: false,
+            param_mode: ParamMode::Read,
+        });
+        let span = function.span;
+        function.blocks.push(BasicBlock {
+            instructions: vec![Instruction {
+                kind: InstructionKind::Binary {
+                    dest: decoy,
+                    op: BinaryOp::Eq,
+                    operand_ty: yom_types::Type::int(),
+                    lhs: Operand::Local(capture),
+                    rhs: Operand::Const(yom_types::ConstValue::Int(2)),
+                },
+                span,
+            }],
+            terminator: Terminator {
+                kind: TerminatorKind::Trap {
+                    kind: TrapKind::Unreachable,
+                },
+                span,
+            },
+            span,
+        });
+    }
+    expect_rejected(&mir, &facts, "observation capture");
+}
+
+const LIVE_SOURCE: &str = concat!(
+    "fn f(mut b: buffer, s: string) -> Result[int, int]:\n",
+    "    ensures Result.Ok: old(buffer_len(b)) == 2 and string_len(s) == 3\n",
+    "    ensures Result.Err: buffer_len(b) == 2\n",
+    "    buffer_push(b, 65)\n",
+    "    return Result.Ok(3)\n",
+);
+
+fn live_string_len_call(function: &MirFunction) -> (usize, usize) {
+    for (block_index, block) in function.blocks.iter().enumerate() {
+        for (instruction_index, instruction) in block.instructions.iter().enumerate() {
+            if let InstructionKind::Call {
+                target: CallTarget::StringLen,
+                ..
+            } = &instruction.kind
+            {
+                return (block_index, instruction_index);
+            }
+        }
+    }
+    panic!("live string_len call present");
+}
+
+fn ok_bypass_block(function: &MirFunction) -> usize {
+    for block in &function.blocks {
+        if let TerminatorKind::EnumDispatch { edges, .. } = &block.terminator.kind {
+            return edges
+                .iter()
+                .find(|edge| edge.variant_index == 1)
+                .expect("err edge present")
+                .target
+                .index();
+        }
+    }
+    panic!("dispatch present");
+}
+
+fn move_live_string_len_to_bypass(mir: &mut MirModule, forged_span: SourceSpan) {
+    let function = function_mut(mir, "f");
+    let bypass = ok_bypass_block(function);
+    let (live_block, live_index) = live_string_len_call(function);
+    let mut instruction = function.blocks[live_block].instructions.remove(live_index);
+    instruction.span = forged_span;
+    function.blocks[bypass].instructions.push(instruction);
+}
+
+#[test]
+fn observation_live_valid_control_verifies() {
+    let (mir, facts) = lower_factored(LIVE_SOURCE);
+    verify_module(&mir).expect("structurally verifies without facts");
+    verify_facts(&mir, &facts).expect("verifies with observation facts");
+}
+
+#[test]
+fn observation_live_bypass_with_capture_span_is_rejected() {
+    let (mut mir, facts) = lower_factored(LIVE_SOURCE);
+    // Forge the moved live call's span to the eager capture's
+    // call span, which span-based exclusions used to exempt.
+    let capture_span = {
+        let function = function_mut(&mut mir, "f");
+        let (block_index, instruction_index) = first_length_call(function);
+        function.blocks[block_index].instructions[instruction_index].span
+    };
+    move_live_string_len_to_bypass(&mut mir, capture_span);
+    expect_rejected(&mir, &facts, "observation clause");
+}
+
+#[test]
+fn observation_live_bypass_with_outside_span_is_rejected() {
+    let (mut mir, facts) = lower_factored(LIVE_SOURCE);
+    let function_span = function_mut(&mut mir, "f").span;
+    move_live_string_len_to_bypass(&mut mir, function_span);
+    expect_rejected(&mir, &facts, "observation clause");
+}
+
+#[test]
+fn observation_live_observation_deletion_is_rejected() {
+    let (mut mir, facts) = lower_factored(LIVE_SOURCE);
+    let function = function_mut(&mut mir, "f");
+    let (block_index, instruction_index) = live_string_len_call(function);
+    let instruction = &mut function.blocks[block_index].instructions[instruction_index];
+    let InstructionKind::Call { dest, .. } = instruction.kind else {
+        panic!("live call");
+    };
+    instruction.kind = InstructionKind::Const {
+        dest: dest.expect("live call destination"),
+        value: yom_types::ConstValue::Int(3),
+    };
+    expect_rejected(&mir, &facts, "observation clause");
+}
+
+#[test]
+fn observation_live_observation_duplication_is_rejected() {
+    let (mut mir, facts) = lower_factored(LIVE_SOURCE);
+    let function = function_mut(&mut mir, "f");
+    let (block_index, instruction_index) = live_string_len_call(function);
+    let duplicate = function.blocks[block_index].instructions[instruction_index].clone();
+    function.blocks[block_index]
+        .instructions
+        .insert(instruction_index + 1, duplicate);
     expect_rejected(&mir, &facts, "observation clause");
 }

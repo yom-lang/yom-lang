@@ -22,16 +22,23 @@
 //!   written exactly once and are non-mutable temporaries, the
 //!   capture precedes every reachable body effect (by the
 //!   trusted HIR body boundary, entry invariants and
-//!   preconditions legitimately excepted) and dominates every
+//!   preconditions legitimately excepted), the entry source
+//!   place is provably unchanged on every reachable path to
+//!   the call (aliases, stores, mutating calls, moves, drops
+//!   and definitions of the parameter are all checked without
+//!   consulting candidate spans), the capture dominates every
 //!   reachable normal exit, the capture local dominates every
-//!   reachable use, and it is used at least once;
+//!   reachable use, and it is used on a reachable path to a
+//!   normal exit at least once;
 //! * a guard must be present exactly once as a reachable
 //!   `EnumDispatch` at the clause span on the function's actual
 //!   result local (the local every `Return` returns), over the
 //!   expected `Result` specialization, dominating every
 //!   reachable normal exit; its selected-variant edge must
-//!   dominate the clause's postcondition trap and every live
-//!   (non-`old`) length observation in the predicate, the other
+//!   dominate the clause's postcondition trap and every trusted
+//!   live (non-`old`) length occurrence in the predicate —
+//!   each bound by span, target and place from checked HIR and
+//!   required exactly once — the other
 //!   edge must never reach the trap, and the result local may
 //!   not be replaced after the dispatch. Dominance is answered
 //!   by linear-space block-removal reachability, shared per
@@ -54,7 +61,7 @@ use yom_source::SourceSpan;
 use yom_types::Type;
 
 use crate::ir::{
-    InstructionKind, LocalId, MirFunction, MirModule, Operand, TerminatorKind, TrapKind,
+    InstructionKind, LocalId, MirFunction, MirModule, Operand, ParamMode, TerminatorKind, TrapKind,
 };
 
 use super::{Verifier, terminator_successors};
@@ -75,6 +82,26 @@ struct CaptureRow {
     body_spans: Vec<SourceSpan>,
 }
 
+/// Root of a live observation's trusted place: a function
+/// parameter (by position) or the `result` pseudo-binding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LiveRoot {
+    Param(usize),
+    Result,
+}
+
+/// One trusted live (post-state) length observation in a
+/// guarded predicate: its call span and resolved target, plus
+/// its place where the operand is a plain parameter/`result`
+/// field path. Eager `old(...)` captures are bound separately
+/// by capture rows and never appear here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LiveOccurrence {
+    call_span: SourceSpan,
+    target: CallTarget,
+    place: Option<(LiveRoot, Vec<(SymbolId, usize)>)>,
+}
+
 /// One trusted guarded-clause obligation for a clause whose
 /// predicate contains a length observation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,6 +112,7 @@ struct GuardRow {
     ok_variant: usize,
     err_variant: usize,
     selected: HirResultTag,
+    live: Vec<LiveOccurrence>,
 }
 
 /// Trusted length-observation obligations for one module, projected
@@ -148,6 +176,13 @@ impl ObservationFacts {
                         });
                     match variants {
                         Some((Some(ok_variant), Some(err_variant))) => {
+                            let mut live = Vec::new();
+                            collect_live_observations(
+                                &clause.expr,
+                                &param_symbols,
+                                function.result_symbol,
+                                &mut live,
+                            );
                             facts.push_guard(GuardRow {
                                 function: function.symbol,
                                 clause_span: clause.span,
@@ -155,6 +190,7 @@ impl ObservationFacts {
                                 ok_variant,
                                 err_variant,
                                 selected: selector.tag,
+                                live,
                             });
                         }
                         _ => facts.invalid = true,
@@ -230,15 +266,7 @@ impl ObservationFacts {
         }
         for row in &self.guards {
             match analyses.get(&row.function) {
-                Some(analysis) => {
-                    let capture_spans: Vec<SourceSpan> = self
-                        .captures
-                        .iter()
-                        .filter(|capture| capture.function == row.function)
-                        .map(|capture| capture.call_span)
-                        .collect();
-                    verify_guard(analysis, row, &capture_spans, verifier);
-                }
+                Some(analysis) => verify_guard(analysis, row, verifier),
                 _ => verifier.error(
                     row.clause_span,
                     format!(
@@ -276,6 +304,112 @@ fn contains_length_observation(expr: &HirExpr) -> bool {
         }
     }
     walk(expr)
+}
+
+/// Collects the trusted live (post-state) length observations
+/// of one guarded predicate in source traversal order. `old(...)`
+/// subtrees are skipped: their calls are eager entry captures,
+/// bound by capture rows, and must stay reachable before the
+/// guard. Every other resolved length call is bound by span,
+/// target and (where the operand is a plain place) place, so
+/// deleting, duplicating, retargeting or bypassing it — under
+/// any forged span — fails the guard row.
+fn collect_live_observations(
+    expr: &HirExpr,
+    param_symbols: &[SymbolId],
+    result_symbol: Option<SymbolId>,
+    out: &mut Vec<LiveOccurrence>,
+) {
+    match &expr.kind {
+        HirExprKind::Call { target, args } => {
+            if matches!(target, CallTarget::BufferLen | CallTarget::StringLen) {
+                let place = (args.len() == 1)
+                    .then(|| classify_live_place(&args[0], param_symbols, result_symbol))
+                    .flatten();
+                out.push(LiveOccurrence {
+                    call_span: expr.span,
+                    target: *target,
+                    place,
+                });
+            }
+            for arg in args {
+                collect_live_observations(arg, param_symbols, result_symbol, out);
+            }
+        }
+        HirExprKind::Old(_) => {}
+        HirExprKind::Unary { operand, .. } => {
+            collect_live_observations(operand, param_symbols, result_symbol, out)
+        }
+        HirExprKind::Binary { left, right, .. } => {
+            collect_live_observations(left, param_symbols, result_symbol, out);
+            collect_live_observations(right, param_symbols, result_symbol, out);
+        }
+        HirExprKind::Member { object, .. } => {
+            collect_live_observations(object, param_symbols, result_symbol, out)
+        }
+        HirExprKind::Index { object, index } => {
+            collect_live_observations(object, param_symbols, result_symbol, out);
+            collect_live_observations(index, param_symbols, result_symbol, out);
+        }
+        HirExprKind::StructLit { fields, .. } => {
+            for (_, value) in fields {
+                collect_live_observations(value, param_symbols, result_symbol, out);
+            }
+        }
+        HirExprKind::EnumLit { args, .. } => {
+            for arg in args {
+                collect_live_observations(arg, param_symbols, result_symbol, out);
+            }
+        }
+        HirExprKind::ArrayLit(elements) => {
+            for element in elements {
+                collect_live_observations(element, param_symbols, result_symbol, out);
+            }
+        }
+        HirExprKind::ArrayRepeat { value, .. } => {
+            collect_live_observations(value, param_symbols, result_symbol, out)
+        }
+        HirExprKind::MutArg(inner) | HirExprKind::MoveArg(inner) => {
+            collect_live_observations(inner, param_symbols, result_symbol, out)
+        }
+        HirExprKind::Propagate { operand, .. } => {
+            collect_live_observations(operand, param_symbols, result_symbol, out)
+        }
+        HirExprKind::Literal(_) | HirExprKind::Local(_) | HirExprKind::FunctionRef(_) => {}
+    }
+}
+
+/// Classifies a live observation operand as a plain parameter
+/// or `result` field path, or `None` for computed operands
+/// (literals, indexing, constructions), whose binding rests on
+/// span, target and exactly-once presence alone.
+fn classify_live_place(
+    expr: &HirExpr,
+    param_symbols: &[SymbolId],
+    result_symbol: Option<SymbolId>,
+) -> Option<(LiveRoot, Vec<(SymbolId, usize)>)> {
+    match &expr.kind {
+        HirExprKind::Local(symbol) => {
+            if let Some(index) = param_symbols.iter().position(|candidate| candidate == symbol) {
+                Some((LiveRoot::Param(index), Vec::new()))
+            } else if result_symbol == Some(*symbol) {
+                Some((LiveRoot::Result, Vec::new()))
+            } else {
+                None
+            }
+        }
+        HirExprKind::Member {
+            object,
+            struct_symbol,
+            field_index,
+            ..
+        } => {
+            let (root, mut fields) = classify_live_place(object, param_symbols, result_symbol)?;
+            fields.push((*struct_symbol, *field_index));
+            Some((root, fields))
+        }
+        _ => None,
+    }
 }
 
 /// Collects `old(length(place))` capture rows from one clause
@@ -483,14 +617,49 @@ fn guard_fail(verifier: &mut Verifier, row: &GuardRow, message: impl Into<String
 struct FunctionAnalysis<'a> {
     function: &'a MirFunction,
     reachable: Vec<bool>,
+    /// Blocks from which a reachable `Return` block is
+    /// reachable (reverse reachability, linear space).
+    can_reach_return: Vec<bool>,
 }
 
 impl<'a> FunctionAnalysis<'a> {
     fn new(function: &'a MirFunction) -> Self {
         let reachable = reachability(function, None);
+        let count = function.blocks.len();
+        let mut predecessors: Vec<Vec<usize>> = vec![Vec::new(); count];
+        for (index, block) in function.blocks.iter().enumerate() {
+            for successor in terminator_successors(&block.terminator) {
+                if successor < count {
+                    predecessors[successor].push(index);
+                }
+            }
+        }
+        let mut can_reach_return = vec![false; count];
+        let mut pending: Vec<usize> = function
+            .blocks
+            .iter()
+            .enumerate()
+            .filter(|(index, block)| {
+                matches!(block.terminator.kind, TerminatorKind::Return { .. })
+                    && reachable[*index]
+            })
+            .map(|(index, _)| index)
+            .collect();
+        for block in &pending {
+            can_reach_return[*block] = true;
+        }
+        while let Some(block) = pending.pop() {
+            for predecessor in &predecessors[block] {
+                if !can_reach_return[*predecessor] {
+                    can_reach_return[*predecessor] = true;
+                    pending.push(*predecessor);
+                }
+            }
+        }
         Self {
             function,
             reachable,
+            can_reach_return,
         }
     }
 
@@ -668,6 +837,201 @@ fn trace_source(
     }
 }
 
+/// May-alias tracing for entry-mutation checks: follows the
+/// unique dominating definition chain of `local` backwards
+/// through copies, moves, field/index loads and unpacks — and,
+/// for call results, through any argument that may itself alias
+/// a place — to a parameter place. Clones and fresh
+/// constructions stop the trace (they cannot mutate the entry
+/// place). This never consults candidate spans.
+fn trace_may_alias(
+    analysis: &FunctionAnalysis<'_>,
+    local: LocalId,
+    bound: (usize, usize),
+) -> Option<(usize, Vec<(SymbolId, usize)>)> {
+    fn follow(
+        analysis: &FunctionAnalysis<'_>,
+        mut current: LocalId,
+        mut bound: (usize, usize),
+        visited: &mut HashSet<LocalId>,
+    ) -> Option<(usize, Vec<(SymbolId, usize)>)> {
+        let function = analysis.function;
+        let mut fields_reversed = Vec::new();
+        loop {
+            if let Some(position) = function.params.iter().position(|param| *param == current) {
+                fields_reversed.reverse();
+                return Some((position, fields_reversed));
+            }
+            if !visited.insert(current) {
+                return None;
+            }
+            let mut definitions = Vec::new();
+            for (block_index, block) in function.blocks.iter().enumerate() {
+                for (instruction_index, instruction) in block.instructions.iter().enumerate() {
+                    if instruction_defines(&instruction.kind, current)
+                        && analysis.precedes((block_index, instruction_index), bound)
+                    {
+                        definitions.push((block_index, instruction_index, &instruction.kind));
+                    }
+                }
+            }
+            if definitions.len() != 1 {
+                return None;
+            }
+            let (def_block, def_index, kind) = definitions[0];
+            match kind {
+                InstructionKind::Copy { source, .. } => {
+                    current = operand_local(source)?;
+                }
+                InstructionKind::Move { source, .. } => {
+                    current = *source;
+                }
+                InstructionKind::FieldLoad {
+                    object,
+                    struct_symbol,
+                    field_index,
+                    ..
+                } => {
+                    fields_reversed.push((*struct_symbol, *field_index));
+                    current = operand_local(object)?;
+                }
+                InstructionKind::IndexLoad { object, .. } => {
+                    current = operand_local(object)?;
+                }
+                InstructionKind::EnumUnpack { object, .. } => {
+                    current = *object;
+                }
+                InstructionKind::Call { args, .. } => {
+                    // A call result may alias any argument place.
+                    for arg in args {
+                        let Some(arg_local) = operand_local(arg) else {
+                            continue;
+                        };
+                        let mut branch_visited = visited.clone();
+                        if let Some((position, mut fields)) =
+                            follow(analysis, arg_local, (def_block, def_index), &mut branch_visited)
+                        {
+                            fields.extend(fields_reversed.iter().rev().copied());
+                            return Some((position, fields));
+                        }
+                    }
+                    return None;
+                }
+                _ => return None,
+            }
+            bound = (def_block, def_index);
+        }
+    }
+    follow(analysis, local, bound, &mut HashSet::new())
+}
+
+/// Whether `traced` names the capture parameter itself or a
+/// prefix object of the trusted capture place.
+fn is_place_prefix(
+    traced: &(usize, Vec<(SymbolId, usize)>),
+    row: &CaptureRow,
+) -> bool {
+    traced.0 == row.param_index
+        && row
+            .fields
+            .iter()
+            .zip(traced.1.iter())
+            .all(|(expected, actual)| expected == actual)
+        && traced.1.len() <= row.fields.len()
+}
+
+/// Whether a length-observation-external call at `pos` may
+/// mutate the trusted capture place: a `buffer_push` of the
+/// place itself, an exclusive-mode env/collection argument
+/// aliasing a prefix, or a user call whose contiguous borrow
+/// window holds an exclusive borrow of a prefix alias. Read-only
+/// calls (length observations, helpers over read arguments,
+/// clone/print and other read targets) never mutate it.
+fn call_mutates_entry(
+    analysis: &FunctionAnalysis<'_>,
+    row: &CaptureRow,
+    target: &CallTarget,
+    args: &[Operand],
+    pos: (usize, usize),
+) -> bool {
+    let aliases_prefix = |local: LocalId| {
+        trace_may_alias(analysis, local, pos)
+            .is_some_and(|traced| is_place_prefix(&traced, row))
+    };
+    match target {
+        CallTarget::BufferLen | CallTarget::StringLen => false,
+        CallTarget::BufferPush => args.first().and_then(operand_local).is_some_and(|local| {
+            trace_may_alias(analysis, local, pos)
+                .is_some_and(|traced| traced.0 == row.param_index && traced.1 == row.fields)
+        }),
+        CallTarget::Env(op) => op
+            .modes()
+            .iter()
+            .zip(args.iter())
+            .any(|(mode, arg)| {
+                *mode != ParamMode::Read
+                    && operand_local(arg).is_some_and(|local| aliases_prefix(local))
+            }),
+        CallTarget::Collection {
+            op,
+            copy_a,
+            copy_b,
+            ..
+        } => op
+            .modes_with(*copy_a, *copy_b)
+            .iter()
+            .zip(args.iter())
+            .any(|(mode, arg)| {
+                *mode != ParamMode::Read
+                    && operand_local(arg).is_some_and(|local| aliases_prefix(local))
+            }),
+        CallTarget::Function(_) => {
+            let function = analysis.function;
+            let block = &function.blocks[pos.0];
+            let mut index = pos.1;
+            while index > 0 {
+                index -= 1;
+                match &block.instructions[index].kind {
+                    InstructionKind::BorrowMut { local, .. } => {
+                        if aliases_prefix(*local) {
+                            return true;
+                        }
+                    }
+                    InstructionKind::Borrow { .. } => {}
+                    _ => break,
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+/// Whether the instruction at `pos` may execute before the
+/// capture at `capture_pos` on some reachable path: same block
+/// earlier, or a reachable block that can reach the capture
+/// block without the capture preceding it on every path.
+fn may_execute_before(
+    analysis: &FunctionAnalysis<'_>,
+    pos: (usize, usize),
+    capture_pos: (usize, usize),
+    reach_cache: &mut HashMap<usize, HashSet<usize>>,
+) -> bool {
+    if !analysis.reachable[pos.0] {
+        return false;
+    }
+    if pos.0 == capture_pos.0 {
+        return pos.1 < capture_pos.1;
+    }
+    if analysis.precedes(capture_pos, pos) {
+        return false;
+    }
+    reach_cache
+        .entry(pos.0)
+        .or_insert_with(|| reachable_from(analysis.function, pos.0))
+        .contains(&capture_pos.0)
+}
+
 fn verify_capture(analysis: &FunctionAnalysis<'_>, row: &CaptureRow, verifier: &mut Verifier) {
     let function = analysis.function;
 
@@ -758,6 +1122,76 @@ fn verify_capture(analysis: &FunctionAnalysis<'_>, row: &CaptureRow, verifier: &
              than the trusted entry place",
         );
         return;
+    }
+
+    // The entry source must be unchanged on every reachable
+    // path to the capture, independently of candidate spans:
+    // no instruction that may execute before the call may
+    // define or consume the traced parameter, store into it or
+    // a prefix-alias object, exclusive-borrow a prefix alias,
+    // or call a mutating operation on the place. Pure entry
+    // work remains legal: invariant/precondition reads, length
+    // observations, checked-helper calls over read arguments,
+    // and aggregate construction into fresh temporaries (their
+    // stores trace to fresh allocations, never to the place).
+    {
+        let param_local = function.params[row.param_index];
+        let capture_pos = (call_block, call_index);
+        let mut reach_cache: HashMap<usize, HashSet<usize>> = HashMap::new();
+        let mut entry_mutated = false;
+        'scan: for (block_index, block) in function.blocks.iter().enumerate() {
+            if !analysis.reachable[block_index] {
+                continue;
+            }
+            for (instruction_index, instruction) in block.instructions.iter().enumerate() {
+                let pos = (block_index, instruction_index);
+                if !may_execute_before(analysis, pos, capture_pos, &mut reach_cache) {
+                    continue;
+                }
+                let aliases_prefix = |local: LocalId| {
+                    trace_may_alias(analysis, local, pos)
+                        .is_some_and(|traced| is_place_prefix(&traced, row))
+                };
+                let mutated = instruction_defines(&instruction.kind, param_local)
+                    || matches!(
+                        &instruction.kind,
+                        InstructionKind::Move { source, .. } if *source == param_local
+                    )
+                    || matches!(
+                        &instruction.kind,
+                        InstructionKind::Drop { local } if *local == param_local
+                    )
+                    || matches!(
+                        &instruction.kind,
+                        InstructionKind::FieldStore { object, .. }
+                        | InstructionKind::EnumFieldStore { object, .. }
+                        | InstructionKind::IndexStore { object, .. }
+                            if aliases_prefix(*object)
+                    )
+                    || matches!(
+                        &instruction.kind,
+                        InstructionKind::BorrowMut { local, .. } if aliases_prefix(*local)
+                    )
+                    || matches!(
+                        &instruction.kind,
+                        InstructionKind::Call { target, args, .. }
+                            if call_mutates_entry(analysis, row, target, args, pos)
+                    );
+                if mutated {
+                    entry_mutated = true;
+                    break 'scan;
+                }
+            }
+        }
+        if entry_mutated {
+            capture_fail(
+                verifier,
+                row,
+                "the entry source place is mutated before the capture call; \
+                 the captured length is not the entry length",
+            );
+            return;
+        }
     }
 
     // The entry copy of the call result into the capture local,
@@ -898,11 +1332,27 @@ fn verify_capture(analysis: &FunctionAnalysis<'_>, row: &CaptureRow, verifier: &
             uses.push((block_index, block.instructions.len()));
         }
     }
-    if uses.is_empty() {
+    // A use counts only where it can actually be observed: on a
+    // reachable path that can still reach a reachable normal
+    // exit. Dead-block decoy uses do not satisfy the obligation.
+    // When no normal exit is reachable at all (for example a
+    // non-terminating void body under an unreachable shared
+    // exit), any use keeps the obligation — the postcondition
+    // never runs either way.
+    let any_reachable_exit = function.blocks.iter().enumerate().any(|(index, block)| {
+        matches!(block.terminator.kind, TerminatorKind::Return { .. })
+            && analysis.reachable[index]
+    });
+    let has_live_use = uses.iter().any(|use_position| {
+        analysis.reachable[use_position.0]
+            && (!any_reachable_exit || analysis.can_reach_return[use_position.0])
+    });
+    if !has_live_use {
         capture_fail(
             verifier,
             row,
-            "the capture local is never used; the predicate does not observe the entry capture",
+            "the capture local has no reachable use on a path to a normal exit; \
+             the predicate does not observe the entry capture",
         );
         return;
     }
@@ -922,10 +1372,71 @@ fn verify_capture(analysis: &FunctionAnalysis<'_>, row: &CaptureRow, verifier: &
     }
 }
 
+/// Traces a live observation argument back through the unique
+/// dominating `Copy`/`Move`/`FieldLoad` chain to its trusted
+/// root: a parameter local or the actual result local.
+fn trace_live_place(
+    analysis: &FunctionAnalysis<'_>,
+    source: LocalId,
+    bound: (usize, usize),
+    result_local: LocalId,
+) -> Option<(LiveRoot, Vec<(SymbolId, usize)>)> {
+    let function = analysis.function;
+    let mut fields_reversed = Vec::new();
+    let mut current = source;
+    let mut bound = bound;
+    let mut visited: HashSet<LocalId> = HashSet::new();
+    loop {
+        if current == result_local {
+            fields_reversed.reverse();
+            return Some((LiveRoot::Result, fields_reversed));
+        }
+        if let Some(position) = function.params.iter().position(|param| *param == current) {
+            fields_reversed.reverse();
+            return Some((LiveRoot::Param(position), fields_reversed));
+        }
+        if !visited.insert(current) {
+            return None;
+        }
+        let mut definitions = Vec::new();
+        for (block_index, block) in function.blocks.iter().enumerate() {
+            for (instruction_index, instruction) in block.instructions.iter().enumerate() {
+                if instruction_defines(&instruction.kind, current)
+                    && analysis.precedes((block_index, instruction_index), bound)
+                {
+                    definitions.push((block_index, instruction_index, &instruction.kind));
+                }
+            }
+        }
+        if definitions.len() != 1 {
+            return None;
+        }
+        let (def_block, def_index, kind) = definitions[0];
+        match kind {
+            InstructionKind::Copy { source, .. } => {
+                current = operand_local(source)?;
+            }
+            InstructionKind::Move { source, .. } => {
+                current = *source;
+            }
+            InstructionKind::FieldLoad {
+                object,
+                struct_symbol,
+                field_index,
+                ..
+            } => {
+                fields_reversed.push((*struct_symbol, *field_index));
+                current = operand_local(object)?;
+            }
+            _ => return None,
+        }
+        bound = (def_block, def_index);
+    }
+}
+
 fn verify_guard(
     analysis: &FunctionAnalysis<'_>,
     row: &GuardRow,
-    capture_call_spans: &[SourceSpan],
     verifier: &mut Verifier,
 ) {
     let function = analysis.function;
@@ -1146,36 +1657,86 @@ fn verify_guard(
         );
         return;
     }
-    let live_observation_bypasses =
-        function
-            .blocks
-            .iter()
-            .enumerate()
-            .any(|(block_index, block)| {
-                analysis.reachable[block_index]
-                    && !analysis.dominates(selected_target, block_index)
-                    && block.instructions.iter().any(|instruction| {
-                        instruction.span.file() == row.clause_span.file()
-                            && instruction.span.start() >= row.clause_span.start()
-                            && instruction.span.end() <= row.clause_span.end()
-                            && !capture_call_spans.contains(&instruction.span)
-                            && matches!(
-                                &instruction.kind,
-                                InstructionKind::Call {
-                                    target: CallTarget::BufferLen | CallTarget::StringLen,
-                                    ..
-                                }
-                            )
+    // Every trusted live occurrence must be present exactly
+    // once (by trusted span and target, never by a candidate
+    // span alone), in a reachable block dominated by the
+    // selected edge, reading its trusted place where it has
+    // one. Deleting, duplicating, retargeting or bypassing a
+    // live observation — under a capture span or any forged
+    // span — therefore fails here, while eager `old(...)`
+    // captures stay bound (and entry-evaluated) separately.
+    for occurrence in &row.live {
+        let mut found = Vec::new();
+        for (block_index, block) in function.blocks.iter().enumerate() {
+            for (instruction_index, instruction) in block.instructions.iter().enumerate() {
+                if let InstructionKind::Call {
+                    dest: Some(dest),
+                    target,
+                    args,
+                } = &instruction.kind
+                    && *target == occurrence.target
+                    && instruction.span == occurrence.call_span
+                {
+                    found.push((block_index, instruction_index, *dest, args.clone()));
+                }
+            }
+        }
+        if found.len() != 1 {
+            guard_fail(
+                verifier,
+                row,
+                format!(
+                    "expected exactly one live length observation at its trusted span \
+                     in function `{}`, found {}",
+                    function.name,
+                    found.len()
+                ),
+            );
+            return;
+        }
+        let (call_block, call_index, call_dest, call_args) =
+            found.into_iter().next().expect("one live occurrence");
+        if !analysis.reachable[call_block] || !analysis.dominates(selected_target, call_block) {
+            guard_fail(
+                verifier,
+                row,
+                "a live length observation is unreachable or not dominated by the \
+                 selected-variant edge; the predicate can be entered without it",
+            );
+            return;
+        }
+        if definition_count(function, call_dest) != 1 {
+            guard_fail(
+                verifier,
+                row,
+                "a live length observation result local is redefined; its value \
+                 can be replaced after observation",
+            );
+            return;
+        }
+        if let Some((root, fields)) = &occurrence.place {
+            let place_ok = call_args.len() == 1
+                && operand_local(&call_args[0]).is_some_and(|arg_local| {
+                    trace_live_place(
+                        analysis,
+                        arg_local,
+                        (call_block, call_index),
+                        result_local,
+                    )
+                    .is_some_and(|(traced_root, traced_fields)| {
+                        traced_root == *root && traced_fields == *fields
                     })
-            });
-    if live_observation_bypasses {
-        guard_fail(
-            verifier,
-            row,
-            "a live length observation in the guarded predicate is not dominated \
-             by the selected-variant edge; the predicate can be entered without it",
-        );
-        return;
+                });
+            if !place_ok {
+                guard_fail(
+                    verifier,
+                    row,
+                    "a live length observation reads a different place than its \
+                     trusted operand",
+                );
+                return;
+            }
+        }
     }
 
     // The dispatched-on result may not be replaced after the
