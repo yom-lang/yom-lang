@@ -1,5 +1,6 @@
 {
-  "id":"F02-05A","phase":4,"required_phase_gate":"P3","status":"in_progress","owner":"Lead","review_required":true,
+  "id":"F02-05A","phase":4,"required_phase_gate":"P3","status":"testing","owner":"Lead","review_required":true,
+  "implementation":"206a5b15e00550b2ed21ed7a0488b7b584529a09 atop e585eb0, twelve authorized files. Both source routes, definition-time validation and MIR result correspondence.",
   "dispatch":"Compiler-builder resumed full implementation after confirmed checkpoint.",
   "checkpoint":"Clean e585eb0f15ee80dd6dc74fbd58f8e0a1229277a0, project_modules.rs test only on d86a65b, YomYNI01 config only. rbuild cargo test --locked -p yom-driver --test project_modules source_result_file_error -- --exact job 20270101T071710Z-c24cc5199858 failed as expected (101): E2024 relay.number at definition bytes 7..13. Expected native stdout 3 LF never reached.",
   "title":"End-to-end source result composition and checker-bound MIR payload verification",
