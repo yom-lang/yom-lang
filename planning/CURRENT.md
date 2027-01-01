@@ -67,7 +67,7 @@ and comparison passed, including both generic regressions, the matrix and
 the owner example in debug and release. Second independent review requested
 B1-1/B1-2 corrections: concrete composite operands and concrete
 ConversionError matching/construction in generic functions. Lead
-corrections `3158e5f` and test-only `25a48fa` are testing; full qualification
+corrections `3158e5f` and `447d002` are testing; full qualification
 and re-review pending.
 Still isolated until G1 and D12 are satisfied.
 Public binary file and byte operations follow F04/F05;
