@@ -14,8 +14,8 @@ scalar captures. Review requested changes to `1ca7167` on `ni/contract-observati
 verify entry integrity and live guarded observations independently of forged spans.
 The original 40 focused, 2,293 workspace and release tests plus
 [dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/53167863451) passed.
-Correction checkpoint `c514175` passed 49 focused tests; lint and
-ambiguous alias handling pending before requalification.
+Corrected `0e38686` passed Clippy and 51 focused tests including
+ambiguous alias rejection. Full qualification and fresh review pending.
 Base `447d002` with ADR-045 `dc16798`; G1 still gates landing.
 Owner deferred shorter error-handling syntax. Keep `match` and `?` unchanged.
 Owner approved a separate [EH-01](native/EH-01.json) comparison and
