@@ -112,9 +112,8 @@ fn probe(x: Result[A, B], y: Result[void, int]) -> int:
 fn source_result_nested_slots_and_user_enum() {
     let (_, user) = lower("enum Result:\n    Ok(int)\n    Err(int)\n");
     assert!(AggregateRow::from_results(&user).is_empty());
-    let (mut module, info) = lower(
-        "fn probe(x: Result[Result[int, bool], Result[bool, int]]) -> int:\n    return 1\n",
-    );
+    let (mut module, info) =
+        lower("fn probe(x: Result[Result[int, bool], Result[bool, int]]) -> int:\n    return 1\n");
     let facts = AggregateFacts::from_rows(AggregateRow::from_results(&info));
     verify(&module, &facts).unwrap();
     let outer = &mut module.enums[2];
