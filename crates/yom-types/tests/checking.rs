@@ -207,6 +207,17 @@ fn literal_range_errors_cover_signed_unsigned_and_negative_cases() {
 }
 
 #[test]
+fn string_ordering_concrete() {
+    expect_clean(concat!(
+        "fn main():\n",
+        "    let a: bool = \"a\" < \"b\"\n",
+        "    let b: bool = \"a\" <= \"b\"\n",
+        "    let c: bool = \"a\" > \"b\"\n",
+        "    let d: bool = \"a\" >= \"b\"\n",
+    ));
+}
+
+#[test]
 fn mismatch_and_invalid_operation_errors_are_reported() {
     expect_code(
         "fn main():\n    let x: int = true\n",
@@ -221,7 +232,7 @@ fn mismatch_and_invalid_operation_errors_are_reported() {
         DiagnosticCode::INVALID_OPERATION,
     );
     expect_code(
-        "fn main():\n    let x = \"a\" < \"b\"\n",
+        "fn main():\n    let x = true < false\n",
         DiagnosticCode::INVALID_OPERATION,
     );
     expect_code(
