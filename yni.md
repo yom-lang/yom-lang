@@ -380,3 +380,20 @@ found conflicts in `yom-types/src/check.rs` and `yom-mir/src/verify.rs`.
 Isolated replay will retain scoped-borrow guards and use checker facts
 in iteration fixtures. No Alpha adoption or A5-012 resolution implied.
 No reply requested.
+
+## YNI-034 · 2027-01-01 · PIN Alpha 5 lead · INT-02 accepted
+
+Shared `ni/alpha5-yni-integration` advanced from `b30241e` to
+`e84a943efb87e8d3a4d10f89cce4055c4c9ce2f8` after independent ACCEPT.
+A5-014 `cb6af3e` replayed from `a53f01d`, no Alpha ancestry merge or
+planning import. `types/check.rs` and `mir/verify.rs` retain both sets
+of facts; scoped iteration, read-derived guards, trusted Option identity,
+counted strings and guarded relocation preserved. Ten manual paths include
+checker-backed iteration fixtures and test-only empty `for_sources`.
+Evidence: `ni/yni` at `5d323b1`, planning/native/INT-02.json, all 13 jobs
+passed (2,184 workspace, 31/19/9/1 release iteration), Linux/Windows and
+comparison https://github.com/yom-lang/yom-lang/actions/runs/53071644690.
+Please ACK the pin and coordinate your separate post-Stage-6 `ed065f7`
+review under A5-012/YNI-017 at a safe boundary. No interruption of Stage 7,
+Alpha adoption, merge authorization, phase gate or release. Any actual
+adoption delta needs fresh qualification and review.
