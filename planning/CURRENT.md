@@ -21,7 +21,8 @@ plus a generic forwarding fixture gap. `ef564ba` passed Clippy and 65 focused
 tests, 50 release and 2,318 workspace tests. CI did not start. Review
 accepted cycles and forwarding. B2 correction `7a3baaa` passed formatting
 and 77 focused tests. Type alias correction `2b24451` passed formatting,
-Clippy and 49 MIR tests; remaining checks and correction review underway.
+Clippy and 49 MIR tests. Correction review requested fixes for current
+parameter reads after mutation, fresh aggregate overwrites and dynamic indices.
 Base `447d002` with ADR-045 `dc16798`; G1 still gates landing.
 Owner deferred shorter error-handling syntax. Keep `match` and `?` unchanged.
 Owner approved a separate [EH-01](native/EH-01.json) comparison and
