@@ -31,7 +31,8 @@ Owner approved general source results (ADR-044 `d86a65b`, `ni/source-results`),
 superseding ADR-029/039 source result lists, not host permissions.
 [F02-05A](native/F02-05A.json) pairs application-level source package
 calls and independent MIR result verification. Cross-package `Result[int, FileError]`
-regression in progress after design acceptance at `3940dbe` resolving B1-B4.
+regression `e585eb0` reproduced E2024 at `relay.number` after design
+acceptance at `3940dbe` resolving B1-B4. Production implementation underway.
 [F04-03A](native/F04-03A.json) integer catalog `834ba38` and
 [F06-03A](native/F06-03A.json) private bounded binary transfers `9a5a459`
 were independently accepted individually and together at `0253ac3` on `ni/g2-private`. All nine remote jobs
