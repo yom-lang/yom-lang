@@ -487,7 +487,7 @@ impl Verifier {
     /// every nested field/payload type is. Cycles and unknown symbols
     /// read as non-Copy here (the cycle and unknown-type checks reject
     /// those modules separately).
-    fn mir_copyable(&self, ty: Type) -> bool {
+    pub(super) fn mir_copyable(&self, ty: Type) -> bool {
         self.nominal.mir_copyable(ty)
     }
 
@@ -496,7 +496,7 @@ impl Verifier {
     /// payloads or collection arguments), cycle-safe. Nested resource
     /// storage is invalid MIR (ADR-021): descriptor cleanup cannot
     /// invoke nested hooks.
-    fn type_contains_resource(&self, ty: Type) -> bool {
+    pub(super) fn type_contains_resource(&self, ty: Type) -> bool {
         self.nominal.type_contains_resource(ty)
     }
 
@@ -510,14 +510,18 @@ impl Verifier {
     /// `Clone`/`Copy`/`clone(...)` instructions naming any
     /// Child-containing destination type are rejected whatever the
     /// stored copyable bits claim.
-    fn type_contains_child(&self, ty: Type) -> bool {
+    pub(super) fn type_contains_child(&self, ty: Type) -> bool {
         self.nominal.type_contains_child(ty)
     }
 
     /// Rejects recursive by-value cycles across structs and enums
     /// (including self-recursion and cross-kind cycles) with the
     /// established per-kind messages, in the established order.
-    fn validate_nominal_cycles(&mut self, structures: &[MirStruct], enumerations: &[MirEnum]) {
+    pub(super) fn validate_nominal_cycles(
+        &mut self,
+        structures: &[MirStruct],
+        enumerations: &[MirEnum],
+    ) {
         for error in self.nominal.cycle_diagnostics(structures, enumerations) {
             self.error_spanless(error);
         }
