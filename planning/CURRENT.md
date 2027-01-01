@@ -2,8 +2,10 @@
 
 **Unified lead:** The owner designated the current YNI lead to coordinate
 Alpha 5 and YNI priorities, assignments, integration and owner reporting.
-Alpha handoff requested under YNI-036. Preserve active assignments and
-workspace ownership until reconciled. `e84a943` is the qualified shared
+Alpha confirmed the handoff (YNI-036 / A5-017 / YNI-037). Future Alpha
+dispatch routes through this lead. Alpha is idle at `82e3188` with Stage 7
+accepted at `fdd4a07`; preserve checkout ownership and unrelated local edits.
+`e84a943` is the qualified shared
 compiler baseline, not Alpha adoption. Review and owner gates still apply.
 
 **Native priority on `ni/yni`:** New integrations paused for foundation work.
