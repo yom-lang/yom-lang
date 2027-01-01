@@ -9,6 +9,8 @@ accepted at `fdd4a07`; preserve checkout ownership and unrelated local edits.
 compiler baseline, not Alpha adoption. Review and owner gates still apply.
 
 **Native priority on `ni/yni`:** New integrations paused for foundation work.
+Owner approved [F05-04A](native/F05-04A.json) length observations and
+scalar captures. Isolated work from `447d002`; G1 still gates landing.
 Owner deferred shorter error-handling syntax. Keep `match` and `?` unchanged.
 Owner approved a separate [EH-01](native/EH-01.json) comparison and
 follow-up design workstream in `ni/error-handling` from Alpha `82e3188`.
