@@ -1,0 +1,298 @@
+import std.convert
+import std.env
+import std.fs
+import std.string
+import task_core
+
+fn usage():
+    print("Usage: task add TITLE PRIORITY | list | done ID | remove ID | search TEXT | stats")
+
+fn arg_at(args: Arguments, index: int) -> string:
+    match env.at(args, index):
+        case Option.Some(text):
+            return text
+        case Option.None:
+            return ""
+
+fn task_file_path() -> string:
+    match env.get("TASK_MANAGER_FILE"):
+        case Result.Ok(found):
+            match found:
+                case Option.Some(path):
+                    return path
+                case Option.None:
+                    return "tasks.csv"
+        case Result.Err(error):
+            return "tasks.csv"
+
+fn parse_id(text: string) -> Result[int, string]:
+    match convert.parse_int(text):
+        case Result.Ok(value):
+            if value < 1:
+                return Result.Err("Task ID must be a positive integer.")
+            return Result.Ok(value)
+        case Result.Err(error):
+            return Result.Err("Task ID must be a positive integer.")
+
+fn parse_priority(text: string) -> Result[int, string]:
+    match convert.parse_int(text):
+        case Result.Ok(value):
+            if value < 1 or value > 3:
+                return Result.Err("Priority must be an integer from 1 to 3.")
+            return Result.Ok(value)
+        case Result.Err(error):
+            return Result.Err("Priority must be an integer from 1 to 3.")
+
+fn check_title(title: string) -> Result[void, string]:
+    if string.is_empty(string.trim(title)):
+        return Result.Err("A task title is required.")
+    if string.contains(title, "\n"):
+        return Result.Err("A task title cannot contain a newline.")
+    return Result.Ok()
+
+fn load_into(path: string, mut tasks: List[task_core.Task]) -> Result[void, string]:
+    match fs.read_text(path):
+        case Result.Ok(text):
+            if not string.is_empty(text):
+                let records = string.count(text, "\n") + 1
+                for index in 0..records:
+                    match string.split_at(text, "\n", index):
+                        case Option.Some(record):
+                            let task = task_core.decode_task(record)?
+                            tasks.push(move task)
+                        case Option.None:
+                            return Result.Err("Invalid saved task file.")
+            return Result.Ok()
+        case Result.Err(error):
+            match error:
+                case FileError.NotFound:
+                    return Result.Ok()
+                case FileError.InvalidPath:
+                    return Result.Err("Invalid task file path.")
+                case FileError.PermissionDenied:
+                    return Result.Err("Cannot access the task file.")
+                case FileError.InvalidText:
+                    return Result.Err("Task file is not valid UTF-8 text.")
+                case FileError.TooLarge:
+                    return Result.Err("Task file is too large.")
+                case FileError.Io:
+                    return Result.Err("Could not read the task file.")
+
+fn save_tasks(path: string, tasks: List[task_core.Task]) -> Result[void, string]:
+    var content = ""
+    var first = true
+    for task in tasks:
+        if first:
+            content = task_core.encode_task(task)
+            first = false
+        else:
+            content = content + "\n" + task_core.encode_task(task)
+    match fs.write_text(path, content):
+        case Result.Ok():
+            return Result.Ok()
+        case Result.Err(error):
+            match error:
+                case FileError.InvalidPath:
+                    return Result.Err("Invalid task file path.")
+                case FileError.PermissionDenied:
+                    return Result.Err("Cannot access the task file.")
+                case FileError.TooLarge:
+                    return Result.Err("Task file is too large.")
+                case FileError.NotFound:
+                    return Result.Err("Could not write the task file.")
+                case FileError.InvalidText:
+                    return Result.Err("Could not write the task file.")
+                case FileError.Io:
+                    return Result.Err("Could not write the task file.")
+
+fn add_task(path: string, title: string, priority_text: string) -> Result[void, string]:
+    check_title(title)?
+    let priority = parse_priority(priority_text)?
+    var tasks: List[task_core.Task] = List()
+    load_into(path, mut tasks)?
+    let id = task_core.next_task_id(tasks)
+    let owned_title = clone(title)
+    let task = task_core.make_task(id, move owned_title, priority, false)
+    tasks.push(move task)
+    save_tasks(path, tasks)?
+    print("Added task " + to_string(id) + ".")
+    return Result.Ok()
+
+fn list_tasks(path: string) -> Result[void, string]:
+    var tasks: List[task_core.Task] = List()
+    load_into(path, mut tasks)?
+    let total = tasks.len()
+    let completed = task_core.completed_count(tasks)
+    if total == 0:
+        print("No tasks.")
+    else:
+        for task in tasks:
+            print(task_core.format_task(task))
+    print(to_string(total - completed) + " open, " + to_string(completed) + " done")
+    return Result.Ok()
+
+fn complete_task(path: string, id_text: string) -> Result[void, string]:
+    let id = parse_id(id_text)?
+    var tasks: List[task_core.Task] = List()
+    load_into(path, mut tasks)?
+    var found = false
+    var changed = false
+    for mut task in tasks:
+        if task.id == id:
+            found = true
+            if not task.done:
+                task.complete()
+                changed = true
+    if not found:
+        return Result.Err("Task " + to_string(id) + " not found.")
+    if not changed:
+        print("Task " + to_string(id) + " is already done.")
+        return Result.Ok()
+    save_tasks(path, tasks)?
+    print("Completed task " + to_string(id) + ".")
+    return Result.Ok()
+
+fn remove_task(path: string, id_text: string) -> Result[void, string]:
+    let id = parse_id(id_text)?
+    var tasks: List[task_core.Task] = List()
+    load_into(path, mut tasks)?
+    let index = task_core.task_index(tasks, id)
+    if index < 0:
+        return Result.Err("Task " + to_string(id) + " not found.")
+    match tasks.remove_at(index):
+        case Option.Some(removed):
+            print("Removed task " + to_string(removed.id) + ": " + removed.title)
+            save_tasks(path, tasks)?
+        case Option.None:
+            return Result.Err("Task " + to_string(id) + " not found.")
+    return Result.Ok()
+
+fn search_tasks(path: string, query: string) -> Result[void, string]:
+    let needle = string.trim(query)
+    if string.is_empty(needle):
+        return Result.Err("Search text is required.")
+    var tasks: List[task_core.Task] = List()
+    load_into(path, mut tasks)?
+    var matches = 0
+    for task in tasks:
+        if string.contains(task.title, needle):
+            print(task_core.format_task(task))
+            matches += 1
+    print(to_string(matches) + " match(es).")
+    return Result.Ok()
+
+fn stats_tasks(path: string) -> Result[void, string]:
+    var tasks: List[task_core.Task] = List()
+    load_into(path, mut tasks)?
+    let total = tasks.len()
+    let completed = task_core.completed_count(tasks)
+    print("Tasks: " + to_string(total) + " total, " + to_string(total - completed) + " open, " + to_string(completed) + " done")
+    var counts: Map[int, int] = Map[int, int]()
+    var unique_titles: Set[string] = Set[string]()
+    var unique_count = 0
+    for task in tasks:
+        var next = 1
+        match counts.get_copy(task.priority):
+            case Option.Some(current):
+                next = current + 1
+            case Option.None:
+                next = 1
+        match counts.insert(task.priority, next):
+            case Option.Some(previous):
+                let old_count = previous
+            case Option.None:
+                let inserted = 0
+        let key = clone(task.title)
+        if unique_titles.insert(move key):
+            unique_count += 1
+    for priority in 1..4:
+        match counts.get_copy(priority):
+            case Option.Some(count):
+                print("P" + to_string(priority) + ": " + to_string(count))
+            case Option.None:
+                print("P" + to_string(priority) + ": 0")
+    var key_sum = 0
+    for priority in counts:
+        key_sum += priority
+    print("Unique titles: " + to_string(unique_count))
+    print("Priority key sum: " + to_string(key_sum))
+    print("Highest priority: " + to_string(task_core.highest_priority(tasks)))
+    return Result.Ok()
+
+fn execute(args: Arguments, path: string) -> Result[void, string]:
+    let count = env.count(args)
+    if count == 0:
+        usage()
+        return Result.Ok()
+    let command = arg_at(args, 0)
+    if command == "add":
+        if count != 3:
+            usage()
+            return Result.Ok()
+        return add_task(path, arg_at(args, 1), arg_at(args, 2))
+    if command == "list":
+        if count != 1:
+            usage()
+            return Result.Ok()
+        return list_tasks(path)
+    if command == "done":
+        if count != 2:
+            usage()
+            return Result.Ok()
+        return complete_task(path, arg_at(args, 1))
+    if command == "remove":
+        if count != 2:
+            usage()
+            return Result.Ok()
+        return remove_task(path, arg_at(args, 1))
+    if command == "search":
+        if count != 2:
+            usage()
+            return Result.Ok()
+        return search_tasks(path, arg_at(args, 1))
+    if command == "stats":
+        if count != 1:
+            usage()
+            return Result.Ok()
+        return stats_tasks(path)
+    usage()
+    return Result.Ok()
+
+fn main():
+    match env.args():
+        case Result.Ok(args):
+            match execute(args, task_file_path()):
+                case Result.Ok():
+                    let finished = 0
+                case Result.Err(error):
+                    print(error)
+        case Result.Err(error):
+            print("Invalid argument text.")
+
+test "task_core round trip":
+    let title_text = "Ship \"v1\", carefully"
+    let task = task_core.make_task(2, move title_text, 3, true)
+    let line = task_core.encode_task(task)
+    assert line == "2,\"Ship \"\"v1\"\", carefully\",1,3"
+    match task_core.decode_task(line):
+        case Result.Ok(decoded):
+            assert decoded.id == 2
+            assert decoded.done
+            assert decoded.priority == 3
+            assert task_core.format_task(decoded) == "#2 [x] P3 Ship \"v1\", carefully"
+        case Result.Err(error):
+            assert false
+
+test "generic priority and collections":
+    var tasks: List[task_core.Task] = List()
+    let first_title = "First"
+    let first = task_core.make_task(1, move first_title, 1, false)
+    tasks.push(move first)
+    let second_title = "Second"
+    let second = task_core.make_task(4, move second_title, 3, true)
+    tasks.push(move second)
+    assert task_core.next_task_id(tasks) == 5
+    assert task_core.completed_count(tasks) == 1
+    assert task_core.highest_priority(tasks) == 3
+    assert task_core.task_index(tasks, 4) == 1
+    assert task_core.task_index(tasks, 9) == -1

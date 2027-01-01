@@ -1,0 +1,116 @@
+import std.convert
+import std.csv
+import std.string
+
+pub struct Task:
+    id: int
+    title: string
+    done: bool
+    priority: int
+    invariant self.id > 0
+    invariant self.priority >= 1
+    invariant self.priority <= 3
+    pub fn complete(mut self):
+        self.done = true
+
+pub trait Prioritized:
+    fn priority_weight(self) -> int
+        ensures result >= 1
+        ensures result <= 3
+
+impl Prioritized for Task:
+    fn priority_weight(self) -> int:
+        return self.priority
+
+impl Display for Task:
+    fn to_text(self) -> string:
+        if self.done:
+            return "#" + to_string(self.id) + " [x] P" + to_string(self.priority) + " " + self.title
+        return "#" + to_string(self.id) + " [ ] P" + to_string(self.priority) + " " + self.title
+
+pub fn make_task(id: int, take title: string, priority: int, done: bool) -> Task:
+    requires id > 0
+    requires priority >= 1
+    requires priority <= 3
+    return Task { id: id, title: title, done: done, priority: priority }
+
+pub fn format_task(task: Task) -> string:
+    return to_string(task)
+
+pub fn next_task_id(tasks: List[Task]) -> int:
+    ensures result > 0
+    var next = 1
+    for task in tasks:
+        if task.id >= next:
+            next = task.id + 1
+    return next
+
+pub fn task_index(tasks: List[Task], id: int) -> int:
+    ensures result >= -1
+    var index = 0
+    var found = -1
+    for task in tasks:
+        if task.id == id:
+            found = index
+        index += 1
+    return found
+
+pub fn completed_count(tasks: List[Task]) -> int:
+    ensures result >= 0
+    var total = 0
+    for task in tasks:
+        if task.done:
+            total += 1
+    return total
+
+pub fn highest_priority[T: Prioritized](items: List[T]) -> int:
+    ensures result >= 0
+    var best = 0
+    for item in items:
+        let weight = item.priority_weight()
+        if weight > best:
+            best = weight
+    return best
+
+pub fn encode_task(task: Task) -> string:
+    let title = csv.quote_field(task.title)
+    if task.done:
+        return to_string(task.id) + "," + title + ",1," + to_string(task.priority)
+    return to_string(task.id) + "," + title + ",0," + to_string(task.priority)
+
+fn required_field(record: string, index: int) -> Result[string, string]:
+    match csv.field_at(record, index):
+        case Option.Some(text):
+            return Result.Ok(text)
+        case Option.None:
+            return Result.Err("Invalid saved task file.")
+
+fn parse_int_field(record: string, index: int) -> Result[int, string]:
+    let text = required_field(record, index)?
+    match convert.parse_int(text):
+        case Result.Ok(value):
+            return Result.Ok(value)
+        case Result.Err(error):
+            return Result.Err("Invalid saved task file.")
+
+pub fn decode_task(record: string) -> Result[Task, string]:
+    match csv.field_count(record):
+        case Option.Some(count):
+            if count != 4:
+                return Result.Err("Invalid saved task file.")
+        case Option.None:
+            return Result.Err("Invalid saved task file.")
+    let id = parse_int_field(record, 0)?
+    let title = required_field(record, 1)?
+    if string.is_empty(string.trim(title)):
+        return Result.Err("Invalid saved task file.")
+    let flag = required_field(record, 2)?
+    var done = false
+    if flag == "1":
+        done = true
+    else if flag != "0":
+        return Result.Err("Invalid saved task file.")
+    let priority = parse_int_field(record, 3)?
+    if id < 1 or priority < 1 or priority > 3:
+        return Result.Err("Invalid saved task file.")
+    return Result.Ok(make_task(id, move title, priority, done))

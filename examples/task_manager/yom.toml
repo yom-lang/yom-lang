@@ -1,0 +1,9 @@
+schema_version = 1
+
+[package]
+name = "task_manager"
+version = "0.1.0"
+entry = "src/main.yom"
+
+[dependencies]
+task_core = { path = "task_core" }

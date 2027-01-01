@@ -2097,6 +2097,110 @@ mod collection_project_tests {
     }
 }
 
+#[cfg(test)]
+mod task_manager_acceptance_tests {
+    use super::*;
+    use std::ffi::OsString;
+    use yom_mir::{ExecutionOutcome, Interpreter};
+
+    #[test]
+    fn task_manager_application_runs_in_interpreter() {
+        let main =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/task_manager/src/main.yom");
+        let analysis = analyze_path(&main);
+        assert!(!analysis.internal, "{:?}", analysis.diagnostics);
+        assert!(
+            !analysis
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == Severity::Error),
+            "{:?}",
+            analysis.diagnostics
+        );
+        let verified = analysis.verified.expect("verified MIR");
+        let root = std::env::temp_dir().join(format!(
+            "yom-task-manager-interpreter-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let store = root.join("雪 tasks.csv");
+        let environment = [(
+            OsString::from("TASK_MANAGER_FILE"),
+            store.as_os_str().to_owned(),
+        )];
+        let run = |args: &[&str]| {
+            let arguments: Vec<OsString> = args.iter().map(OsString::from).collect();
+            let result =
+                Interpreter::new().run_main_with_environment(&verified, &arguments, &environment);
+            assert_eq!(
+                result.outcome,
+                ExecutionOutcome::Exited { code: 0 },
+                "{args:?}: {result:?}"
+            );
+            assert!(result.stderr.is_empty(), "{args:?}: {result:?}");
+            result.stdout
+        };
+
+        assert_eq!(run(&["list"]), "No tasks.\n0 open, 0 done\n");
+        assert!(!store.exists());
+        assert_eq!(run(&["add", "Write release notes", "2"]), "Added task 1.\n");
+        assert_eq!(
+            run(&["add", "Ship \"v1\", carefully", "3"]),
+            "Added task 2.\n"
+        );
+        assert_eq!(run(&["add", "Buy milk", "1"]), "Added task 3.\n");
+        assert_eq!(
+            fs::read_to_string(&store).unwrap(),
+            "1,Write release notes,0,2\n2,\"Ship \"\"v1\"\", carefully\",0,3\n3,Buy milk,0,1"
+        );
+        assert_eq!(run(&["done", "2"]), "Completed task 2.\n");
+        assert_eq!(
+            run(&["list"]),
+            concat!(
+                "#1 [ ] P2 Write release notes\n",
+                "#2 [x] P3 Ship \"v1\", carefully\n",
+                "#3 [ ] P1 Buy milk\n",
+                "2 open, 1 done\n"
+            )
+        );
+        assert_eq!(
+            run(&["stats"]),
+            concat!(
+                "Tasks: 3 total, 2 open, 1 done\n",
+                "P1: 1\n",
+                "P2: 1\n",
+                "P3: 1\n",
+                "Unique titles: 3\n",
+                "Priority key sum: 6\n",
+                "Highest priority: 3\n"
+            )
+        );
+        assert_eq!(
+            run(&["search", "Ship"]),
+            "#2 [x] P3 Ship \"v1\", carefully\n1 match(es).\n"
+        );
+        assert_eq!(
+            run(&["remove", "1"]),
+            "Removed task 1: Write release notes\n"
+        );
+        assert_eq!(run(&["done", "99"]), "Task 99 not found.\n");
+        assert_eq!(
+            run(&["list"]),
+            concat!(
+                "#2 [x] P3 Ship \"v1\", carefully\n",
+                "#3 [ ] P1 Buy milk\n",
+                "1 open, 1 done\n"
+            )
+        );
+        assert_eq!(
+            run(&["unknown"]),
+            "Usage: task add TITLE PRIORITY | list | done ID | remove ID | search TEXT | stats\n"
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     use super::windows_output_alias_diagnostic_with;
