@@ -1,5 +1,5 @@
 {
-  "id":"INT-03","title":"Adopt the qualified shared compiler and native planning records on dx/alpha5","phase":4,"required_phase_gate":"P3","owner":"Lead","status":"ready","review_required":true,
+  "id":"INT-03","title":"Adopt the qualified shared compiler and native planning records on dx/alpha5","phase":4,"required_phase_gate":"P3","owner":"Lead","status":"in_progress","review_required":true,
   "design":"Independent ACCEPT at 52d38d33. All five dependencies completed, P3 approved. Include subsequent df88dbee F05-04A isolated acceptance metadata only, not the gated compiler delta.",
   "authorization":"Owner approved INT-03 unification before F06. Supplemental integration order only. P3 approved. Do not approve P4, release, G1, or change semantics.",
   "dependencies":["INT-01","INT-02","F02-03B","F04-04A","EH-01"],
