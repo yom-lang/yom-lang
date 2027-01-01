@@ -9,12 +9,19 @@ accepted at `fdd4a07`; preserve checkout ownership and unrelated local edits.
 compiler baseline, not Alpha adoption. Review and owner gates still apply.
 
 **Native priority on `ni/yni`:** New integrations paused for foundation work.
+Owner approved [STR-02](native/STR-02.json) direct counted string ordering;
+ADR-042 is on `ni/str-02` at `6e98582`. Design review pending. The
+[parallel references](native/foundation/reference-wave.md) for integer
+ranges, byte/file controls and structured results are separate from public
+runtime adoption.
 Owner authorized six parallel workstreams with balanced agent allocation.
 Thirty-three bounded foundation assignments completed, not thirty-three capabilities.
 [F03-05A](native/F03-05A.json) is testing `33ceeb9` after independent design ACCEPT on
 the accepted `e84a943` baseline. Replace recursive MIR metadata walks for
 Copy, resource and Child containment and cycle checks. Test-only `f1f03cb`
 reproduced stack overflow on a valid 8,192-declaration chain on YomYNI01.
+All 11 candidate rbuild jobs passed, including 2,190 workspace tests and
+the same chain in debug and release. CI and independent acceptance pending.
 Alpha acknowledged the integration pin (A5-015); A5-016 reports Stage 7
 application acceptance without a production compiler delta.
 [Parallel preparation](native/foundation/value-wave.md) accepted from
