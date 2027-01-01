@@ -17,9 +17,8 @@ The original 40 focused, 2,293 workspace and release tests plus
 Corrected `0e38686` passed 51 focused tests, 2,304 workspace tests,
 release checks and [dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/53178382918).
 Review returned cycle, predicate dependency and computed operand findings
-plus a generic forwarding fixture gap. `70724f1` fixed the two Rust patterns
-but failed remote compilation on an `f32` dereference. Builder correcting
-and running focused remote tests before correction review.
+plus a generic forwarding fixture gap. `ef564ba` passed Clippy and 65 focused
+tests. Same-reviewer correction review and remaining qualification underway.
 Base `447d002` with ADR-045 `dc16798`; G1 still gates landing.
 Owner deferred shorter error-handling syntax. Keep `match` and `?` unchanged.
 Owner approved a separate [EH-01](native/EH-01.json) comparison and
