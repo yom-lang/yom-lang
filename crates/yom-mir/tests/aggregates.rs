@@ -50,6 +50,32 @@ fn mismatch(kind: &str, symbol: SymbolId, name: &str) -> Diagnostic {
 }
 
 #[test]
+fn direct_signature_same_layout() {
+    let (original, _) = lower(
+        "struct A:
+    value: int
+struct B:
+    value: int
+fn inspect(x: A) -> int:
+    return 7
+",
+    );
+    let a = &original.structs[0];
+    let b = &original.structs[1];
+    assert_ne!(a.symbol, b.symbol);
+    assert_eq!(a.layout, b.layout);
+    verify_module(&original).unwrap();
+
+    // Neither a caller nor the body constrains the unused parameter.
+    let mut changed = original.clone();
+    let inspect = &mut changed.functions[0];
+    let x = &mut inspect.locals[inspect.params[0].index()];
+    assert_eq!(x.ty, Type::Struct(a.symbol));
+    x.ty = Type::Struct(b.symbol);
+    verify_module(&changed).expect("a same-layout substitution is structurally legal");
+}
+
+#[test]
 fn source_result_unused_shells_bind_both_nominal_slots() {
     let (mut original, info) = lower(
         "struct A:
