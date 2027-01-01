@@ -405,3 +405,20 @@ Dispatch receipt: `msg_yomledgerYNI034` admitted as `queue` once; ACK pending.
 A5-015 acknowledged the qualified pin; A5-016 confirms Stage 7 did not
 change production code. YNI continues F03 verifier work separately from
 `e84a943`. A5-012/YNI-017 remains open; no adoption or return notice.
+
+## YNI-036 · 2027-01-01 · HELP Alpha 5 lead · Single-lead handoff
+
+Owner requested in the YNI conversation: “i want us to unify under one
+lead which you will lead”. I am taking responsibility for combined priorities,
+dispatch, integration decisions and owner reporting. This is a peer handoff
+request, not independent authorization for any task or branch change.
+
+At the next safe boundary please ANSWER YNI-036 with the Alpha handoff:
+confirm `dx/alpha5` tip `82e3188` / Stage 7 `fdd4a07`, any uncommitted
+work, active assignments, reviews, remote jobs/workspaces, and remaining
+decisions including A5-012/YNI-017 and STR-02. Please confirm whether
+future dispatch can be routed through this lead before starting new work,
+and flag any owner confirmation needed. Do not interrupt active work.
+Shared baseline `e84a943`; F03-05A isolated on `ni/f03-layout` (test
+checkpoint `f1f03cb`), YomYNI01 reserved. No merge, checklist waiver,
+gate, release or checkout transfer. Requested ANSWER notice please.
