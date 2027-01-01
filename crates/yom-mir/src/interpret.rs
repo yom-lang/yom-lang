@@ -12,6 +12,7 @@ mod process;
 use std::collections::HashMap;
 use std::ffi::OsString;
 
+use yom_diagnostics::DiagnosticCode;
 use yom_hir::{CallTarget, ParamMode, UnaryOp};
 use yom_resolve::SymbolId;
 use yom_source::SourceSpan;
@@ -176,6 +177,24 @@ impl Interpreter {
         arguments: &[OsString],
         environment: &[(OsString, OsString)],
     ) -> (ExecutionResult, Option<ContractDetail>) {
+        // ADR-034: native foreign calls are unsupported here. The
+        // module-wide preflight runs before any instruction (and
+        // before entry-point lookup), so no stub value is produced
+        // and no provider is ever invoked.
+        if let Some(span) = first_foreign_call_span(module.module()) {
+            return (
+                ExecutionResult {
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    outcome: ExecutionOutcome::Unsupported {
+                        code: DiagnosticCode::UNSUPPORTED_EXECUTION,
+                        message: FOREIGN_UNSUPPORTED_MESSAGE.to_owned(),
+                        span: Some(span),
+                    },
+                },
+                None,
+            );
+        }
         /// Adapts the caller's borrowed reader to the runner's owned box.
         struct Borrowed<'x>(&'x mut (dyn std::io::Read + 'x));
 
@@ -248,6 +267,18 @@ impl Interpreter {
     /// Executes the test body at `test_index` in source order on verified MIR.
     pub fn run_test(&self, module: &VerifiedMir, test_index: usize) -> ExecutionResult {
         let module = module.module();
+        // ADR-034 module-wide preflight, as for `main` above.
+        if let Some(span) = first_foreign_call_span(module) {
+            return ExecutionResult {
+                stdout: String::new(),
+                stderr: String::new(),
+                outcome: ExecutionOutcome::Unsupported {
+                    code: DiagnosticCode::UNSUPPORTED_EXECUTION,
+                    message: FOREIGN_UNSUPPORTED_MESSAGE.to_owned(),
+                    span: Some(span),
+                },
+            };
+        }
         let Some(test) = module.tests.get(test_index) else {
             return ExecutionResult {
                 stdout: String::new(),
@@ -323,6 +354,20 @@ pub enum ExecutionOutcome {
     },
     /// The requested entry function or test does not exist.
     InvalidEntry(String),
+    /// Execution is unsupported on this path (ADR-034): a native
+    /// foreign call was found by the module preflight (or,
+    /// defensively, during dispatch). This corresponds to
+    /// `DiagnosticCode::UNSUPPORTED_EXECUTION` (`E0003`); no stub
+    /// value is produced and no provider is invoked.
+    Unsupported {
+        /// Stable diagnostic code, always
+        /// [`DiagnosticCode::UNSUPPORTED_EXECUTION`] (`E0003`).
+        code: DiagnosticCode,
+        /// Fixed unsupported-execution message.
+        message: String,
+        /// Span of the first foreign call instruction, when known.
+        span: Option<SourceSpan>,
+    },
     /// The verified MIR was internally inconsistent, violating verifier
     /// assumptions.
     InternalError(String),
@@ -774,7 +819,7 @@ const MAX_LINE_PAYLOAD: usize = 65_536;
 /// failure, including during drain, is `Io`; length is judged before
 /// encoding, so an over-long or excess line is `LineTooLong` even if
 /// its bytes are also malformed, and a completed in-limit line with
-/// malformed UTF-8 or an embedded NUL is `InvalidText`.
+/// malformed UTF-8 is `InvalidText`; U+0000 is ordinary data.
 fn read_line_from(reader: &mut dyn std::io::Read) -> Result<String, usize> {
     const END_OF_INPUT: usize = 0;
     const IO: usize = 1;
@@ -787,7 +832,7 @@ fn read_line_from(reader: &mut dyn std::io::Read) -> Result<String, usize> {
     let mut byte = [0u8; 1];
     let finish = |payload: &[u8]| -> Result<String, usize> {
         match std::str::from_utf8(payload) {
-            Ok(text) if !payload.contains(&0) => Ok(text.to_owned()),
+            Ok(text) => Ok(text.to_owned()),
             _ => Err(INVALID_TEXT),
         }
     };
@@ -827,6 +872,48 @@ fn read_line_from(reader: &mut dyn std::io::Read) -> Result<String, usize> {
     }
 }
 
+/// Fixed message for interpreter-unsupported native foreign calls
+/// (ADR-034; `DiagnosticCode::UNSUPPORTED_EXECUTION`, `E0003`).
+const FOREIGN_UNSUPPORTED_MESSAGE: &str =
+    "native foreign calls are not supported by the interpreter";
+
+/// Returns the span of the first `CallTarget::Foreign` call
+/// instruction in module function order, then test order (ADR-034
+/// interpreter preflight; the span is the call instruction's span).
+fn first_foreign_call_span(module: &MirModule) -> Option<SourceSpan> {
+    for function in &module.functions {
+        for block in &function.blocks {
+            for instruction in &block.instructions {
+                if matches!(
+                    instruction.kind,
+                    InstructionKind::Call {
+                        target: CallTarget::Foreign(_),
+                        ..
+                    }
+                ) {
+                    return Some(instruction.span);
+                }
+            }
+        }
+    }
+    for test in &module.tests {
+        for block in &test.function.blocks {
+            for instruction in &block.instructions {
+                if matches!(
+                    instruction.kind,
+                    InstructionKind::Call {
+                        target: CallTarget::Foreign(_),
+                        ..
+                    }
+                ) {
+                    return Some(instruction.span);
+                }
+            }
+        }
+    }
+    None
+}
+
 #[derive(Debug)]
 enum RunError {
     Trap {
@@ -835,6 +922,11 @@ enum RunError {
     },
     StepLimit,
     RecursionLimit,
+    Unsupported {
+        code: DiagnosticCode,
+        message: String,
+        span: Option<SourceSpan>,
+    },
     Internal(String),
 }
 
@@ -845,6 +937,15 @@ impl RunError {
             Self::StepLimit => ExecutionOutcome::StepLimitExceeded { limit: step_limit },
             Self::RecursionLimit => ExecutionOutcome::RecursionLimitExceeded {
                 limit: recursion_limit,
+            },
+            Self::Unsupported {
+                code,
+                message,
+                span,
+            } => ExecutionOutcome::Unsupported {
+                code,
+                message,
+                span,
             },
             Self::Internal(message) => ExecutionOutcome::InternalError(message),
         }
@@ -3532,6 +3633,61 @@ impl<'a, 'i> Runner<'a, 'i> {
             } => {
                 self.exec_iter_write_back(locals, *value, *root, *slot, *source, span)?;
             }
+            InstructionKind::Convert {
+                destination,
+                mode,
+                operand,
+                dest,
+                ..
+            } => {
+                let value = match self.read_operand(locals, &Operand::Local(*operand))? {
+                    Value::Int(n) => i128::from(n),
+                    Value::Uint(n) => i128::from(n),
+                    _ => return Err(RunError::Internal("noninteger conversion operand".into())),
+                };
+                let (min, max) = destination
+                    .integer_range()
+                    .ok_or_else(|| RunError::Internal("noninteger destination".into()))?;
+                let converted = (min..=max).contains(&value).then(|| {
+                    if destination.is_signed_integer() {
+                        Value::Int(value as i64)
+                    } else {
+                        Value::Uint(value as u64)
+                    }
+                });
+                let result = if *mode == yom_types::ConversionMode::Total {
+                    converted
+                        .ok_or_else(|| RunError::Internal("invalid total conversion".into()))?
+                } else {
+                    let Type::Enum(ty) = function.locals[dest.index()].ty else {
+                        return Err(RunError::Internal("missing conversion result".into()));
+                    };
+                    let (variant_index, payload) = if let Some(n) = converted {
+                        (0, n)
+                    } else {
+                        let shell = self
+                            .module
+                            .enums
+                            .iter()
+                            .find(|e| e.symbol == ty)
+                            .ok_or_else(|| RunError::Internal("missing result shell".into()))?;
+                        let Type::Enum(error) = shell.variants[1].payload[0].ty else {
+                            return Err(RunError::Internal("missing conversion error".into()));
+                        };
+                        let id = self.allocate(HeapObject::Enum {
+                            variant_index: 0,
+                            fields: vec![],
+                        });
+                        (1, Value::Enum { id, ty: error })
+                    };
+                    let id = self.allocate(HeapObject::Enum {
+                        variant_index,
+                        fields: vec![payload],
+                    });
+                    Value::Enum { id, ty }
+                };
+                Self::write_local(locals, *dest, result)?;
+            }
             InstructionKind::Unary { dest, op, operand } => {
                 let value = self.read_operand(locals, operand)?;
                 let dest_ty = function
@@ -3620,6 +3776,13 @@ impl<'a, 'i> Runner<'a, 'i> {
                         self.stdout.push_str(&text);
                         self.stdout.push('\n');
                     }
+                    CallTarget::Foreign(_) => {
+                        return Err(RunError::Unsupported {
+                            code: DiagnosticCode::UNSUPPORTED_EXECUTION,
+                            message: FOREIGN_UNSUPPORTED_MESSAGE.to_owned(),
+                            span: Some(span),
+                        });
+                    }
                     CallTarget::Function(_) => unreachable!("handled by exec_instruction"),
                     CallTarget::DiscardResult => {
                         // Acknowledgement only (ADR-019): the argument
@@ -3631,6 +3794,9 @@ impl<'a, 'i> Runner<'a, 'i> {
                     CallTarget::AssertEqInt | CallTarget::AssertNeInt => {
                         let not_equal = matches!(*target, CallTarget::AssertNeInt);
                         self.exec_testing_assertion(&values, span, not_equal)?;
+                    }
+                    CallTarget::Convert(_) => {
+                        return Err(RunError::Internal("unlowered conversion".into()));
                     }
                     CallTarget::Clone => {
                         // Clone is emitted as InstructionKind::Clone by the
@@ -6604,11 +6770,7 @@ impl<'a, 'i> Runner<'a, 'i> {
         let Some(HeapObject::Buffer { bytes, .. }) = self.heap.get(id) else {
             return Err(RunError::Internal("invalid buffer handle".to_owned()));
         };
-        let text = std::str::from_utf8(bytes)
-            .ok()
-            .filter(|s| !s.contains('\0'))
-            .unwrap_or_default()
-            .to_owned();
+        let text = std::str::from_utf8(bytes).unwrap_or_default().to_owned();
         let id = self.allocate(HeapObject::String(text));
         if let Some(dest) = dest {
             Self::write_local(locals, dest, Value::String(id))?;
@@ -10029,7 +10191,6 @@ mod tests {
             ("{}x", 1, 2),
             ("{\"a\":1,\"a\":2}", 2, 7),
             ("\"\\uD800\"", 3, 1),
-            ("\"\\u0000\"", 5, 1),
             (deep.as_str(), 4, 64),
         ];
         for (text, tag, offset) in cases {

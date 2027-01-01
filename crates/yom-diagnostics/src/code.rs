@@ -12,6 +12,7 @@ use std::fmt;
 /// |---|---|---|
 /// | `E0001` | [`UNIMPLEMENTED_COMMAND`](Self::UNIMPLEMENTED_COMMAND) | Recognized CLI command not implemented in this compiler build |
 /// | `E0002` | [`INVALID_CLI_USAGE`](Self::INVALID_CLI_USAGE) | Invalid command-line invocation |
+/// | `E0003` | [`UNSUPPORTED_EXECUTION`](Self::UNSUPPORTED_EXECUTION) | Execution path cannot run this construct (interpreter foreign calls) |
 /// | `E0100` | [`SOURCE_NOT_FOUND`](Self::SOURCE_NOT_FOUND) | Source file does not exist |
 /// | `E0101` | [`SOURCE_READ_FAILED`](Self::SOURCE_READ_FAILED) | Source file could not be read |
 /// | `E0102` | [`SOURCE_INVALID_UTF8`](Self::SOURCE_INVALID_UTF8) | Source file is not valid UTF-8 |
@@ -29,6 +30,9 @@ impl DiagnosticCode {
     pub const UNIMPLEMENTED_COMMAND: Self = Self::new("E0001");
     /// Invalid command-line invocation (unknown command, option or argument).
     pub const INVALID_CLI_USAGE: Self = Self::new("E0002");
+    /// Execution cannot run this construct on this path (for example a
+    /// native foreign call in the reference interpreter, ADR-034).
+    pub const UNSUPPORTED_EXECUTION: Self = Self::new("E0003");
     /// Source file does not exist.
     pub const SOURCE_NOT_FOUND: Self = Self::new("E0100");
     /// Source file exists but could not be read.

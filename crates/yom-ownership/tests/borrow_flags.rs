@@ -7,10 +7,11 @@
 
 use yom_diagnostics::DiagnosticCode;
 use yom_mir::{
-    BasicBlock, BlockId, CallTarget, ConstValue, Instruction, InstructionKind, LocalId, MirField,
-    MirFunction, MirLocal, MirModule, MirStruct, Operand, ParamMode, Terminator, TerminatorKind,
+    BasicBlock, BlockId, CallTarget, ConstValue, Instruction, InstructionKind, LocalId, MirEnum,
+    MirEnumField, MirField, MirFunction, MirLocal, MirModule, MirStruct, MirVariant, Operand,
+    ParamMode, Terminator, TerminatorKind,
 };
-use yom_ownership::validate_module;
+use yom_ownership::{validate_module, validate_result_handling};
 use yom_resolve::SymbolId;
 use yom_source::{SourceId, SourceSpan};
 use yom_types::{Layout, Primitive, Type};
@@ -366,6 +367,87 @@ fn valid_guard_pruning_still_skips_the_retired_drop() {
     // prunes the guarded drop, exactly as valid lowering emits.
     let clean = validate_module(&guarded_drop_module("$flag_0"));
     assert!(clean.is_empty(), "expected no diagnostics, got {clean:?}");
+}
+
+#[test]
+fn foreign_call_reads_its_string_argument_and_allows_reuse() {
+    // ADR-034: a foreign call reads its single string argument for
+    // the call only, so the borrowed local stays live afterwards;
+    // its Result destination is discharged by `discard_result`.
+    let result_symbol = SymbolId::from_index(77);
+    let mut module = module_with(
+        func(
+            "main",
+            MAIN_SYM,
+            Vec::new(),
+            vec![
+                loc(string_ty(), "input"),
+                loc(Type::Enum(result_symbol), "result"),
+            ],
+            vec![block(
+                vec![
+                    make_string(0),
+                    instr(InstructionKind::Borrow {
+                        arg_index: 0,
+                        local: lid(0),
+                    }),
+                    instr(InstructionKind::Call {
+                        dest: Some(lid(1)),
+                        target: CallTarget::Foreign(sp()),
+                        args: vec![Operand::Local(lid(0))],
+                    }),
+                    instr(InstructionKind::EndBorrow {
+                        arg_index: 0,
+                        local: lid(0),
+                    }),
+                    instr(InstructionKind::Call {
+                        dest: None,
+                        target: CallTarget::DiscardResult,
+                        args: vec![Operand::Local(lid(1))],
+                    }),
+                    print_instr(lid(0)),
+                ],
+                ret_none(),
+            )],
+        ),
+        Vec::new(),
+    );
+    module.enums.push(MirEnum {
+        symbol: result_symbol,
+        name: "Result[int, int]".to_owned(),
+        variants: vec![
+            MirVariant {
+                name: "Ok".to_owned(),
+                discriminant: 0,
+                payload: vec![MirEnumField {
+                    ty: Type::int(),
+                    offset: 8,
+                }],
+            },
+            MirVariant {
+                name: "Err".to_owned(),
+                discriminant: 1,
+                payload: vec![MirEnumField {
+                    ty: Type::int(),
+                    offset: 8,
+                }],
+            },
+        ],
+        copyable: true,
+        payload_offset: 8,
+        layout: Layout { size: 16, align: 8 },
+    });
+
+    let ownership = validate_module(&module);
+    assert!(
+        ownership.is_empty(),
+        "expected no ownership diagnostics, got {ownership:?}"
+    );
+    let handling = validate_result_handling(&module);
+    assert!(
+        handling.is_empty(),
+        "expected no result-handling diagnostics, got {handling:?}"
+    );
 }
 
 #[test]

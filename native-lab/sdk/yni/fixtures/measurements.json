@@ -1,0 +1,13 @@
+{
+  "schema": 2,
+  "abi_major": 1,
+  "package": "measurements",
+  "ownership": "read_call_only",
+  "panic": "abort",
+  "exports": {
+    "offset": {"symbol": "yni_measurements_v1_offset", "profile": ["string"]},
+    "mix": {"symbol": "yni_measurements_v1_mix", "profile": ["int", "string", "int", "string"]},
+    "status": {"symbol": "yni_measurements_v1_status", "profile": ["int"]},
+    "out": {"symbol": "yni_measurements_v1_out", "profile": ["int"]}
+  }
+}

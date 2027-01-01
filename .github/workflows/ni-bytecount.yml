@@ -1,0 +1,48 @@
+name: Native adapters and binding SDK
+
+on:
+  push:
+    branches: [ni/phase4]
+    paths:
+      - native-lab/bytecount/**
+      - native-lab/sdk/**
+      - native-lab/sqlite/**
+      - native-lab/distribution/**
+      - .github/workflows/ni-bytecount.yml
+
+permissions:
+  contents: read
+
+jobs:
+  bindings:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check both providers with MSVC x64
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          python native-lab/sdk/check.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python native-lab/sqlite/check.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python native-lab/distribution/check.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check both providers with GNU x64
+        if: runner.os == 'Linux'
+        run: |
+          python3 native-lab/sdk/check.py
+          python3 native-lab/sqlite/check.py
+          python3 native-lab/distribution/check.py

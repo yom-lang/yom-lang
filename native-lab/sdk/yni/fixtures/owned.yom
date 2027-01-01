@@ -1,0 +1,67 @@
+import owned
+
+fn forward(s: string) -> Result[string, int]:
+    return owned.text(s)
+
+fn check_error(op: int, s: string, b: buffer, expected: int):
+    match owned.probe(op, s, b, -7):
+        case Result.Ok(value):
+            print("unexpected success")
+        case Result.Err(code):
+            assert code == expected
+
+fn exercise():
+    let s = "a\0é"
+    let b = buffer_new()
+    match owned.echo(b):
+        case Result.Ok(empty):
+            assert buffer_len(empty) == 0
+        case Result.Err(code):
+            print(code)
+    buffer_push(b, 255)
+    buffer_push(b, 0)
+    buffer_push(b, 128)
+    buffer_push(b, 1)
+    match owned.echo(b):
+        case Result.Ok(data):
+            assert buffer_len(data) == 4
+            assert buffer_get(data, 0) == 255
+            assert buffer_get(data, 1) == 0
+            assert buffer_get(data, 2) == 128
+            assert buffer_get(data, 3) == 1
+        case Result.Err(code):
+            print(code)
+    match forward(s):
+        case Result.Ok(value):
+            assert value == s
+        case Result.Err(code):
+            print(code)
+    match forward(""):
+        case Result.Ok(value):
+            assert value == ""
+        case Result.Err(code):
+            print(code)
+    match forward("12345"):
+        case Result.Ok(value):
+            print("unexpected success")
+        case Result.Err(code):
+            assert code == 2
+    check_error(1, s, b, 3)
+    check_error(2, s, b, 3)
+    check_error(3, s, b, 3)
+    check_error(4, s, b, 1)
+    check_error(5, s, b, 3)
+    match owned.probe(0, s, b, -7):
+        case Result.Ok(value):
+            assert value == "a\0é"
+        case Result.Err(code):
+            print(code)
+    assert buffer_get(b, 0) == 255
+    assert string_len(s) == 4
+    let unused = owned.echo(b)
+    discard_result(unused)
+
+fn main():
+    let base = live_allocations()
+    exercise()
+    print(live_allocations() - base)

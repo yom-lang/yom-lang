@@ -1,0 +1,11 @@
+{
+  "schema": 3,
+  "abi_major": 1,
+  "package": "http",
+  "ownership": "read_call_only",
+  "panic": "abort",
+  "exports": {
+    "get": {"symbol": "yni3_http_v1_get", "profile": ["string"], "result": "string", "capacity": 65536},
+    "get_bytes": {"symbol": "yni3_http_v1_get_bytes", "profile": ["string"], "result": "buffer", "capacity": 65536}
+  }
+}

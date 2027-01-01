@@ -1,0 +1,30 @@
+{
+  "id": "NI-01",
+  "phase": 4,
+  "title": "Standalone C and Rust adapter boundary",
+  "status": "completed",
+  "required_phase_gate": "P3",
+  "dependencies": [],
+  "specifications": ["docs/ADR-033.md", "docs/INTEROP.md", "planning/native-integration.md"],
+  "parallel_scope": "Independent interface review first. Implement only the isolated ABI fixture after interface approval.",
+  "allowed_files": ["native-lab/bytecount/**", "native-lab/.rbuild.json", ".github/workflows/ni-bytecount.yml"],
+  "scope": ["Link the same C consumer separately against the C and Rust providers on each host."],
+  "out_of_scope": ["Yom lowering, compiler or runtime edits, public ABI stabilization"],
+  "inputs": ["yom_bytecount_v1_count signature and pointer contract in planning/native-integration.md"],
+  "outputs": ["Separate provider binaries and matching machine-readable case results"],
+  "fixtures": ["Empty, abc, UTF-8 café, embedded zero, null empty input, null nonempty input, null output, mismatched symbol version"],
+  "unresolved_semantics": [],
+  "deliverables": ["Header, C harness, C provider, Rust staticlib, remote runner and evidence"],
+  "acceptance_criteria": ["Apply the NI-01 pointer and status table in planning/native-integration.md. Counts 0, 3, 5, 3; null empty succeeds; invalid nulls return 1 without output writes.", "Same v1 consumer links and runs with C and Rust v1; both v2-only mismatches must fail specifically on unresolved yom_bytecount_v1_count. Log rustc -C panic=abort for all builds and compile-time guard.", "Independent review accepts both-host results and unsafe invariants."],
+  "validation_commands": ["From native-lab/: rbuild --print-config", "From native-lab/: rbuild --dry-run", "From native-lab/: rbuild python3 bytecount/check.py", "Windows Actions: python native-lab/bytecount/check.py", "Linux Actions: python3 native-lab/bytecount/check.py"],
+  "review_required": true,
+  "evidence": [
+    "Independent implementation review ACCEPT c877799 (ses_d39de78e9ffeD6GWMMIK9PwOrL). Lead accepts the standalone fixture only. NI-02 ready; no production FFI credit.",
+    "c877799ec17ba3999ae6f373399fff84e7021c4c passed https://github.com/yom-lang/yom-lang/actions/runs/52716689697 (Windows MSVC 163152036255, Linux GNU 163152036543) and isolated rbuild 20261230T085935Z-d18be2acf99b. Seven cases per provider match the oracle and each other; both v2-only links fail on missing yom_bytecount_v1_count.",
+    "Initial Linux run 20261230T085601Z-642207ccd6b8 passed both providers and oracle. Lead requested corrections to Rust unsafe signature, terminal abort and duplicate provider/runner logic before qualification.",
+    "Design CHANGES_REQUESTED at a7ca197. Independent re-review ACCEPT at c4b1384 (ses_d39de78e9ffeD6GWMMIK9PwOrL). Lead authorizes standalone fixture only.",
+    "Owner approved parallel Phase 4 scope on 2026-12-30. P3 approved.",
+    "Lead owns isolated runner config and branch-only Actions workflow. Builder owns only native-lab/bytecount/**.",
+    "Verified rbuild print-config and dry-run inside native-lab/: YomNI01, rbuild-yomni01, dedicated cargo and target volumes. Python 3.11.2 job 20261230T084752Z-4c8c425aa24d; rustc 1.100.1 x86_64-unknown-linux-gnu job 20261230T084824Z-0cd0fdf79928."
+  ]
+}

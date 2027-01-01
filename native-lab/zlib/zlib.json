@@ -1,0 +1,11 @@
+{
+  "schema": 3,
+  "abi_major": 1,
+  "package": "zlib",
+  "ownership": "read_call_only",
+  "panic": "abort",
+  "exports": {
+    "compress": {"symbol": "yni3_zlib_v1_compress", "profile": ["buffer"], "result": "buffer", "capacity": 65536},
+    "decompress": {"symbol": "yni3_zlib_v1_decompress", "profile": ["buffer"], "result": "buffer", "capacity": 65536}
+  }
+}

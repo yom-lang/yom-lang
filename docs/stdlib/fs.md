@@ -22,7 +22,8 @@ fn main():
 `fs.read_text(path)` returns `Result[string, FileError]`. It reads at most
 8 MiB (8,388,608 bytes); limit plus one probe byte is `TooLarge` before
 decoding. Valid UTF-8 is returned as an owned string with its BOM and
-line endings preserved. Malformed UTF-8 or an embedded NUL is `InvalidText`.
+line endings preserved. Malformed UTF-8 is `InvalidText`. File contents
+preserve embedded NUL on both read and write.
 
 `fs.write_text(path, text)` returns `Result[void, FileError]`. An existing
 file is truncated before writing; a failure can leave a partial file, and

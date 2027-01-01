@@ -1,0 +1,19 @@
+{
+  "id":"F02-01","title":"Reconcile project identity with native verification","status":"completed","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "acceptance":"5a7a819 returned for stale duplicate in section 6. Independent ACCEPT 809071b after table correction. Lead accepts pinned design only; Alpha delta and integrated executable acceptance remain outstanding.",
+  "revision":"Desk trace both pins: preserve functions-only ADR-039, relocate pending guarded selectors, distinguish E2021 and E2001, specify root conflicts and map existing MIR checks separately from gaps.",
+  "review":"2469570: correct separate-check Result pin differences, pending generic selector relocation, place/loan rules and diagnostics, and preserved hand-MIR coverage.",
+  "rereview":"5511fdb changes requested: remaining coverage correction applied and returned for review. Both pins share escape_borrows.rs blob f92d3b4e4f931032f3b0eafcf14f068f54a9fd84; direct and moved derived-view drops already rejected, removed duplicate G4 work.",
+  "handoff":"Desk trace 02a-e, 03a-e and 05a-d; merge-tree located pipeline.rs conflict, common ancestor 584c513. No integrated qualification claimed.",
+  "evidence":["Independent interface ACCEPT c3d4fc7; ready then dispatched to lane C."],
+  "specifications":["planning/native/foundation/execution.md","planning/native/foundation/F02.md","planning/native/foundation/F03.md","planning/native/foundation/F05.md","docs/ADR-032.md","docs/ADR-039.md"],
+  "scope":["C: design one ni/yni integration path for project identity, grants, loans, drops and clauses."],
+  "out_of_scope":["Branch merge, production edits, claims of integrated acceptance."],
+  "allowed_files":["planning/native/foundation/identity.md"],
+  "inputs":["Both pins, brace expansion: crates/yom-driver/src/{modules,pipeline}.rs, crates/yom-{resolve/src/resolve,types/src/check,hir/src/lower,ownership/src/lib,mir/src/lower,mir/src/verify}.rs, crates/yom-driver/tests/{project_modules,borrows,cleanup_edges,result_contracts,contracts,generics}.rs","1918f5d: crates/yom-driver/src/program.rs and crates/yom-driver/tests/project_traits.rs","62c56ff: crates/yom-driver/src/native.rs, crates/yom-driver/tests/native_packages.rs and crates/yom-mir/tests/foreign_calls.rs"],
+  "deliverables":["identity.md: locate public_exports conflict, trace merge_project remapping, native vs bundled external targets and typed grants through VerifiedMir."],
+  "fixtures":["02a-e, 03a-e, 05a-d in named specifications; reject same-layout foreign nominal substitution, forged Copy and move during live loan; only active outcome checked and destroyed once."],
+  "acceptance_criteria":["For every ID map preserved vs missing behavior at each pin to source, positive and adversarial case, oracle and future integration gate. Include loops, dead blocks, inactive variants, every cleanup edge and generic Ok/Err clause forwarding."],
+  "validation_commands":["git merge-tree --write-tree --name-only 1918f5d 62c56ff","Independent source review: trace each matrix row and counterexample; conflict simulation alone is insufficient."],
+  "rollback":"Withdraw proposal; preserve both branches."
+}

@@ -1,0 +1,29 @@
+{
+  "id":"YNI-06","phase":4,"status":"completed","required_phase_gate":"P3",
+  "evidence":[
+    "https://github.com/yom-lang/yom-lang/actions/runs/52839831730 at 8257b98d1a1778cb8c359561cced2cabfd62e2fd passed Windows x64 MSVC 163570371922 and Linux x86-64 GNU 163570391846. Both logs confirm one HTTP GET, NUL text, HTTPS rejection, binary round trip, malformed rejection, zero net live Yom allocations, expected contract failure and PM-01 loopback success.",
+    "Independent implementation ACCEPT ses_d373a951dffex61YU4DvujPQCL through 8257b98 subject to both hosts passing. Condition satisfied; Lead accepted 2026-12-30.",
+    "Isolated rbuild 20261230T210623Z-b45e1881f7c8 generated zlib adapters twice per qualification guide; recursive diff passed. Alpha 5 merge simulation at 8257b98 reported no conflicts (tree 159db2bf3531c38d90eb32955eed371755d99f59).",
+    "Interface ACCEPT ses_d3745f056ffe5kt2DVY8OGVSG4 at 170bf0e after clarifying schema, provenance, contract, publication and PM-01 criteria.",
+    "YomYNI01 locked CLI build 20261230T205353Z-b78c9eebe01a and skill check 20261230T210304Z-4c5465f02fe6 passed. One loopback GET, exact NUL text, HTTPS rejected; zlib ABI, binary round trip, malformed rejection and expected precondition failure passed. Zero live Yom deltas."
+  ],
+  "title":"Reusable AI-assisted YNI package authoring skill",
+  "dependencies":["YNI-02","YNI-03","YNI-04","YNI-05"],
+  "specifications":["planning/native-integration.md","docs/ADR-010.md","docs/ADR-033.md","docs/ADR-034.md","docs/ADR-035.md","docs/ADR-036.md","docs/ADR-038.md","docs/CONTRACTS.md","docs/ADR-002.md"],
+  "review_required":true,
+  "out_of_scope":["Compiler and SDK behavior, ABI extensions, package distribution or publication, new providers."],
+  "deliverables":["Skill and mapping/qualification templates, two executable consumers, .agents/skills/yom-yni/check.py, SDK link and dual-host CI evidence."],
+  "scope":["Lead on ni/yni. Independent interface and implementation reviews. Author guidance and qualification only; no new ABI, compiler, package manager, implicit preparation or publication."],
+  "allowed_files":[".agents/skills/yom-yni/**","native-lab/sdk/yni/README.md",".github/workflows/ni-compiler.yml","planning/native/YNI-06.json","planning/CURRENT.md","planning/native-integration.md"],
+  "inputs":["SDK generate.py and fixtures, native-lab/http_body and native-lab/zlib pinned providers, their explicit check.py preparation and accepted dual-host evidence."],
+  "outputs":[".agents/skills/yom-yni/SKILL.md with portable front matter, repository-root usage, triggers, decision tree, handoffs and stop conditions; mapping.md fillable upstream/API/ownership/error/license template and worked C/Rust mappings; qualification.md reproducible preparation, negative cases, independent review and evidence template; examples/{http,zlib}.yom and check.py. SDK README links skill."],
+  "acceptance_criteria":[
+    "Prefer idiomatic Yom and thin package-local mappings; justify each full port individually. Record upstream version, provider revision, dependency lock, features, toolchain, target, artifact digest, ADR-035 system_libraries and redistributable notices. Draft and prepare locally in approved isolation; GitHub-tagged source distribution without registry, stop before pushing package repos, publishing or upstream offers without explicit owner approval.",
+    "In zlib.yom use remaining(size: int) -> int with requires size >= 0, requires size <= 65536, ensures result == 65536 - size. Pass decoded length 3 after matching Ok, assert 65533. No native or Result contract calls. Harness also builds a temporary variant passing 65537 instead; require nonzero exit and precondition failed in function `remaining` on stderr. Successful consumer stdout exactly one line per app: http passed or zlib passed, separate from preparation logs.",
+    "Retain native-lab/http_demo/** trigger and cargo test -p yom-driver coverage of crates/yom-driver/tests/http_package.rs on both hosts.",
+    "Clearly separate AI drafts, reviewed declarations, deterministic generator, thin provider, explicit packaging, offline consumption and independent approval. Specify schema 2 vs 3 limits, C/Rust types, errors, side effects, resource and contract obligations. Defer unsupported semantics. Preserve provenance, notices, GitHub-first approval boundary.",
+    "Re-use real reference descriptions and providers, no copied ABI code. Explicit skill check runs both example consumers separately against prepared archive-only dependencies using existing prepare helpers. HTTP loopback: exact NUL text and rejected HTTPS Err(1), one GET total and none during check/build. zlib: exact binary round trip and malformed Err(1). Include executable contract example, assert zero live Yom allocation delta, bounded processes and exact output.",
+    "Both ni-compiler hosts run python .agents/skills/yom-yni/check.py and trigger on skill changes, retaining SDK, HTTP, zlib and PM-01 checks. Guidance includes commands and evidence per target, including deterministic regeneration and failure paths. Review references and examples for consistency."
+  ],
+  "validation_commands":["rbuild cargo build --locked -p yom-cli","rbuild python3 .agents/skills/yom-yni/check.py","ni-compiler Actions Linux and Windows x64 MSVC on implementation SHA; record run URL and job IDs"]
+}

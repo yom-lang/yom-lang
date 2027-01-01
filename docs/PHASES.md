@@ -194,6 +194,11 @@ DX.07 is required before P4.01. Publication requires a separate owner decision.
 
 ## Phase 4 — Developer experience, shared memory and generics
 
+The owner approved [native integration](../planning/native-integration.md)
+as a parallel Phase 4 track on 2026-12-30. NI-01–04 have separate acceptance
+records and do not block language tasks or phase exit. The later P5/P6
+orders own production integration and completion credit.
+
 | ID | Work package | Acceptance target |
 |---|---|---|
 | P4.01 | Generic type parameters | Parse generic declarations |

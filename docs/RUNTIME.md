@@ -7,6 +7,20 @@ Small Rust runtime linked as static archive where possible. Expose versioned int
 
 Contract failure reports clause metadata and terminates immediately; no cleanup guarantee on a fatal exit. Structure, function-parameter and loop invariant failures use the `invariant failed` category with the invariant clause span and the name of the function whose check failed (ADR-028 covers parameter entry, `mut` parameter exit and method return-value checks; test bodies without a function symbol keep the unnamed form).
 
+## Owned native outputs (ADR-038)
+
+`yom_buffer_data` borrows the private backing bytes only until the call
+returns. Pair it with `yom_buffer_len`; empty buffers may have a null data
+pointer. A null handle also gives null/zero. Neither transfers ownership.
+Generated code uses a tracked, zero-filled `yom_alloc(capacity, 1, line,
+column)` scratch block, and frees it once after constructing either result.
+Only on status zero, `yom_foreign_copy(data, length, capacity, text, line,
+column)` checks the unsigned length before any byte access. It returns
+null for a null source, excess length or invalid UTF-8 in text mode.
+Otherwise it copies exactly the prefix, preserving embedded NUL, into a
+fresh counted string or tracked buffer with its own storage. Empty success
+is a non-null owner. Normal allocation traps and active-variant drops apply.
+
 ## Phase 2 runtime implementation
 
 The C ABI runtime shim (`crates/yom-runtime/src/runtime.c`) provides:
@@ -37,10 +51,17 @@ The C ABI runtime shim (`crates/yom-runtime/src/runtime.c`) provides:
   fatal helper (never a normal return).
 - Owned UTF-8 string helpers (`yom_string_new`, `yom_string_drop`,
   `yom_string_clone`, `yom_string_concat`, `yom_string_len`). Strings are
-  NUL-terminated heap allocations owned uniquely by one runtime handle.
+  counted UTF-8 ([ADR-037](ADR-037.md)). One handle points into one
+  allocation: eight private length bytes, payload, trailing zero.
+  The count excludes the terminator and includes embedded NUL. Only
+  managed handles support length lookup and `yom_string_drop`. Generated
+  code uses counted `_string` wrappers for JSON and OS calls. Native
+  names reject embedded NUL before host calls. Rebuild objects and runtime together.
   Primitive hash helpers `yom_hash_int` (value-preserving 64-bit integer hash)
-  and `yom_hash_string` (FNV-1a 64-bit over UTF-8 bytes) implement the
-  compiler-synthesized `Hashable.hash` functions.
+  and `yom_hash_string` (FNV-1a 64-bit over the counted UTF-8 payload:
+  exactly `yom_string_len` bytes, including embedded NUL bytes and
+  excluding the trailing terminator) implement the compiler-synthesized
+  `Hashable.hash` functions.
 - `yom_read_line(char **out, line, column)` for the trusted
   `__read_line` operation (P3.23, ADR-020): flushes stdout first
   (a sticky prior flush failure, not just a failed flush now, is
@@ -54,10 +75,10 @@ The C ABI runtime shim (`crates/yom-runtime/src/runtime.c`) provides:
   it returns the `InputError` tag (0 `EndOfInput`, 1 `Io`,
   2 `InvalidText`, 3 `LineTooLong`) with `*out` NULL and never
   returns partial data. Length is judged before encoding; payloads
-  are validated as strict Unicode-scalar UTF-8 with no embedded NUL.
+  are validated as strict Unicode-scalar UTF-8, including U+0000.
   `yom_string_byte_at(string, index, line, column)` is the checked
   byte access behind `__byte_at`: the byte at a byte index against
-  the string's actual `strlen`, or the bounds-check trap (kind 5)
+  the string's stored byte count, or the bounds-check trap (kind 5)
   like `yom_buffer_get`. The MIR interpreter models the same line
   and byte rules over an injectable `Read` stream (deterministic
   empty EOF by default), allocating the result string only on
@@ -66,7 +87,7 @@ The C ABI runtime shim (`crates/yom-runtime/src/runtime.c`) provides:
   binary mode first, so CRLF arrives as data for the rule above and
   byte 0x1A is not translated to EOF by the CRT; the Windows C probes
   in `crates/yom-runtime/tests/windows.rs` pin the raw byte cases
-  (CRLF, lone CR, 0x1A, malformed UTF-8, embedded NUL, unterminated
+  (CRLF, lone CR, 0x1A, malformed UTF-8, NUL preserved as text, unterminated
   final line, clean EOF), a write-only stdin reported as `Io`, and a
   failed prompt flush that reports `Io` without consuming stdin.
 - `yom_int_to_string(value, line, column)` for the `to_string(int)`
@@ -283,8 +304,8 @@ the MIR interpreter with matching allocation and trap behavior:
   offsets, `end < start`, and either offset inside a UTF-8 continuation
   byte trap as bounds checks (kind 5), like `yom_string_byte_at`.
 - `char *yom_decode_utf8(const YomBuffer *buffer, line, column)` returns
-  a fresh validated string when the buffer is empty or valid UTF-8 with
-  no embedded NUL. Invalid nonempty input produces an empty private
+  a fresh validated string when the buffer is empty or valid UTF-8,
+  including embedded NUL. Invalid nonempty input produces an empty private
   sentinel that the `std.bytes.decode_utf8` Yom wrapper turns into
   `Option.None`; valid empty input becomes `Option.Some("")`. A NULL
   buffer or non-null length with NULL data traps as a bounds failure

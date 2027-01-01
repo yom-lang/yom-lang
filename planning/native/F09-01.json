@@ -1,0 +1,22 @@
+{
+  "id":"F09-01","phase":4,"required_phase_gate":"P3","status":"completed","owner":"Lead","review_required":true,
+  "acceptance":"Individual and combined independent ACCEPT 1443c4f on 73e32ae. Logical traces only; physical ABI and G4/G5 open.",
+  "validation":"Desk check and combined 73e32ae evidence in foundation/value-wave.md. No executable schema.",
+  "candidate":"1443c4f27baa422d7c89fad5e0ea327ebc46d423; document only.",
+  "dispatch":"contracts-builder ni/wave-F09 efc386c",
+  "design":"Independent combined ACCEPT dcd9c8c; P3 and predecessors confirmed.",
+  "title":"Propose logical structured result schema and rejection traces",
+  "contract":"foundation/value-wave.md; F09 steps 1–3 schema proposal only",
+  "dependencies":["INT-01","F08-02A"],
+  "specifications":["docs/ADR-038.md","planning/native/foundation/{F09,value-wave,execution,dispatch}.md"],
+  "scope":["09a–c logical schema proposal only."],
+  "inputs":["Abstract named slots, status, outcome and injected acquisition failures."],
+  "outputs":["Per-case ordered read, cleanup and publication traces with abstract result or failure."],
+  "deliverables":["outcome-schema.md including unresolved G4 and ADR decisions."],
+  "out_of_scope":["Physical offsets, ABI decisions, production validators and executable fixtures."],
+  "rollback":"Withdraw only outcome-schema.md.",
+  "allowed_files":["planning/native/foundation/outcome-schema.md"],
+  "fixtures":["09a–c all examples in F09.md including RGBA, Measurement, optional absent/empty/NUL, poisoned inactive payload, 404, timeout, unknown 987 and failure after each acquisition."],
+  "acceptance_criteria":["Document inputs, ordered active reads, status/tag distinctions including unknown status, exact abstract outcomes, one call, reverse cleanup and publication per case. Distinguish checked wrapper arithmetic from transport. No new numeric codes, physical layout, compiler semantics or ABI approval."],
+  "validation_commands":["Independent document inspection against F09.md, ADR-038 and G4/G5 only; no executable delta."]
+}

@@ -1,8 +1,8 @@
 //! Whole-program project canonicalization for cross-module user types.
 //!
 //! Project dependencies are merged after resolution and before type checking.
-//! Each module's declarations receive a stable dotted canonical name, and
-//! module-qualified references are rewritten to those names. The merged
+//! Graph-local declaration keys select merged symbols and their dotted
+//! compatibility names before module-qualified references are rewritten. The merged
 //! program is then checked once, so generic bounds, trait implementations and
 //! coherence use one symbol table.
 
@@ -14,12 +14,14 @@ use yom_resolve::{Resolution, ResolutionPart, ResolvedName, SymbolId, SymbolKind
 use yom_source::SourceSpan;
 use yom_types::is_reserved_type_name;
 
+use crate::modules::ProjectIdentity;
+
 /// One project module participating in the merged whole-program check.
 pub(crate) struct ProjectInput<'a> {
     /// Import path segments (`[]` for the entry module).
     pub path: Vec<String>,
-    /// Whether this input is the entry module.
-    pub is_entry: bool,
+    /// Resolved package, or `None` for the graph entry.
+    pub owner: Option<&'a ProjectIdentity>,
     /// Parsed module.
     pub module: &'a Module,
     /// Module-local name resolution.
@@ -38,20 +40,100 @@ pub(crate) struct MergedProject {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-#[derive(Clone)]
-struct ExportInfo {
-    symbol: SymbolId,
-    canonical: String,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DeclarationKey {
+    module: usize,
+    ordinal: usize,
 }
 
-struct ModuleMeta {
-    prefix: Option<String>,
-    local_types: HashMap<String, String>,
+struct Declaration {
+    canonical: String,
+    is_type: bool,
+    exported_symbol: Option<SymbolId>,
+}
+
+#[derive(Default)]
+struct ModuleDeclarations {
+    names: HashMap<String, DeclarationKey>,
+    declarations: Vec<Declaration>,
+    symbols: HashMap<SourceSpan, SymbolId>,
+}
+
+#[derive(Default)]
+struct Registry<'a> {
+    owners: HashMap<Option<&'a ProjectIdentity>, usize>,
+    paths: HashMap<Vec<String>, usize>,
+    modules: Vec<ModuleDeclarations>,
+}
+
+impl<'a> Registry<'a> {
+    fn reserve(&mut self, input: &ProjectInput<'a>, base: usize) -> usize {
+        let module = *self.owners.entry(input.owner).or_insert(self.modules.len());
+        let prefix = input.owner.map(|_| {
+            self.paths.insert(input.path.clone(), module);
+            input.path.join(".")
+        });
+        if module < self.modules.len() {
+            return module;
+        }
+
+        // Match Resolution::symbol_at's last-name-wins rule without scanning per use.
+        let mut items = ModuleDeclarations::default();
+        for name in input.resolution.names() {
+            items.symbols.insert(name.span, name.symbol);
+        }
+        let ast = input.module;
+        let mut ordered = Vec::new();
+        for item in &ast.structs {
+            ordered.push((&item.name, item.is_pub, true));
+        }
+        for item in &ast.enums {
+            ordered.push((&item.name, item.is_pub, true));
+        }
+        for item in &ast.traits {
+            ordered.push((&item.name, item.is_pub, true));
+        }
+        for item in &ast.functions {
+            ordered.push((&item.name, item.is_pub, false));
+        }
+        ordered.sort_by_key(|(name, ..)| name.span.start());
+        for (ordinal, (ident, public, is_type)) in ordered.into_iter().enumerate() {
+            let name = &ident.name;
+            let key = DeclarationKey { module, ordinal };
+            items.names.insert(name.clone(), key);
+            let canonical = match &prefix {
+                Some(prefix) => format!("{prefix}.{name}"),
+                None => name.clone(),
+            };
+            let exported_symbol = items
+                .symbols
+                .get(&ident.span)
+                .filter(|_| public)
+                .map(|symbol| SymbolId::from_index(base + symbol.index()));
+            items.declarations.push(Declaration {
+                canonical,
+                is_type,
+                exported_symbol,
+            });
+        }
+        self.modules.push(items);
+        module
+    }
+
+    fn lookup(&self, module: usize, name: &str) -> Option<&Declaration> {
+        let key = self.modules[module].names.get(name)?;
+        Some(&self.modules[key.module].declarations[key.ordinal])
+    }
+
+    fn export(&self, path: &[String], name: &str) -> Option<(&str, SymbolId)> {
+        let declaration = self.lookup(*self.paths.get(path)?, name)?;
+        Some((&declaration.canonical, declaration.exported_symbol?))
+    }
 }
 
 pub(crate) fn merge_project(inputs: &[ProjectInput<'_>]) -> MergedProject {
     let mut diagnostics = Vec::new();
-    for input in inputs.iter().filter(|input| !input.is_entry) {
+    for input in inputs.iter().filter(|input| input.owner.is_some()) {
         for structure in &input.module.structs {
             if is_reserved_type_name(&structure.name.name) {
                 diagnostics.push(
@@ -103,87 +185,12 @@ pub(crate) fn merge_project(inputs: &[ProjectInput<'_>]) -> MergedProject {
         next += input.resolution.symbols().len();
     }
 
-    let mut metas: Vec<ModuleMeta> = Vec::with_capacity(inputs.len());
-    let mut project_exports: HashMap<Vec<String>, HashMap<String, ExportInfo>> = HashMap::new();
-    for (input, &base) in inputs.iter().zip(&bases) {
-        let prefix = (!input.is_entry).then(|| input.path.join("."));
-        let canonical = |name: &str| match &prefix {
-            Some(prefix) => format!("{prefix}.{name}"),
-            None => name.to_owned(),
-        };
-        let mut local_types = HashMap::new();
-        for structure in &input.module.structs {
-            local_types.insert(structure.name.name.clone(), canonical(&structure.name.name));
-        }
-        for enumeration in &input.module.enums {
-            local_types.insert(
-                enumeration.name.name.clone(),
-                canonical(&enumeration.name.name),
-            );
-        }
-        for declaration in &input.module.traits {
-            local_types.insert(
-                declaration.name.name.clone(),
-                canonical(&declaration.name.name),
-            );
-        }
-        let mut exports = HashMap::new();
-        for function in input.module.functions.iter().filter(|item| item.is_pub) {
-            if let Some(symbol) = input.resolution.symbol_at(function.name.span) {
-                let name = function.name.name.clone();
-                exports.insert(
-                    name.clone(),
-                    ExportInfo {
-                        symbol: SymbolId::from_index(base + symbol.index()),
-                        canonical: canonical(&name),
-                    },
-                );
-            }
-        }
-        for structure in input.module.structs.iter().filter(|item| item.is_pub) {
-            if let Some(symbol) = input.resolution.symbol_at(structure.name.span) {
-                let name = structure.name.name.clone();
-                exports.insert(
-                    name.clone(),
-                    ExportInfo {
-                        symbol: SymbolId::from_index(base + symbol.index()),
-                        canonical: canonical(&name),
-                    },
-                );
-            }
-        }
-        for enumeration in input.module.enums.iter().filter(|item| item.is_pub) {
-            if let Some(symbol) = input.resolution.symbol_at(enumeration.name.span) {
-                let name = enumeration.name.name.clone();
-                exports.insert(
-                    name.clone(),
-                    ExportInfo {
-                        symbol: SymbolId::from_index(base + symbol.index()),
-                        canonical: canonical(&name),
-                    },
-                );
-            }
-        }
-        for declaration in input.module.traits.iter().filter(|item| item.is_pub) {
-            if let Some(symbol) = input.resolution.symbol_at(declaration.name.span) {
-                let name = declaration.name.name.clone();
-                exports.insert(
-                    name.clone(),
-                    ExportInfo {
-                        symbol: SymbolId::from_index(base + symbol.index()),
-                        canonical: canonical(&name),
-                    },
-                );
-            }
-        }
-        if !input.is_entry {
-            project_exports.insert(input.path.clone(), exports.clone());
-        }
-        metas.push(ModuleMeta {
-            prefix,
-            local_types,
-        });
-    }
+    let mut registry = Registry::default();
+    let handles: Vec<_> = inputs
+        .iter()
+        .zip(&bases)
+        .map(|(input, &base)| registry.reserve(input, base))
+        .collect();
 
     let mut merged_module = Module {
         imports: Vec::new(),
@@ -198,9 +205,7 @@ pub(crate) fn merge_project(inputs: &[ProjectInput<'_>]) -> MergedProject {
     let mut remaps: Vec<HashMap<SymbolId, SymbolId>> = Vec::with_capacity(inputs.len());
     let mut extra_names: Vec<ResolvedName> = Vec::new();
     let mut entry_test_count = 0;
-    let project_paths: HashSet<Vec<String>> = project_exports.keys().cloned().collect();
-
-    for (input, meta) in inputs.iter().zip(&metas) {
+    for (input, handle) in inputs.iter().zip(handles) {
         let imports: HashMap<String, Vec<String>> = input
             .module
             .imports
@@ -212,15 +217,14 @@ pub(crate) fn merge_project(inputs: &[ProjectInput<'_>]) -> MergedProject {
             .collect();
         let mut canonicalizer = Canonicalizer {
             resolution: input.resolution,
-            prefix: meta.prefix.as_deref(),
-            local_types: &meta.local_types,
+            handle,
+            registry: &registry,
             imports: &imports,
-            project_exports: &project_exports,
             remap: HashMap::new(),
             extra_names: Vec::new(),
         };
         let mut module = input.module.clone();
-        canonicalizer.module(&mut module, input.is_entry);
+        canonicalizer.module(&mut module);
         let remap = std::mem::take(&mut canonicalizer.remap);
         extra_names.extend(std::mem::take(&mut canonicalizer.extra_names));
         remaps.push(remap);
@@ -231,7 +235,7 @@ pub(crate) fn merge_project(inputs: &[ProjectInput<'_>]) -> MergedProject {
         merged_module.traits.extend(module.traits);
         merged_module.impls.extend(module.impls);
         merged_module.functions.extend(module.functions);
-        if input.is_entry {
+        if input.owner.is_none() {
             entry_test_count = module.tests.len();
         }
         merged_module.tests.extend(module.tests);
@@ -246,7 +250,7 @@ pub(crate) fn merge_project(inputs: &[ProjectInput<'_>]) -> MergedProject {
                 .resolution
                 .external_functions()
                 .iter()
-                .filter(|external| !project_paths.contains(&external.module_path))
+                .filter(|external| !registry.paths.contains_key(&external.module_path))
                 .map(|external| {
                     let mut external = external.clone();
                     external.symbol = remaps[index]
@@ -415,32 +419,44 @@ fn check_public_exposure(module: &Module, diagnostics: &mut Vec<Diagnostic>) {
 
 struct Canonicalizer<'a> {
     resolution: &'a Resolution,
-    prefix: Option<&'a str>,
-    local_types: &'a HashMap<String, String>,
+    handle: usize,
+    registry: &'a Registry<'a>,
     imports: &'a HashMap<String, Vec<String>>,
-    project_exports: &'a HashMap<Vec<String>, HashMap<String, ExportInfo>>,
     remap: HashMap<SymbolId, SymbolId>,
     extra_names: Vec<ResolvedName>,
 }
 
 impl Canonicalizer<'_> {
-    fn canonical_name(&self, name: &str) -> String {
-        match self.prefix {
-            Some(prefix) => format!("{prefix}.{name}"),
-            None => name.to_owned(),
+    fn symbol_at(&self, span: SourceSpan) -> Option<SymbolId> {
+        let module = &self.registry.modules[self.handle];
+        module.symbols.get(&span).copied()
+    }
+
+    fn local_type(&self, ident: &mut Ident) {
+        if let Some(item) = self.registry.lookup(self.handle, &ident.name)
+            && item.is_type
+        {
+            ident.name.clone_from(&item.canonical);
         }
     }
 
-    fn module(&mut self, module: &mut Module, is_entry: bool) {
+    fn qualified_type(&self, qualifier: &str, ident: &mut Ident) {
+        let path = self.imports.get(qualifier).map_or(&[][..], Vec::as_slice);
+        ident.name = match self.registry.export(path, &ident.name) {
+            Some((canonical, _)) => canonical.to_owned(),
+            None => format!("{}.{}", path.join("."), ident.name),
+        };
+    }
+
+    fn module(&mut self, module: &mut Module) {
         // Declaration names were collected before mutation.
         for structure in &mut module.structs {
-            let original = structure.name.name.clone();
+            self.local_type(&mut structure.name);
             let params: HashSet<String> = structure
                 .type_params
                 .iter()
                 .map(|param| param.name.clone())
                 .collect();
-            structure.name.name = self.canonical_name(&original);
             for bounds in &mut structure.type_param_bounds {
                 for bound in bounds {
                     self.type_expr(bound, &params);
@@ -460,13 +476,12 @@ impl Canonicalizer<'_> {
             }
         }
         for enumeration in &mut module.enums {
-            let original = enumeration.name.name.clone();
+            self.local_type(&mut enumeration.name);
             let params: HashSet<String> = enumeration
                 .type_params
                 .iter()
                 .map(|param| param.name.clone())
                 .collect();
-            enumeration.name.name = self.canonical_name(&original);
             for bounds in &mut enumeration.type_param_bounds {
                 for bound in bounds {
                     self.type_expr(bound, &params);
@@ -479,13 +494,12 @@ impl Canonicalizer<'_> {
             }
         }
         for declaration in &mut module.traits {
-            let original = declaration.name.name.clone();
+            self.local_type(&mut declaration.name);
             let params: HashSet<String> = declaration
                 .type_params
                 .iter()
                 .map(|param| param.name.clone())
                 .collect();
-            declaration.name.name = self.canonical_name(&original);
             for bounds in &mut declaration.type_param_bounds {
                 for bound in bounds {
                     self.type_expr(bound, &params);
@@ -524,9 +538,8 @@ impl Canonicalizer<'_> {
             }
         }
         for function in &mut module.functions {
-            let original = function.name.name.clone();
-            if !is_entry {
-                function.name.name = self.canonical_name(&original);
+            if let Some(item) = self.registry.lookup(self.handle, &function.name.name) {
+                function.name.name.clone_from(&item.canonical);
             }
             self.function(function, &HashSet::new());
         }
@@ -546,24 +559,9 @@ impl Canonicalizer<'_> {
             }
         }
         if let Some(qualifier) = ty.qualifier.take() {
-            let path = self
-                .imports
-                .get(&qualifier.name)
-                .cloned()
-                .unwrap_or_default();
-            if let Some(export) = self
-                .project_exports
-                .get(&path)
-                .and_then(|exports| exports.get(&ty.name.name))
-            {
-                ty.name.name = export.canonical.clone();
-            } else {
-                ty.name.name = format!("{}.{}", path.join("."), ty.name.name);
-            }
-        } else if !params.contains(&ty.name.name)
-            && let Some(canonical) = self.local_types.get(&ty.name.name)
-        {
-            ty.name.name = canonical.clone();
+            self.qualified_type(&qualifier.name, &mut ty.name);
+        } else if !params.contains(&ty.name.name) {
+            self.local_type(&mut ty.name);
         }
     }
 
@@ -659,21 +657,17 @@ impl Canonicalizer<'_> {
                     self.expr(scrutinee, params);
                     for arm in arms {
                         if let Some(module) = arm.module.take() {
-                            let path = self.imports.get(&module.name).cloned().unwrap_or_default();
-                            if let Some(export) = self
-                                .project_exports
-                                .get(&path)
-                                .and_then(|exports| exports.get(&arm.enum_name.name))
+                            if let Some(path) = self.imports.get(&module.name)
+                                && let Some((canonical, symbol)) =
+                                    self.registry.export(path, &arm.enum_name.name)
                             {
-                                if let Some(placeholder) =
-                                    self.resolution.symbol_at(arm.enum_name.span)
-                                {
-                                    self.remap.insert(placeholder, export.symbol);
+                                if let Some(placeholder) = self.symbol_at(arm.enum_name.span) {
+                                    self.remap.insert(placeholder, symbol);
                                 }
-                                arm.enum_name.name = export.canonical.clone();
+                                arm.enum_name.name = canonical.to_owned();
                             }
-                        } else if let Some(canonical) = self.local_types.get(&arm.enum_name.name) {
-                            arm.enum_name.name = canonical.clone();
+                        } else {
+                            self.local_type(&mut arm.enum_name);
                         }
                         self.block(&mut arm.body, params);
                     }
@@ -724,22 +718,9 @@ impl Canonicalizer<'_> {
                 fields,
             } => {
                 if let Some(qualifier) = qualifier.take() {
-                    let path = self
-                        .imports
-                        .get(&qualifier.name)
-                        .cloned()
-                        .unwrap_or_default();
-                    if let Some(export) = self
-                        .project_exports
-                        .get(&path)
-                        .and_then(|exports| exports.get(&type_name.name))
-                    {
-                        type_name.name = export.canonical.clone();
-                    } else {
-                        type_name.name = format!("{}.{}", path.join("."), type_name.name);
-                    }
-                } else if let Some(canonical) = self.local_types.get(&type_name.name) {
-                    type_name.name = canonical.clone();
+                    self.qualified_type(&qualifier.name, type_name);
+                } else {
+                    self.local_type(type_name);
                 }
                 for field in fields {
                     self.expr(&mut field.value, params);
@@ -765,34 +746,155 @@ impl Canonicalizer<'_> {
         let ExprKind::Name(qualifier) = &object.kind else {
             return false;
         };
-        let Some(path) = self.imports.get(&qualifier.name).cloned() else {
+        let Some(path) = self.imports.get(&qualifier.name) else {
             return false;
         };
         let is_module = self
-            .resolution
             .symbol_at(qualifier.span)
             .and_then(|symbol| self.resolution.symbols().get(symbol))
             .is_some_and(|symbol| symbol.kind == SymbolKind::Module);
         if !is_module {
             return false;
         }
-        let Some(export) = self
-            .project_exports
-            .get(&path)
-            .and_then(|exports| exports.get(&field.name))
-            .cloned()
-        else {
+        let Some((canonical, symbol)) = self.registry.export(path, &field.name) else {
             return false;
         };
-        if let Some(placeholder) = self.resolution.symbol_at(field.span) {
-            self.remap.insert(placeholder, export.symbol);
+        if let Some(placeholder) = self.symbol_at(field.span) {
+            self.remap.insert(placeholder, symbol);
         }
         let span: SourceSpan = expr.span;
-        self.extra_names.push(ResolvedName {
-            span,
-            symbol: export.symbol,
-        });
-        *expr = Expr::new(ExprKind::Name(Ident::new(export.canonical, span)), span);
+        self.extra_names.push(ResolvedName { span, symbol });
+        *expr = Expr::new(ExprKind::Name(Ident::new(canonical, span)), span);
         true
+    }
+}
+
+#[cfg(test)]
+mod public_nominal {
+    use super::*;
+    use yom_resolve::{
+        ImportedModule, ModuleExport, ModuleExportKind, resolve_module, resolve_module_with_imports,
+    };
+    use yom_source::SourceMap;
+
+    fn parse(sources: &mut SourceMap, name: &str, text: &str) -> Module {
+        let id = sources.add_file(name, text);
+        let lexed = yom_lexer::lex(sources.file(id).unwrap());
+        assert!(lexed.diagnostics.is_empty());
+        let parsed = yom_parser::parse(&lexed.tokens);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        parsed.module
+    }
+
+    fn owner(manifest: &str, entry: &str) -> ProjectIdentity {
+        ProjectIdentity {
+            manifest: manifest.into(),
+            entry: entry.into(),
+        }
+    }
+
+    #[test]
+    fn resolved_owner_and_source_order_survive_reordering() {
+        let module = parse(
+            &mut SourceMap::new(),
+            "shared.yom",
+            concat!(
+                "pub fn number() -> int:\n    return 1\n\n",
+                "pub trait Shape:\n    fn area(self) -> int\n\n",
+                "struct Hidden:\n    x: int\n\n",
+                "pub enum Color:\n    Red\n    Green\n",
+            ),
+        );
+        let resolved = resolve_module(&module);
+        assert!(!resolved.has_errors(), "{:?}", resolved.diagnostics);
+        let a = owner("a/yom.toml", "shared.yom");
+        let alias = a.clone();
+        let b = owner("b/yom.toml", "shared.yom");
+        let c = owner("a/yom.toml", "other.yom");
+        // Deliberately reuse the AST, spans and local symbols for all owners.
+        for order in [[&a, &b, &c], [&c, &b, &a]] {
+            let mut registry = Registry::default();
+            for package in order {
+                let input = ProjectInput {
+                    path: vec!["same".into()],
+                    owner: Some(package),
+                    module: &module,
+                    resolution: &resolved.resolution,
+                };
+                registry.reserve(&input, 0);
+            }
+            let repeated = ProjectInput {
+                path: vec!["alias".into()],
+                owner: Some(&alias),
+                module: &module,
+                resolution: &resolved.resolution,
+            };
+            let handle = registry.reserve(&repeated, 0);
+            assert_eq!(registry.modules.len(), 3);
+            assert_eq!(handle, registry.owners[&Some(&a)]);
+            for package in order {
+                let module = registry.owners[&Some(package)];
+                let names = &registry.modules[module].names;
+                for (ordinal, name) in ["number", "Shape", "Hidden", "Color"].iter().enumerate() {
+                    assert_eq!(names[*name], DeclarationKey { module, ordinal });
+                }
+                if package != &a {
+                    assert_ne!(names["Color"], registry.modules[handle].names["Color"]);
+                }
+            }
+            assert!(registry.export(&repeated.path, "Hidden").is_none());
+            let (canonical, _) = registry.export(&repeated.path, "Color").unwrap();
+            assert_eq!(canonical, "same.Color");
+        }
+    }
+
+    #[test]
+    fn qualified_member_remaps_to_reserved_symbol() {
+        let mut sources = SourceMap::new();
+        let library = parse(
+            &mut sources,
+            "lib.yom",
+            "pub fn number() -> int:\n    return 1\n",
+        );
+        let entry = parse(
+            &mut sources,
+            "main.yom",
+            "import lib\n\nfn main() -> int:\n    return lib.number()\n",
+        );
+        let dependency = resolve_module(&library).resolution;
+        let span = library.functions[0].name.span;
+        let symbol = dependency.symbol_at(span).unwrap();
+        let path = vec!["lib".to_owned()];
+        let import = ImportedModule {
+            path: path.clone(),
+            exports: vec![ModuleExport {
+                name: "number".into(),
+                symbol,
+                span,
+                kind: ModuleExportKind::Function,
+            }],
+        };
+        let caller = resolve_module_with_imports(&entry, &[import]).resolution;
+        let placeholder = caller.external_functions()[0].symbol;
+        let field = caller.symbols().get(placeholder).unwrap().span.unwrap();
+        let package = owner("lib/yom.toml", "lib.yom");
+        let merged = merge_project(&[
+            ProjectInput {
+                path: Vec::new(),
+                owner: None,
+                module: &entry,
+                resolution: &caller,
+            },
+            ProjectInput {
+                path,
+                owner: Some(&package),
+                module: &library,
+                resolution: &dependency,
+            },
+        ]);
+        let expected = SymbolId::from_index(caller.symbols().len() + symbol.index());
+        assert_eq!(merged.resolution.symbol_at(field), Some(expected));
+        assert_eq!(merged.module.functions[1].name.name, "lib.number");
+        assert!(merged.resolution.external_functions().is_empty());
     }
 }

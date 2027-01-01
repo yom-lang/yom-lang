@@ -767,6 +767,7 @@ fn dest_local(kind: &InstructionKind) -> Option<LocalId> {
         | InstructionKind::Clone { dest, .. }
         | InstructionKind::Copy { dest, .. }
         | InstructionKind::Unary { dest, .. }
+        | InstructionKind::Convert { dest, .. }
         | InstructionKind::Binary { dest, .. } => Some(*dest),
         InstructionKind::Call { dest, .. } => *dest,
         InstructionKind::IterNext { dest, .. } => Some(*dest),
@@ -1455,6 +1456,17 @@ fn apply_instruction(
                 entry.aggregate = aggregate;
             }
         }
+        InstructionKind::Convert { dest, operand, .. } => {
+            read_operand(
+                function,
+                state,
+                &Operand::Local(*operand),
+                diagnostics.as_deref_mut(),
+                span,
+                "integer conversion",
+            );
+            set_live(function, state, *dest, None);
+        }
         InstructionKind::Unary { dest, operand, .. } => {
             read_operand(
                 function,
@@ -1597,6 +1609,7 @@ fn apply_instruction(
                     match target {
                         CallTarget::Function(_)
                         | CallTarget::Env(_)
+                        | CallTarget::Foreign(_)
                         | CallTarget::Collection { .. } => "call argument",
                         CallTarget::Print => "print argument",
                         _ => "builtin argument",
@@ -1627,6 +1640,8 @@ fn apply_instruction(
             let call_modes: Option<Vec<ParamMode>> = match target {
                 CallTarget::Function(symbol) => param_modes.get(symbol).cloned(),
                 CallTarget::Env(op) => Some(op.modes().to_vec()),
+                // Native exports only read arguments for the call.
+                CallTarget::Foreign(_) => Some(vec![ParamMode::Read; args.len()]),
                 CallTarget::Collection {
                     op, copy_a, copy_b, ..
                 } => Some(op.modes_with(*copy_a, *copy_b).to_vec()),

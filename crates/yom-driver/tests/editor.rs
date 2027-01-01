@@ -478,6 +478,48 @@ fn workspace_exporter_overlay_attributes_definition_hover_and_signature() {
 }
 
 #[test]
+fn workspace_native_import_baseline() {
+    let app = "import arithmetic\n\nfn main():\n    print(arithmetic.answer(41))\n";
+    let source = "pub fn answer(value: int) -> int:\n    return value\n";
+    let cursor = cursor_after(app, "arithmetic.an");
+    let fixture = write_workspace("native-baseline", app, source);
+    let documents = vec![(fixture.app_main(), app.to_owned(), 1)];
+    let roots = vec![fixture.app.clone(), fixture.lib.clone()];
+    let before = analyze_workspace(&roots, &documents, 0, cursor).expect("source project");
+    assert!(before.analysis.diagnostics.is_empty());
+    assert_eq!(
+        before.definition,
+        Some((canonical(&fixture.lib_entry()), source.to_owned(), 7..13))
+    );
+
+    // The historical editor stops at the native manifest, before descriptor I/O.
+    std::fs::remove_file(fixture.lib_entry()).expect("remove source entry");
+    std::fs::write(
+        fixture.lib.join("yom.toml"),
+        concat!(
+            "schema_version = 1\n\n[package]\nname = \"arithmetic\"\n",
+            "version = \"0.1.0\"\n\n[native]\ndescriptor = \"native.json\"\n",
+        ),
+    )
+    .expect("native manifest");
+    let after = analyze_workspace(&roots, &documents, 0, cursor).expect("native project");
+    assert_eq!(codes(&after.analysis), ["E2024"]);
+    let error = &after.analysis.diagnostics[0];
+    assert_eq!(error.severity, yom_diagnostics::Severity::Error);
+    let span = error.span.expect("import span");
+    assert_eq!(span.start()..span.end(), 0..17);
+    assert_eq!(
+        error.message,
+        "native package `arithmetic` is not supported by editor queries yet; \
+         remove the native dependency or use `yom check`/`yom build`"
+    );
+    assert!(after.related.is_empty());
+    assert_eq!(after.definition, None);
+    assert_eq!(after.analysis.definition, None);
+    fixture.cleanup();
+}
+
+#[test]
 fn workspace_closed_dependency_diagnostics_anchor_on_the_import() {
     let app_text = "import arithmetic\n\nfn main():\n    print(arithmetic.broken())\n";
     let lib_source = "pub fn broken() -> int:\n    return \"x\"\n";

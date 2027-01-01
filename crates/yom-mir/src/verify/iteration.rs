@@ -129,10 +129,7 @@ impl Verifier {
                 ),
             );
         }
-        let non_copy_dest = needs_drop_type(dest_ty) && {
-            let mut visiting = HashSet::new();
-            !self.mir_copyable(dest_ty, &mut visiting)
-        };
+        let non_copy_dest = needs_drop_type(dest_ty) && !self.mir_copyable(dest_ty);
         if mode == IterMode::Take
             && non_copy_dest
             && initialized

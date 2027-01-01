@@ -1,0 +1,102 @@
+{
+  "id": "YC-01",
+  "phase": 4,
+  "title": "First Yom native consumer: checked bytecount import",
+  "status": "completed",
+  "required_phase_gate": "P3",
+  "dependencies": ["NI-02"],
+  "acceptance_dependencies": ["NI-01", "NI-02"],
+  "parallel_scope": "Isolated ni/phase4 branch and worktree only; do not modify the active dx/alpha5 worktree. Lead owns shared-file integration, remote validation and ledger.",
+  "specifications": [
+    "docs/ADR-034.md",
+    "planning/native/yom-consumer.md",
+    "docs/INTEROP.md",
+    "docs/CONTRACTS.md"
+  ],
+  "allowed_files": [
+    "Cargo.toml",
+    "Cargo.lock",
+    "crates/yom-diagnostics/src/code.rs",
+    "crates/yom-hir/src/lib.rs",
+    "crates/yom-hir/src/lower.rs",
+    "crates/yom-hir/tests/foreign_calls.rs",
+    "crates/yom-mir/src/lib.rs",
+    "crates/yom-mir/src/lower.rs",
+    "crates/yom-mir/src/verify.rs",
+    "crates/yom-mir/src/interpret.rs",
+    "crates/yom-mir/tests/foreign_calls.rs",
+    "crates/yom-ownership/src/lib.rs",
+    "crates/yom-ownership/tests/borrow_flags.rs",
+    "crates/yom-codegen/src/abi.rs",
+    "crates/yom-codegen/src/emit.rs",
+    "crates/yom-codegen/tests/foreign_calls.rs",
+    "crates/yom-driver/Cargo.toml",
+    "crates/yom-driver/src/lib.rs",
+    "crates/yom-driver/src/native.rs",
+    "crates/yom-driver/src/project.rs",
+    "crates/yom-driver/src/modules.rs",
+    "crates/yom-driver/src/pipeline.rs",
+    "crates/yom-driver/src/linker.rs",
+    "crates/yom-driver/src/test_runner.rs",
+    "crates/yom-driver/tests/native_packages.rs",
+    ".github/workflows/ni-compiler.yml"
+  ],
+  "scope": [
+    "Accept a local native package descriptor in yom.toml and strict native.json schema 1.",
+    "Resolve one native export as a checked Yom call: fn(string) -> Result[int, int], read-borrowed for the call.",
+    "Verify CallTarget::Foreign only with driver-issued ForeignGrants; reject forged/default/env-only MIR.",
+    "Emit C-convention native calls with private output storage, status-before-read, range checks and ordinary Result construction.",
+    "Re-verify/stage artifacts at link time and thread native inputs through yom test.",
+    "Return an explicit E0003 unsupported outcome from the interpreter preflight, never a stub."
+  ],
+  "out_of_scope": [
+    "General extern \"C\" syntax, raw pointers, unsafe blocks, C struct layout crossing, callbacks and async FFI (P5.01-P5.08).",
+    "Production yom.toml/yom.lock package resolution, registry, publishing or package downloads.",
+    "Native editor graph support; editor queries report an explicit unsupported diagnostic.",
+    "Changing the Phase 4 exit gate or the existing 257-task count."
+  ],
+  "inputs": [
+    "ADR-033 and ADR-034",
+    "NI-01 C/Rust providers and NI-02 generated C binding (read-only)"
+  ],
+  "outputs": [
+    "native_packages integration tests and compiler-core foreign-call tests",
+    "schema-1 remote validation evidence on Windows MSVC and Linux GNU"
+  ],
+  "fixtures": [
+    "Same Yom program prints 5 with C and Rust providers; prints 0 for empty input; reuses a borrowed string for two calls.",
+    "Status-1 provider prints count failed; missing symbol fails link without artifact.",
+    "Wrong target, ABI, digest and path are E2024 and produce no artifact.",
+    "Contract purity rejects a foreign call; yom test links the native input.",
+    "Default/env-only MIR verification rejects a foreign call; valid grants accept only the canonical signature; interpreter preflight returns E0003 Unsupported."
+  ],
+  "deliverables": [
+    "Compiler-core and driver/package implementation",
+    "Focused positive and negative tests",
+    "Dual-host CI and remote Linux rbuild evidence",
+    "Independent implementation review"
+  ],
+  "acceptance_criteria": [
+    "An unchanged ordinary Yom source file imports bytecount and prints 5 through either the C or Rust provider.",
+    "All safety and ownership gates remain active: no intrinsic, no source translation, no symbol hijacking, no fallback.",
+    "The ready shared files merge cleanly or have an explicit documented reconciliation with dx/alpha5.",
+    "Independent reviewer accepts the implementation and evidence."
+  ],
+  "validation_commands": [
+    "rbuild --profile invariants cargo fmt --all -- --check",
+    "rbuild --profile invariants cargo clippy --workspace --all-targets --locked -- -D warnings",
+    "rbuild --profile invariants cargo test --workspace --locked --no-fail-fast",
+    "Actions ni-compiler.yml on x86_64-pc-windows-msvc and x86_64-unknown-linux-gnu"
+  ],
+  "review_required": true,
+  "evidence": [
+    "Design review of ADR-034 requested five clarifications; Lead revised in f299a4e and independent re-review returned ACCEPT (ses_d39de78e9ffeD6GWMMIK9PwOrL).",
+    "Compiler-core slice 5bfbcfe: Linux rbuild fmt 20261230T111149Z-93399ac0fce5, focused tests 20261230T111149Z-647a10c07988, full workspace 20261230T121919Z-e60c32b2f839 (later run), clippy 20261230T121820Z-3058d0f6c3bb; Actions run 52742147855 passed both hosts.",
+    "Driver/package slice 3dbc063: Linux native_packages 9/9 passed; Actions run 52749367778 passed Windows MSVC 163262148697 and Linux GNU 163262149127.",
+    "Identity-hardening 1412106: Linux native_packages 9/9 passed (20261230T122831Z-f02303e2378c); Actions run 52750234215 passed Windows MSVC 163265109868 and Linux GNU 163265110373.",
+    "Final 6cbc53c: rbuild fmt 20261230T123641Z-ecdf6867a4fe, clippy 20261230T123641Z-87cb85e44283, full workspace 20261230T123940Z-65ca5a21a333 passed; Actions run 52751799299 passed Windows MSVC 163270360335 and Linux GNU 163270360753.",
+    "git merge-tree --write-tree HEAD dx/alpha5 at 2681adb produced a clean tree (8a01f1cd6e21779bde20eb7590a9aab75d08a3c) with no conflicts.",
+    "Independent implementation review of c2bd5fb returned CHANGES_REQUESTED with 7 findings (descriptor containment/regular file; E0003 carried on Unsupported; ForeignGrants trust-boundary wording; drive-prefixed paths; protected paths in test_runner; partial staged-file cleanup; empty [native] section). All 7 fixed in 811dba7. Latest rbuild full workspace 20261230T130906Z-a2bf741c3495 passed; Actions run 52757790837 passed Windows MSVC 163290533453 and Linux GNU 163290533809.",
+    "Fresh independent re-review ACCEPT at 0437e82/811dba7 (ses_d39de78e9ffeD6GWMMIK9PwOrL): all 7 findings resolved, no blocking findings. Lead accepts YC-01. git merge-tree against dx/alpha5 tip e24d92e is clean (tree 6567a9788cd04410ebb49166df1f3ff344d7134c)."
+  ]
+}

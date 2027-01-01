@@ -92,6 +92,225 @@ fn library_manifest(name: &str) -> String {
     )
 }
 
+fn result_app(root: &TempDir, library: &str, main: &str) -> PathBuf {
+    root.write("relay/yom.toml", &library_manifest("relay"));
+    root.write("relay/src/lib.yom", library);
+    root.write(
+        "app/yom.toml",
+        &(library_manifest("app") + "\n[dependencies]\nrelay = { path = \"../relay\" }\n"),
+    );
+    root.write("app/src/lib.yom", &format!("import relay\n\n{main}"))
+}
+
+#[test]
+fn source_result_file_error() {
+    let root = TempDir::new("source-result-file-error");
+    let app = result_app(
+        &root,
+        "pub fn number() -> Result[int, FileError]:\n    return Result.Ok(3)\n",
+        r#"fn main():
+    match relay.number():
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(reason):
+            print(-1)
+"#,
+    );
+    assert_eq!(run_native("source-result-file-error", &app), "3\n");
+}
+
+const RELAY: &str = include_str!("support/relay.yom");
+
+#[test]
+fn concrete_results_preserve_values_and_ownership_across_packages() {
+    let root = TempDir::new("relay");
+    let app = result_app(
+        &root,
+        RELAY,
+        concat!(
+            include_str!("support/exercise.yom"),
+            "\n",
+            r#"fn main():
+    let base = live_allocations()
+    exercise()
+    print(live_allocations() - base)
+"#,
+        ),
+    );
+    assert_eq!(run_native("relay", &app), "0\n");
+}
+
+#[test]
+fn imported_result_take_rejects_reuse() {
+    let root = TempDir::new("relay-move");
+    let app = result_app(
+        &root,
+        RELAY,
+        r#"fn main():
+    let s: Result[string, int] = Result.Ok("once")
+    let first = relay.text(move s)
+    discard_result(first)
+    let second = relay.text(move s)
+    discard_result(second)
+"#,
+    );
+    let checked = check_file(&app);
+    assert!(!checked.internal);
+    assert!(
+        checked
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::USE_AFTER_MOVE),
+        "{:?}",
+        checked.diagnostics
+    );
+}
+
+#[test]
+fn imported_result_precondition_runs_before_body() {
+    let root = TempDir::new("relay-contract");
+    let app = result_app(
+        &root,
+        "pub fn checked(n: int) -> Result[int, int]:\n    requires n > 0\n    print(n)\n    return Result.Ok(n)\n",
+        "fn main():\n    let item = relay.checked(0)\n    discard_result(item)\n",
+    );
+    let exe = root.join(&executable_name("checked"));
+    let built = build_file(&app, &exe);
+    assert!(!built.has_errors(), "{:?}", built.diagnostics);
+    let output = Command::new(exe).output().unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("precondition failed in function"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("checked"), "{stderr}");
+}
+
+#[test]
+fn source_result_native_applications() {
+    for (label, library) in [
+        ("separate", RELAY.to_owned()),
+        (
+            "merged",
+            format!("{RELAY}\npub struct Size:\n    width: int\n"),
+        ),
+    ] {
+        for (helper, expected) in [
+            ("exercise_results", "no\ntrue\n3\n0\n255\n128\n1\n7\n0\n"),
+            ("exercise_composition", "9\n5\nb\n1\n0\n"),
+        ] {
+            let root = TempDir::new(label);
+            let exercise = include_str!("support/exercise.yom");
+            let main = format!(
+                "{exercise}\nfn main():\n    let base = live_allocations()\n    {helper}()\n    print(live_allocations() - base)\n"
+            );
+            let app = result_app(&root, &library, &main);
+            assert_eq!(run_native(label, &app), expected, "{label}: {helper}");
+        }
+    }
+}
+
+fn reject_unused(declaration: &str, code: DiagnosticCode, message: &str, token: Option<&str>) {
+    let root = TempDir::new("unused-export");
+    let library = format!("{declaration}\n\npub fn one() -> int:\n    return 1\n");
+    let app = result_app(&root, &library, "fn main():\n    print(relay.one())\n");
+    let exe = root.join(&executable_name("invalid"));
+    let built = build_file(&app, &exe);
+    assert!(
+        !built.internal && built.artifact.is_none() && !exe.exists(),
+        "{library}: {:?}",
+        built.diagnostics
+    );
+    let diagnostic = &built.diagnostics[0];
+    assert_eq!(diagnostic.code, code, "{library}: {:?}", built.diagnostics);
+    assert!(diagnostic.message.contains(message), "{diagnostic:?}");
+    let span = diagnostic.span.unwrap();
+    assert_eq!(built.sources.file(span.file()).unwrap().text(), library);
+    if let Some(token) = token {
+        assert_eq!(span_text(&library, diagnostic), token);
+    }
+}
+
+#[test]
+fn source_result_unused_boundary_rejections() {
+    for ty in [
+        "Result[Arguments, int]",
+        "Result[Arguments, EnvError]",
+        "Result[ProcessOutput, ProcessError]",
+        "Result[Option[Child], ProcessError]",
+        "Result[int, Option[JsonValue]]",
+        "Result[Result[Child, ProcessError], int]",
+        "[int; 2]",
+    ] {
+        reject_unused(
+            &format!("pub fn unused(x: {ty}) -> int:\n    return 1"),
+            DiagnosticCode::UNKNOWN_MODULE,
+            "cannot cross a module boundary",
+            Some("unused"),
+        );
+    }
+    reject_unused(
+        "pub fn unused() -> Result[JsonValue, int]:\n    return Result.Err(1)",
+        DiagnosticCode::UNKNOWN_MODULE,
+        "cannot cross a module boundary",
+        Some("unused"),
+    );
+}
+
+#[test]
+fn source_result_invalid_payloads_remain_source_errors() {
+    for (ty, message) in [
+        ("Result[int, void]", "error payload cannot be `void`"),
+        ("Result[[void; 2], int]", "void"),
+        ("Result[[Option[int]; 2], int]", "array element type"),
+    ] {
+        reject_unused(
+            &format!("pub fn unused(x: {ty}) -> int:\n    return 1"),
+            DiagnosticCode::UNKNOWN_TYPE,
+            message,
+            None,
+        );
+    }
+    reject_unused(
+        "struct Size:\n    width: int\n\npub fn unused(x: Result[Option[Size], int]) -> int:\n    return 1",
+        DiagnosticCode::UNKNOWN_MODULE,
+        "public declaration exposes private type `Size`",
+        Some("Size"),
+    );
+}
+
+#[test]
+fn private_size_export_reports_merged_exposure_at_return_annotation() {
+    let library =
+        "struct Size:\n    width: int\n\npub fn other() -> Size:\n    return Size { width: 1 }\n";
+    let root = TempDir::new("unsupported-export-size");
+    let app = result_app(&root, library, "fn main():\n    let x = relay.other()\n");
+    let exe = root.join(&executable_name("invalid"));
+    let built = build_file(&app, &exe);
+    assert!(
+        !built.internal && built.artifact.is_none() && !exe.exists(),
+        "{:?}",
+        built.diagnostics
+    );
+    assert_eq!(built.diagnostics.len(), 1, "{:?}", built.diagnostics);
+    let diagnostic = &built.diagnostics[0];
+    assert_eq!(diagnostic.code, DiagnosticCode::UNKNOWN_MODULE);
+    assert_eq!(
+        diagnostic.message,
+        "public declaration exposes private type `Size`"
+    );
+    let span = diagnostic.span.expect("exposure diagnostic span");
+    assert_eq!((span.start(), span.end()), (47, 51), "{diagnostic:?}");
+    let dependency = built
+        .sources
+        .file(span.file())
+        .expect("diagnostic span names a built source");
+    assert_eq!(dependency.text(), library);
+    assert_eq!(&dependency.text()[47..51], "Size");
+}
+
 #[test]
 fn os_results_and_copyable_status_survive_native_module_calls() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/os_types/app/main.yom");
@@ -158,33 +377,14 @@ fn sealed_owners_cannot_be_forged_from_ordinary_values() {
 }
 
 #[test]
-fn non_catalog_os_result_shape_is_rejected_at_project_boundary() {
-    let root = TempDir::new("unsupported-os-result");
-    root.write("sample/yom.toml", &library_manifest("sample"));
-    root.write(
-        "sample/src/lib.yom",
-        "pub fn number() -> Result[int, FileError]:\n    return Result.Ok(3)\n",
+fn source_result_child_read_parameter_is_valid() {
+    let root = TempDir::new("child-read");
+    let app = result_app(
+        &root,
+        "pub fn unused(x: Result[Child, ProcessError]) -> int:\n    return 1\n\npub fn one() -> int:\n    return 1\n",
+        "fn main():\n    print(relay.one())\n",
     );
-    root.write(
-        "app/yom.toml",
-        &format!(
-            "{}\n[dependencies]\nsample = {{ path = \"../sample\" }}\n",
-            library_manifest("app")
-        ),
-    );
-    let source = root.write(
-        "app/src/lib.yom",
-        "import sample\n\nfn main():\n    sample.number()\n",
-    );
-    let output = root.join("program");
-    let built = build_file(&source, &output);
-    assert!(!built.internal && built.artifact.is_none() && !output.exists());
-    assert!(built.diagnostics.iter().any(|diagnostic| {
-        diagnostic.code == DiagnosticCode::UNKNOWN_MODULE
-            && diagnostic
-                .message
-                .contains("cannot cross a module boundary")
-    }));
+    assert_eq!(run_native("child-read", &app), "1\n");
 }
 
 #[test]
@@ -898,4 +1098,127 @@ fn entry_tests_can_use_a_local_dependency() {
     let report = outcome.report.expect("test report");
     assert_eq!(report.passed, 1);
     assert_eq!(report.failed, 0);
+}
+
+// F02-03A 02b/02e (shadow + reorder portion): two facade paths to the
+// one `model.Size` declaration interchange, while an equal-shaped
+// `other.Size` and the app's own local `Size` stay distinct nominal
+// types. `left` reaches `model` by a relative dependency path and
+// `right` by the canonical absolute path; reversing import and
+// dependency order under a different root must not change identity.
+fn write_public_nominal_project(
+    root: &TempDir,
+    reversed: bool,
+    include_other: bool,
+    argument: &str,
+) -> PathBuf {
+    root.write("model/yom.toml", &library_manifest("model"));
+    root.write("model/src/lib.yom", "pub struct Size:\n    width: int\n");
+    root.write("other/yom.toml", &library_manifest("other"));
+    root.write("other/src/lib.yom", "pub struct Size:\n    width: int\n");
+    root.write(
+        "left/yom.toml",
+        &(library_manifest("left") + "\n[dependencies]\nmodel = { path = \"../model\" }\n"),
+    );
+    root.write(
+        "left/src/lib.yom",
+        "import model\n\npub fn make() -> model.Size:\n    return model.Size { width: 7 }\n",
+    );
+    let model_absolute = root.join("model").to_string_lossy().replace('\\', "/");
+    root.write(
+        "right/yom.toml",
+        &format!(
+            "{}\n[dependencies]\nmodel = {{ path = \"{model_absolute}\" }}\n",
+            library_manifest("right")
+        ),
+    );
+    root.write(
+        "right/src/lib.yom",
+        "import model\n\npub fn width(s: model.Size) -> int:\n    return s.width\n",
+    );
+    let mut dependencies = vec![("left", "../left"), ("right", "../right")];
+    if include_other {
+        dependencies.push(("other", "../other"));
+    }
+    if reversed {
+        dependencies.reverse();
+    }
+    let dependency_lines: String = dependencies
+        .iter()
+        .map(|(name, path)| format!("{name} = {{ path = \"{path}\" }}\n"))
+        .collect();
+    let imports: String = dependencies
+        .iter()
+        .map(|(name, _)| format!("import {name}\n"))
+        .collect();
+    root.write(
+        "app/yom.toml",
+        &format!(
+            "{}\n[dependencies]\n{dependency_lines}",
+            library_manifest("app")
+        ),
+    );
+    root.write(
+        "app/src/lib.yom",
+        &format!(
+            "{imports}\nstruct Size:\n    width: int\n\nfn main():\n    print(right.width({argument}))\n"
+        ),
+    )
+}
+
+#[test]
+fn public_nominal_02b_diamond_identity_both_orders() {
+    for reversed in [false, true] {
+        let root = TempDir::new("public-nominal-02b");
+        let app = write_public_nominal_project(&root, reversed, false, "left.make()");
+        let checked = check_file(&app);
+        assert!(!checked.internal, "{:?}", checked.diagnostics);
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+        assert_eq!(
+            checked.sources.len(),
+            4,
+            "app plus left plus right plus the one shared model"
+        );
+        let executable = root.join(&executable_name("program"));
+        let built = build_file(&app, &executable);
+        assert!(!built.internal, "{:?}", built.diagnostics);
+        assert_eq!(built.artifact.as_deref(), Some(executable.as_path()));
+        let output = Command::new(&executable).output().expect("native runs");
+        assert_eq!(output.status.code(), Some(0), "{:?}", output.status);
+        assert_eq!(String::from_utf8(output.stdout).expect("utf8"), "7\n");
+        assert!(output.stderr.is_empty());
+    }
+}
+
+#[test]
+fn public_nominal_02b_shadow_and_reorder_mismatches() {
+    for reversed in [false, true] {
+        for (argument, include_other, found) in [
+            ("other.Size { width: 7 }", true, "other.Size"),
+            ("Size { width: 7 }", false, "Size"),
+        ] {
+            let root = TempDir::new("public-nominal-02b-shadow");
+            let app = write_public_nominal_project(&root, reversed, include_other, argument);
+            let app_text = fs::read_to_string(&app).expect("app source");
+            let executable = root.join(&executable_name("program"));
+            let built = build_file(&app, &executable);
+            assert!(!built.internal, "{argument}: {:?}", built.diagnostics);
+            assert_eq!(built.artifact, None, "{argument}: no artifact");
+            assert!(!executable.exists(), "{argument}: no executable file");
+            assert_eq!(
+                built.diagnostics.len(),
+                1,
+                "{argument}: {:?}",
+                built.diagnostics
+            );
+            let diagnostic = &built.diagnostics[0];
+            assert_eq!(diagnostic.code, DiagnosticCode::TYPE_MISMATCH, "{argument}");
+            assert_eq!(
+                diagnostic.message,
+                format!("expected `model.Size`, found `{found}`"),
+                "{argument}"
+            );
+            assert_eq!(span_text(&app_text, diagnostic), argument, "{argument}");
+        }
+    }
 }

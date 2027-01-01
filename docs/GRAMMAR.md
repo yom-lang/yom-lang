@@ -69,7 +69,9 @@ binding = ("let" | "var") IDENT [ ":" type ] "=" expr ;
 assignment = IDENT ("=" | "+=" | "-=") expr ;
 expr = PrattExpression ;
 ```
-Pratt precedence low to high: or; and; equality; comparison; addition/subtraction; multiplication/division/remainder; prefix not/minus; postfix call/member/index. Binary operators left associative; chained comparisons rejected initially. Assignment is a statement, not expression. Lexer emits INDENT/DEDENT using stack, ignores blank/comment-only lines, emits pending DEDENT at EOF. Strings support escaped quote, backslash, newline and tab; invalid escapes rejected. Later grammar extensions require positive and negative parser fixtures before adoption. Extended syntax in other specifications is normative intent but not yet a complete formal grammar.
+Pratt precedence low to high: or; and; equality; comparison; addition/subtraction; multiplication/division/remainder; prefix not/minus; postfix call/member/index. Binary operators left associative; chained comparisons rejected initially. Assignment is a statement, not expression. Lexer emits INDENT/DEDENT using stack, ignores blank/comment-only lines, emits pending DEDENT at EOF.
+
+Strings support escaped quote, backslash, newline, tab and NUL (`\0`). Invalid escapes and raw NUL bytes in source are rejected. Later grammar extensions require positive and negative parser fixtures before adoption. Extended syntax in other specifications is normative intent but not yet a complete formal grammar.
 
 ## Phase 2 syntax additions (P2.09-P2.18)
 

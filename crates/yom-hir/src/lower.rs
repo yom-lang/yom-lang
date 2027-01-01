@@ -30,10 +30,30 @@ pub fn lower_module(
     resolution: &Resolution,
     type_info: &TypeInfo,
 ) -> Result<HirModule, Box<Diagnostic>> {
+    lower_module_with_foreign(
+        module,
+        resolution,
+        type_info,
+        &std::collections::HashMap::new(),
+    )
+}
+
+/// Lowers a type-checked module into typed HIR, mapping each external
+/// placeholder symbol present in `foreign_targets` to
+/// [`CallTarget::Foreign`] with the mapped virtual symbol span instead
+/// of an ordinary function/testing-assert dispatch (ADR-034). All
+/// other lowering is identical to [`lower_module`].
+pub fn lower_module_with_foreign(
+    module: &Module,
+    resolution: &Resolution,
+    type_info: &TypeInfo,
+    foreign_targets: &std::collections::HashMap<SymbolId, SourceSpan>,
+) -> Result<HirModule, Box<Diagnostic>> {
     let mut lowerer = Lowerer {
         module,
         resolution,
         type_info,
+        foreign_targets,
         instance_locals: Default::default(),
         contract_receivers: Default::default(),
         contract_symbol_overrides: Default::default(),
@@ -416,6 +436,7 @@ struct Lowerer<'a> {
     module: &'a Module,
     resolution: &'a Resolution,
     type_info: &'a TypeInfo,
+    foreign_targets: &'a std::collections::HashMap<SymbolId, SourceSpan>,
     /// Checked return type of the function body currently being
     /// lowered (P3.10): `?` propagation needs the enclosing
     /// `Result[U, E]` specialization, which only the function context
@@ -493,6 +514,20 @@ impl Lowerer<'_> {
                 expr.span,
                 mode,
                 Box::new(self.template_value(inner, request)?),
+            ));
+        }
+        if let Some(row) = self.type_info.conversion(expr.span)
+            && let ExprKind::Call { args, .. } = &expr.kind
+        {
+            let ty = self
+                .type_info
+                .expr_type(expr.span)
+                .ok_or_else(|| self.internal(expr.span, "missing conversion type"))?;
+            return Ok(crate::TemplateValue::Convert(
+                expr.span,
+                row,
+                ty,
+                Box::new(self.template_value(&args[0], request)?),
             ));
         }
         if let Some(symbol) = request.constructor(expr.span) {
@@ -718,11 +753,20 @@ impl Lowerer<'_> {
                             let names: &[&str] = match arm.enum_name.name.as_str() {
                                 "Option" => &["None", "Some"],
                                 "Result" => &["Ok", "Err"],
-                                _ => {
-                                    return Err(self.internal(
-                                        arm.enum_name.span,
-                                        "missing generic enum qualifier",
-                                    ));
+                                "InputError" => &yom_types::INPUT_ERROR_VARIANTS,
+                                "ConversionError" => &["OutOfRange"],
+                                "JsonError" => &yom_types::JSON_ERROR_VARIANTS,
+                                other => {
+                                    let Some(os) = yom_types::OsEnum::ALL
+                                        .into_iter()
+                                        .find(|os| os.name() == other)
+                                    else {
+                                        return Err(self.internal(
+                                            arm.enum_name.span,
+                                            "missing generic enum qualifier",
+                                        ));
+                                    };
+                                    os.variants()
                                 }
                             };
                             names
@@ -995,6 +1039,7 @@ impl Lowerer<'_> {
                 // specialization by name prefix.
                 let name_matches = |info_name: &str| match ident.name.as_str() {
                     "InputError" => info_name == "InputError",
+                    "ConversionError" => info_name == "ConversionError",
                     "JsonError" => info_name == "JsonError",
                     "Option" => info_name.starts_with("Option["),
                     "Result" => info_name.starts_with("Result["),
@@ -1735,7 +1780,12 @@ impl Lowerer<'_> {
                 right: Box::new(self.lower_expr(right)?),
             },
             ExprKind::Call { callee, args, .. } => {
-                if let Some(call) = self.type_info.collection_call(expr.span).cloned() {
+                if let Some(row) = self.type_info.conversion(expr.span) {
+                    HirExprKind::Call {
+                        target: CallTarget::Convert(row),
+                        args: vec![self.lower_expr(&args[0])?],
+                    }
+                } else if let Some(call) = self.type_info.collection_call(expr.span).cloned() {
                     let mut lowered_args = Vec::new();
                     if call.op != CollectionOp::New {
                         if let ExprKind::Member { object, .. } = &callee.kind {
@@ -1785,9 +1835,12 @@ impl Lowerer<'_> {
                     // resolved external identity, they lower to the
                     // caller-location assertion targets below while
                     // keeping the written arguments and call span.
-                    let target = self
-                        .testing_assert_target(target)
-                        .unwrap_or(CallTarget::Function(target));
+                    let target = match self.foreign_targets.get(&target) {
+                        Some(span) => CallTarget::Foreign(*span),
+                        None => self
+                            .testing_assert_target(target)
+                            .unwrap_or(CallTarget::Function(target)),
+                    };
                     let mut lowered_args = Vec::with_capacity(args.len());
                     for arg in args {
                         lowered_args.push(self.lower_expr(arg)?);

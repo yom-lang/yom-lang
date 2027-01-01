@@ -1,0 +1,167 @@
+import png
+import zlib
+
+fn same(a: buffer, b: buffer):
+    assert buffer_len(a) == buffer_len(b)
+    var i = 0
+    while i < buffer_len(a):
+        assert buffer_get(a, i) == buffer_get(b, i)
+        i += 1
+
+fn byte_value(b: u8) -> int:
+    var candidate: u8 = 0
+    var n = 0
+    while candidate != b:
+        candidate += 1
+        n += 1
+    return n
+
+fn u32le(data: buffer, offset: int) -> int:
+    return byte_value(buffer_get(data, offset)) + byte_value(buffer_get(data, offset + 1)) * 256 + byte_value(buffer_get(data, offset + 2)) * 65536 + byte_value(buffer_get(data, offset + 3)) * 16777216
+
+fn width_of(raw: buffer) -> int:
+    assert buffer_len(raw) == 8
+    return u32le(raw, 0)
+
+fn height_of(raw: buffer) -> int:
+    assert buffer_len(raw) == 8
+    return u32le(raw, 4)
+
+fn remaining_pixels(size: int) -> int:
+    requires size >= 0
+    requires size <= 16777216
+    ensures result == 16777216 - size
+    return 16777216 - size
+
+fn forward_decode(data: buffer) -> Result[buffer, int]:
+    return png.decode(data)
+
+fn expected_rgba() -> buffer:
+    let data = buffer_new()
+    buffer_push(data, 255)
+    buffer_push(data, 0)
+    buffer_push(data, 0)
+    buffer_push(data, 255)
+    buffer_push(data, 0)
+    buffer_push(data, 255)
+    buffer_push(data, 0)
+    buffer_push(data, 128)
+    buffer_push(data, 0)
+    buffer_push(data, 0)
+    buffer_push(data, 255)
+    buffer_push(data, 0)
+    buffer_push(data, 10)
+    buffer_push(data, 20)
+    buffer_push(data, 30)
+    buffer_push(data, 40)
+    return data
+
+fn decode_group():
+    let src = rgba2x2()
+    match forward_decode(src):
+        case Result.Ok(pixels):
+            same(pixels, expected_rgba())
+            assert remaining_pixels(buffer_len(pixels)) == 16777200
+        case Result.Err(code):
+            assert false
+    same(src, rgba2x2())
+    let ignored = forward_decode(src)
+    discard_result(ignored)
+    match png.decode(gray3()):
+        case Result.Ok(pixels):
+            assert buffer_len(pixels) == 12
+            assert buffer_get(pixels, 0) == 0
+            assert buffer_get(pixels, 4) == 127
+            assert buffer_get(pixels, 8) == 255
+            assert buffer_get(pixels, 3) == 255
+        case Result.Err(code):
+            assert false
+    match png.decode(pal_trns()):
+        case Result.Ok(pixels):
+            assert buffer_len(pixels) == 12
+            assert buffer_get(pixels, 3) == 0
+            assert buffer_get(pixels, 7) == 128
+            assert buffer_get(pixels, 11) == 255
+        case Result.Err(code):
+            assert false
+
+fn dimensions_group():
+    match png.dimensions(huge_dims()):
+        case Result.Ok(raw):
+            assert buffer_len(raw) == 8
+            assert width_of(raw) == 100000
+            assert height_of(raw) == 100000
+        case Result.Err(code):
+            assert false
+    match png.decode(huge_dims()):
+        case Result.Ok(pixels):
+            assert false
+        case Result.Err(code):
+            assert code == 2
+    match png.dimensions(rgba2x2()):
+        case Result.Ok(raw):
+            assert width_of(raw) == 2
+            assert height_of(raw) == 2
+        case Result.Err(code):
+            assert false
+
+fn round_trip_group():
+    let pixels = expected_rgba()
+    match png.encode(pixels, 2, 2):
+        case Result.Ok(encoded):
+            match png.decode(encoded):
+                case Result.Ok(decoded):
+                    same(decoded, pixels)
+                case Result.Err(code):
+                    assert false
+        case Result.Err(code):
+            assert false
+    match png.encode(pixels, 3, 2):
+        case Result.Ok(encoded):
+            assert false
+        case Result.Err(code):
+            assert code == 1
+    match png.encode(pixels, 0, 2):
+        case Result.Ok(encoded):
+            assert false
+        case Result.Err(code):
+            assert code == 1
+
+fn coexistence_group():
+    let data = rgba2x2()
+    match zlib.compress(data):
+        case Result.Ok(packed):
+            match zlib.decompress(packed):
+                case Result.Ok(restored):
+                    same(restored, data)
+                case Result.Err(code):
+                    assert false
+        case Result.Err(code):
+            assert false
+
+fn expect_decode_error(data: buffer, expected: int):
+    match forward_decode(data):
+        case Result.Ok(pixels):
+            assert false
+        case Result.Err(code):
+            assert code == expected
+    let ignored = forward_decode(data)
+    discard_result(ignored)
+
+VECTORS
+
+fn main():
+    let base = live_allocations()
+    decode_group()
+    assert live_allocations() == base
+    dimensions_group()
+    assert live_allocations() == base
+    round_trip_group()
+    assert live_allocations() == base
+    coexistence_group()
+    assert live_allocations() == base
+    expect_decode_error(bad_sig(), 1)
+    expect_decode_error(truncated(), 1)
+    expect_decode_error(buffer_new(), 1)
+    assert live_allocations() == base
+    print("png passed")

@@ -1,0 +1,30 @@
+{
+  "id":"YNI-03","phase":4,"status":"completed","required_phase_gate":"P3",
+  "review":"Independent ACCEPT ses_d37c0416dffeUGugZOz9XCMPjR through 6d688dd including add33e5 and qualification evidence. No blocking findings. Lead accepted 2026-12-30.",
+  "qualification":"https://github.com/yom-lang/yom-lang/actions/runs/52815230546 at add33e59648475968804d23e36f5f604802d8ae7 passed Windows x64 MSVC 163486841798 and Linux x64 163486842425. Confirmed via gh run view after the watch connection timed out.",
+  "workspace":"rbuild --profile check 20261230T183948Z-3c2745bedfbc passed at add33e59648475968804d23e36f5f604802d8ae7 after correcting codegen tests.",
+  "initial_ci":"https://github.com/yom-lang/yom-lang/actions/runs/52815068415 at f09e4b75f806e48411b79768322f60db1440d81c Linux 163486281834 and Windows 163486282319 passed all three owned consumers with zero live allocation delta before failing to compile the same five stale codegen test calls.",
+  "verifier":"https://github.com/yom-lang/yom-lang/actions/runs/52815068256 at f09e4b75f806e48411b79768322f60db1440d81c vs b50e5cd6ee8525909d26294ff14cab6877a5759b passed Windows 163486282325 and Linux 163486282524. Median paired time ratios at 100/1000/10000 legacy calls: Windows 1.010/0.808/0.816; Linux 0.964/0.961/0.959. Fixed locals and single block; does not measure owned outputs or whole-compiler time.",
+  "workspace_correction":"20261230T183847Z-9950da77e55a caught five stale codegen test calls. add33e59648475968804d23e36f5f604802d8ae7 supplies explicit grants and adds an incompatible owner regression.",
+  "linux":"CLI build 20261230T183431Z-e70d89781f4b; remote formatting and foreign_calls 20261230T183629Z-a12ce3596381 passed 8 tests (manual benchmark ignored); SDK 20261230T183750Z-fbc282d75d66 passed existing consumers and new C, Rust and direct bypass archives, all three with zero live allocation delta.",
+  "title":"Bounded owned text and binary results from a single native call",
+  "dependencies":["YNI-02","STR-01"],
+  "interface_review":"ACCEPT ses_d380c039bffeTi0N65FEMzhxKG at f88a163, no blockers. Lead accepted ADR-038 for isolated implementation.",
+  "specifications":["docs/ADR-038.md","docs/ADR-036.md","docs/ADR-037.md","docs/CONTRACTS.md","docs/ADR-002.md"],
+  "scope":["Lead-owned ni/yni. Independent interface acceptance required before implementation. Preserve schemas 1 and 2."],
+  "allowed_files":["docs/ADR-038.md","docs/RUNTIME.md","planning/native/YNI-03.json","planning/CURRENT.md","planning/native-integration.md","crates/yom-{driver,mir,codegen,runtime,types,ownership}/src/**","crates/yom-{driver,mir,codegen,runtime,types,ownership}/tests/**","native-lab/sdk/yni/**",".github/workflows/ni-compiler.yml"],
+  "inputs":["native-lab/sdk/yni/fixtures/owned.json: package owned, text(string) -> string, echo(buffer) -> buffer, probe(int,string,buffer,int) -> string; each capacity 4. Independent owned.h, owned.c, owned.rs, owned_harness.c, owned.yom in fixtures/."],
+  "outputs":["Deterministic adapter.c, adapter.rs and exports.json per ADR-038. Source-free archive consumers receive Result[string,int] or Result[buffer,int]."],
+  "deliverables":["Validated schema, typed grants, read ownership, verified lowering, runtime helpers, generated C/Rust bindings and dual-host evidence."],
+  "acceptance_criteria":[
+    "Document runtime-only buffer access and owned construction, empty slices, strict counted UTF-8, traps and allocation accounting. Keep the paired verifier fixture compatible with b50e5cd.",
+    "SDK: reject bool, float and exponent capacities, malformed profiles/results and reserved yni3_ names without partial publication. Require byte-identical regeneration. Exercise text(int) -> string in a separate no-string-input adapter.",
+    "Consume both providers from archives without provider sources. Reuse borrowed string and buffer inputs after success and failure.",
+    "Strict duplicate/unknown/type rejection, schema crossover, bound 0/1/16777216/16777217 and wrong prototypes. Forged MIR: wrong Ok/Err type, Copy, offset, tag, arity, uninitialized operand and absent grant.",
+    "Both adapters: empty, exact a-NUL-C3-A9, FF-00-80-01 binary, five-byte overflow, invalid UTF-8, null and length boundaries, untouched written sentinel on failure, dirty scratch, status normalization and invocation count.",
+    "Direct bypass archive: success with unwritten/oversized length or invalid text yields Err(3); errors ignore dirty output. Exercise ignored, matched and propagated owners with leak checks. Both hosts, independent implementation review and paired verifier comparison."
+  ],
+  "validation_commands":["Isolated YomYNI01: rbuild cargo build --locked -p yom-cli","rbuild python3 native-lab/sdk/yni/check.py","rbuild --profile check","GitHub Actions ni-compiler and paired verifier scaling on Linux and Windows; record SHA, run URLs and job IDs."],
+  "out_of_scope":["Real HTTP and zlib qualification follow separately before authoring guidance. No resource handles, streaming, implicit builds, Alpha 5 merge or release."],
+  "review_required":true
+}

@@ -5,9 +5,13 @@
 //! inference, function signature checking, mutability checks and all-path
 //! return checking. It consumes an AST module and its name resolution and
 //! produces [`TypeInfo`] side tables plus `E2xxx` diagnostics for HIR lowering.
+//!
+//! [`IntegerConversion`] classifies integer ranges for the compiler. Catalog
+//! entries neither declare Yom functions nor authorize cross-module transport.
 
 mod check;
 mod collection;
+mod conversion;
 mod layout;
 mod literal;
 mod ops;
@@ -15,13 +19,15 @@ mod primitive;
 
 pub use check::{GenericInstance, GenericParameter, GenericSlot, MAX_GENERIC_INSTANCES};
 pub use collection::{CollectionCallInfo, CollectionInfo, CollectionKind, CollectionOp};
+pub use conversion::{ConversionMode, IntegerConversion};
 
 pub use check::{
-    CanonicalType, EffectiveContractClause, EffectiveContracts, EnumInfo, EnumPayloadFieldInfo,
-    EnumVariantInfo, EnvOp, ExternalFunctionInfo, ForSourceInfo, ForSourceKind, FunctionInfo,
-    INPUT_ERROR_VARIANTS, JSON_ERROR_VARIANTS, MethodInfo, OsEnum, ProtocolPrimitiveFunction,
-    ProtocolPrimitiveOp, StructFieldInfo, StructInfo, TypeCheckResult, TypeInfo, check_module,
-    check_module_with_external, check_module_with_external_canonical, is_reserved_type_name,
+    CanonicalType, CompilerNominal, EffectiveContractClause, EffectiveContracts, EnumInfo,
+    EnumPayloadFieldInfo, EnumVariantInfo, EnvOp, ExternalFunctionInfo, ForSourceInfo,
+    ForSourceKind, FunctionInfo, INPUT_ERROR_VARIANTS, JSON_ERROR_VARIANTS, MethodInfo, OsEnum,
+    ProtocolPrimitiveFunction, ProtocolPrimitiveOp, StructFieldInfo, StructInfo, TypeCheckResult,
+    TypeInfo, check_module, check_module_with_external, check_module_with_external_canonical,
+    is_reserved_type_name,
 };
 pub use layout::{
     FieldLayout, HANDLE_LAYOUT, LayoutError, align_up, array_layout, array_slot_layout,

@@ -1,0 +1,62 @@
+{
+  "id": "PNG-01",
+  "phase": 4,
+  "status": "completed",
+  "required_phase_gate": "P3",
+  "title": "Integrate C libpng 1.6.59 through generated YNI adapters as native package png",
+  "baseline": "ni/yni c29a20490f11d8882f187126dc812b457d438396 in dedicated worktree/branch ni/png-libpng. Independent AI author; no compiler, runtime, SDK or specification changes.",
+  "dependencies": ["YNI-03", "YNI-05", "YNI-06"],
+  "specifications": ["docs/ADR-034.md", "docs/ADR-035.md", "docs/ADR-036.md", "docs/ADR-038.md", "docs/ADR-010.md", "docs/CONTRACTS.md", "docs/ADR-002.md", "planning/native-integration.md"],
+  "scope": ["Independent author on branch ni/png-libpng only. Interface reviews recorded in INTERFACE.md; implementation review after. New branch-scoped CI only; shared ni-compiler.yml untouched without Lead approval. No package publication."],
+  "out_of_scope": ["Compiler, runtime, SDK and ABI extensions, shared CI changes, publication and Alpha 5 integration."],
+  "allowed_files": ["native-lab/png/**", "planning/native/PNG-01.json", "planning/native-integration.md", "planning/CURRENT.md", ".github/workflows/ni-png-libpng.yml"],
+  "inputs": [
+    "native-lab/png/INTERFACE.md (mapping proposal incl. B1-B6/M1-M3 sections, spike record and v3 disposition)",
+    "Pinned libpng 1.6.59: https://download.sourceforge.net/libpng/libpng-1.6.59.tar.gz SHA256 86a3e4b501f7f50e392c4e456ea158893e9a595b1c63eb88c7bb9f6cf8772dad (libpng.org current-version checksums; signed tag cd952f49f95bb27154ae77dbb103032d95f6e580; GitHub release has no file assets). Verify before extraction; compile upstream scripts/pnglibconf.h.prebuilt verbatim and the 15 upstream units from scripts/makefile.std.",
+    "Pinned zlib 1.4 (existing YNI-05 pin): https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz SHA256 02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584. PNG archive compiles the same units with -DZ_PREFIX so png+zlib packages never collide."
+  ],
+  "outputs": [
+    "import png; png.decode(data: buffer) -> Result[buffer,int] (RGBA8 rows, length w*h*4); png.dimensions(data: buffer) -> Result[buffer,int] (exactly 8 bytes: width u32 LE then height u32 LE); png.encode(pixels: buffer, width: int, height: int) -> Result[buffer,int]. Single native package png 0.1.0.",
+    "Native layer schema 3 read_call_only abort: yni3_png_v1_decode(buffer)->buffer cap 16777216; yni3_png_v1_dimensions(buffer)->buffer cap 8; yni3_png_v1_encode(buffer,int,int)->buffer cap 16777216. Declaration in native-lab/png/png.json (zlib-layout). Generated adapter is the only ABI glue; provider.h maps short names to package_png_* exactly as YNI-05."
+  ],
+  "semantics": [
+    "Decode: low-level libpng sequential API, in-memory read callback; transforms png_set_expand + png_set_strip_16 + png_set_gray_to_rgb + png_set_add_alpha(0xff, PNG_FILLER_AFTER) + png_set_interlace_handling pass loop; no gamma/background/alpha-mode conversion and no premultiplication, so sample values (including colour bytes of alpha=0 pixels) are preserved. All ancillary chunks except PLTE/tRNS are ignored via png_set_keep_unknown_chunks(NEVER,NULL,-1) (never stored/decompressed; chunk_malloc_max 1048576; user limits raised to 2^31-1). Overflow-safe capacity check w*h*4 <= 16777216 after png_read_info and before row allocation, else Err(2); libpng data errors (bad signature, corrupt/truncated IDAT, critical CRC, trailing bytes after IEND) Err(1); create/protocol failures Err(3). No message-string matching.",
+    "Dimensions: signature + png_read_info + png_get_IHDR only; reports any spec-valid size 1..2^31-1 (zero -> Err(1)); does not decode pixel data and ignores trailing data by design. Output format (8-byte LE u32 pair) is documented in README; the consumer example ships canonical width_of/height_of helpers (body asserts, no builtin calls in predicates).",
+    "Encode: RGBA8 rows via png_set_IHDR/PNG_COLOR_TYPE_RGBA, bounded in-memory writer; precedence: adapter INT64 guard ->2, dims<1 ->1, pixel-length mismatch ->1, dims>UINT32_MAX ->2, encoded size>capacity ->2, other libpng write errors ->3. No ancillary chunks are written; encoded bytes are not promised byte-stable across libpng/zlib versions.",
+    "No Yom wrapper package: spike proved source-package exports cannot cross module boundaries with native Result shapes or user aggregates (E2024, canonical_external_signature). Direct native import is the only within-spec path (round-3 review APPROVE v3)."
+  ],
+  "deliverables": [
+    "native-lab/png/{INTERFACE.md,README.md,SKILL-REPORT.md,png.json,provider.h,provider.c,probe.c,check.py,main.yom,upstream/}",
+    "check.py explicitly prepares source-free native package (yom.toml + native.json merged from generated exports with host target, archive path/SHA256 and system_libraries ([] Windows, [\"m\"] Linux for libm), + archive only; zlib layout), generates adapters twice and from key-reordered JSON and byte-compares, compiles pinned libpng+zlib(Z_PREFIX)+provider+adapter with -Werror equivalents, audits archive symbols (no unprefixed zlib symbols), runs raw ABI probe against independently constructed PNG fixtures incl. ASan/LSan stress on Linux, then removes the build tree and builds/runs archive-only Yom consumers (png, and png+zlib coexistence) asserting zero net live_allocations delta.",
+    "Remote evidence: rbuild Linux jobs and GitHub Actions Windows/Linux jobs at the tested SHA recorded in this file; no local builds."
+  ],
+  "acceptance_criteria": [
+    "Fixtures with independently known pixels: RGBA8 (alpha 0 and partial, colours preserved), RGB8, gray8, gray+alpha8, palette8, palette+tRNS partial alpha, gray+tRNS, gray1/gray2/gray4 and palette1/palette2 packed bits, RGB16/gray16/gray+alpha16/RGBA16 high-byte strip, RGB16+tRNS, interlaced RGB8 and interlaced palette+tRNS (asymmetric 5x3); 2048x2048 exact-capacity decode (SHA-256 of expected), 2049x2048 over capacity Err(2); large single-IDAT 1024x1024 exact decode.",
+    "Negative/precedence: invalid signature, empty input, truncated IDAT (dimensions still Ok), corrupt IHDR/PLTE/IDAT CRCs, corrupt IDAT data, missing IEND, trailing byte after IEND (dimensions Ok), zero-dimension IHDR -> decode/dimensions Err(1) as tabled; corrupt gAMA/tEXt CRC and oversized iCCP/zTXt decompression bombs and 10000-chunk file -> Ok (ignored chunks, bounded); 100000x100000 and (2^31-1)x1 IHDRs: dimensions Ok with true LE size, decode Err(2) without decoding; over-capacity+corrupt-IDAT -> Err(2); encode precedence (adapter guard, dims<1, length mismatch, INT64_MAX dims) per INTERFACE.md order; incompressible 2048x2048 encode -> Err(2); damaged upstream tarball digest rejected; raw-ABI sentinel checks on all failures; ASan/LSan stress leak check on Linux.",
+    "Spike gate evidence (not qualification): wrapper design disproved by jobs 20261230T214427Z-02302b4b90d8 (cli build), 20261230T214634Z-d7e51d14210f (E2020 invariant), 20261230T214724Z-d916f2e2ac8e and 20261230T214812Z-cb85f1d1f2c1 (E2024 canonical shapes); round-3 independent review APPROVE v3 recorded in INTERFACE.md. Spike sources removed from the deliverable tree.",
+    "Yom consumer: decode known fixtures to exact pixels, dimensions exact LE bytes for 258x3 plus helper extraction, encode->decode round trip verified again by an independent Python PNG parse (chunks + inflate + unfilter), input reuse after calls, forwarded and discarded results, cleanup on success and failure, zero net live Yom allocation delta, integer contract helper (skill pattern, body-assert helpers for dimensions unpacking), png+zlib coexistence in one binary.",
+    "Both hosts at the same revision through approved infrastructure; interface (3 rounds) and implementation each receive an independent review verdict recorded here."
+  ],
+  "validation_commands": [
+    "rbuild cargo build --locked -p yom-cli",
+    "rbuild python3 native-lab/png/check.py",
+    "rbuild python3 native-lab/sdk/yni/check.py",
+    "rbuild --profile check",
+    "ni-png-libpng Actions Linux x86-64 GNU and Windows x64 MSVC (new branch-scoped workflow; shared ni-compiler.yml untouched pending Lead decision)"
+  ],
+  "review_required": true,
+  "interface_review": "Round 3 APPROVE v3 baseline with conditions (ses_d3721ddccffeZW4BlSGBGnLdKz): single native package png, no wrapper. C1-C8 from round 2 carry over. C9/G6 closed by implementation evidence (libpng rejects unknown critical chunks; no discard policy exists). G7 canonical-signature extension is a Lead gap. Spike evidence in INTERFACE.md.",
+  "implementation_review": "Round 4 ACCEPT WITH CONDITIONS (ses_d3721ddccffeZW4BlSGBGnLdKz at ee5280a/77d4d0a): no provider correctness defects. F1 --profile check gate open (builder outage; rerun or Lead waiver required). F2 ASan stress fixture swapped bad_sig->truncated so longjmp cleanup is exercised (rerun via CI). F3 documentation alignment folded. F4 optional items partially folded (workflow zlib path).",
+  "evidence": [
+    "Lead accepted PNG-01 on 2026-12-31. F1 closed without waiver: clean git archive of d847f4b staged with isolated YomYNI01 configuration, rbuild --profile check 20261231T035521Z-3f361c21a5bb passed formatting, Clippy, workspace build and tests. F2-F4 addressed at 0395d4e. Ledger JSON correction parsed remotely in 20261231T035621Z-406a0a918dde. Earlier failed attempts retained below for history.",
+    "Lead confirmed https://github.com/yom-lang/yom-lang/actions/runs/52858371823 at 0395d4e18682d0b85a9d98ac150cc56499ad233d: Windows 163633327976 and Linux 163633328601 passed archive-only PNG and zlib coexistence with zero live Yom delta; Linux ASan/LSan stress passed 200 iterations. Only INTERFACE.md and the ledger changed through d847f4b.",
+    "Spike (gate only, Linux rbuild): cli build 20261230T214427Z-02302b4b90d8 passed; spike attempts failed as designed evidence: 20261230T214618Z-736e7e8888ff (harness include, fixed), 20261230T214634Z-d7e51d14210f (E2020), 20261230T214724Z-d916f2e2ac8e (E2024 Size), 20261230T214812Z-cb85f1d1f2c1 (E2024 Result[buffer,int]).",
+    "Linux rbuild png qualification PASS: job 20261230T221228Z-2db22f34b836 (python3 -u native-lab/png/check.py) - all decode/dimensions fixtures, encode independent-parse round trips, ASan/LSan stress, symbol audit, archive-only Yom consumer incl. png+zlib coexistence and zero live delta, contract-failure variant. One earlier attempt (20261230T220611Z-dc354118e9dd) was killed (137) after 328s with no output - transient builder OOM suspected; rerun passed cleanly.",
+    "Linux rbuild SDK check PASS: job 20261230T221345Z-41fe50fb4566 (python3 -u native-lab/sdk/yni/check.py).",
+    "GitHub Actions run 52850776799 at 3223272: Linux PASS, Windows FAIL - raw ABI fixtures all passed on Windows; Yom consumer link failed with 7 unresolved __imp_ CRT externals because the archive was compiled /MD while the Yom consumer links /MT. Fixed by compiling the Windows archive /MT (commit ee5280a).",
+    "GitHub Actions run 52852668233 at ee5280a: PASS both hosts (Windows job 163613954033, Linux job 163613954364) via new branch workflow ni-png-libpng.yml. Run: https://github.com/yom-lang/yom-lang/actions/runs/52852668233",
+    "GitHub Actions run 52855682705 at 77d4d0a: PASS both hosts (docs-only child of ee5280a).",
+    "GitHub Actions run 52858371823 at 0395d4e: PASS both hosts (Windows job 163633327976, Linux job 163633328601) incl. F2 fix (ASan stress corrupt fixture now truncated, exercising longjmp cleanup) and F3/F4 doc/workflow alignment. Implementation review round 4: ACCEPT WITH CONDITIONS (F1 profile-check rerun-or-waiver still open at record time; builder still unreachable 2026-12-30 diagnostics exit 40).",
+    "rbuild --profile check UNVERIFIED: job 20261230T221502Z-3563e6a15a87 failed compiling yom-types with errors referencing SymbolKind::Trait/TraitMethod, which do not exist at c29a204 (crates/yom-resolve/src/symbol.rs at HEAD has no such variants; git diff c29a204..HEAD over crates/ is empty) - consistent with the shared remote source dir being overwritten mid-job by a dx/alpha5 worktree sync (trait work in progress there). Retry blocked: builder unreachable on both SSH routes (rbuild --diagnostics exit 40 after clearing wedged sockets, job 20261230T223037Z-cf14f5068611 exit 41). No local build attempted per AGENTS.md. Fresh CI builds of yom-cli passed on both hosts in run 52852668233."
+  ]
+}

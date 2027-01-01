@@ -23,8 +23,8 @@ use yom_types::{
 };
 
 use crate::abi::{
-    RuntimeSymbols, declare_runtime_init, declare_startup_capture, declare_startup_release,
-    env_runtime_symbol, machine_type_for_target, validate_env_call,
+    RuntimeSymbols, declare_foreign_import, declare_runtime_init, declare_startup_capture,
+    declare_startup_release, env_runtime_symbol, machine_type_for_target, validate_env_call,
 };
 use crate::{
     CodegenError, EntryPoint, Target, contract_clause_code, declare_entry, entry_signature,
@@ -44,6 +44,7 @@ pub(crate) struct CodegenContext<'a> {
     module: ObjectModule,
     target: Target,
     mir: &'a MirModule,
+    verified: &'a yom_mir::VerifiedMir,
     sources: &'a SourceMap,
     runtime: RuntimeSymbols,
     strings: HashMap<String, DataId>,
@@ -53,6 +54,9 @@ pub(crate) struct CodegenContext<'a> {
     callbacks: HashMap<CollectionCallbackKey, CollectionCallback>,
     callback_order: Vec<CollectionCallbackKey>,
     function_ids: Vec<FuncId>,
+    /// Validated native-package foreign symbols declared so far in
+    /// this module (ADR-034), so repeated calls share one import.
+    foreign_symbols: HashMap<String, FuncId>,
     test_ids: Vec<FuncId>,
     target_config: TargetFrontendConfig,
 }
@@ -81,10 +85,11 @@ struct CollectionCallback {
 impl<'a> CodegenContext<'a> {
     pub(crate) fn new(
         mut module: ObjectModule,
-        mir: &'a MirModule,
+        verified: &'a yom_mir::VerifiedMir,
         sources: &'a SourceMap,
         target: Target,
     ) -> Result<Self, CodegenError> {
+        let mir = verified.module();
         let runtime = RuntimeSymbols::declare(&mut module, target)?;
         let target_config = module.target_config();
 
@@ -206,6 +211,7 @@ impl<'a> CodegenContext<'a> {
             module,
             target,
             mir,
+            verified,
             sources,
             runtime,
             strings,
@@ -215,6 +221,7 @@ impl<'a> CodegenContext<'a> {
             callbacks,
             callback_order,
             function_ids,
+            foreign_symbols: HashMap::new(),
             test_ids,
             target_config,
         })
@@ -381,9 +388,8 @@ impl<'a> CodegenContext<'a> {
             };
             // ADR-026 (Windows only): `yom_runtime_init()` is the FIRST
             // call in every generated main/test wrapper, before startup
-            // capture, the callee (whose direct `puts` calls count as
-            // I/O) or any other I/O-capable runtime helper runs, so the
-            // CRT streams are in binary mode before any translated I/O.
+            // capture, the callee or any I/O-capable runtime helper,
+            // so CRT streams are in binary mode before translated I/O.
             // Declared lazily here so Linux objects and Windows library
             // objects (`EntryPoint::None`) carry no such import. Linux
             // wrappers declare no init import and go straight to capture.
@@ -979,6 +985,85 @@ impl<'a> CodegenContext<'a> {
                 };
                 store_local(builder, *dest, slots, cloned)
             }
+            InstructionKind::Convert {
+                source,
+                destination,
+                mode,
+                operand,
+                dest,
+            } => {
+                let input = self.emit_operand(
+                    builder,
+                    &Operand::Local(*operand),
+                    Type::Primitive(*source),
+                    function,
+                    slots,
+                )?;
+                let signed = source.is_signed_integer();
+                let wide = to_i64(builder, input, signed);
+                let machine = machine_type_for_target(self.target, Type::Primitive(*destination))
+                    .ok_or_else(|| {
+                    CodegenError::Unsupported("invalid conversion type".into())
+                })?;
+                let convert = |builder: &mut FunctionBuilder| {
+                    if machine == types::I64 {
+                        wide
+                    } else {
+                        builder.ins().ireduce(machine, wide)
+                    }
+                };
+                if *mode == yom_types::ConversionMode::Total {
+                    let value = convert(builder);
+                    return store_local(builder, *dest, slots, value);
+                }
+
+                // Compare in the original sign domain. Only materialize limits
+                // strictly inside the source interval, so they fit that domain.
+                let (lo, hi) = source.integer_range().expect("verified source");
+                let (min, max) = destination.integer_range().expect("verified destination");
+                let mut valid = builder.ins().iconst(types::I8, 1);
+                if lo < min {
+                    valid =
+                        builder
+                            .ins()
+                            .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, wide, min as i64);
+                }
+                if hi > max {
+                    let cc = if signed {
+                        IntCC::SignedLessThanOrEqual
+                    } else {
+                        IntCC::UnsignedLessThanOrEqual
+                    };
+                    let limit = builder.ins().iconst(types::I64, max as i64);
+                    let upper = builder.ins().icmp(cc, wide, limit);
+                    valid = builder.ins().band(valid, upper);
+                }
+                let shell =
+                    mir_enum_for_type(self.mir, local_type(function, *dest)?, "conversion")?;
+                let layout = shell.layout;
+                let ok_offset = shell.variants[0].payload[0].offset;
+                let err = &shell.variants[1].payload[0];
+                let err_offset = err.offset;
+                let error_layout = mir_enum_for_type(self.mir, err.ty, "conversion error")?.layout;
+                let ok = builder.create_block();
+                let fail = builder.create_block();
+                let join = builder.create_block();
+                builder.ins().brif(valid, ok, &[], fail, &[]);
+                builder.switch_to_block(ok);
+                let value = convert(builder);
+                let result =
+                    self.emit_result_with_payload(builder, layout, 0, ok_offset, value, span)?;
+                store_local(builder, *dest, slots, result)?;
+                builder.ins().jump(join, &[]);
+                builder.switch_to_block(fail);
+                let error = self.emit_tagged_shell(builder, error_layout, 0, span)?;
+                let result =
+                    self.emit_result_with_payload(builder, layout, 1, err_offset, error, span)?;
+                store_local(builder, *dest, slots, result)?;
+                builder.ins().jump(join, &[]);
+                builder.switch_to_block(join);
+                Ok(())
+            }
             InstructionKind::Unary { dest, op, operand } => {
                 let ty = local_type(function, *dest)?;
                 let value = self.emit_operand(builder, operand, ty, function, slots)?;
@@ -1416,27 +1501,25 @@ impl<'a> CodegenContext<'a> {
             ));
         };
         if primitive == Primitive::String {
-            let func_ref = self
-                .module
-                .declare_func_in_func(self.runtime.strcmp, builder.func);
-            let call = builder.ins().call(func_ref, &[left, right]);
-            let Some(&result) = builder.inst_results(call).first() else {
-                return Err(CodegenError::Unsupported(
-                    "strcmp call returned no result".to_owned(),
-                ));
-            };
-            let cc = match op {
-                BinaryOp::Eq => IntCC::Equal,
-                BinaryOp::Ne => IntCC::NotEqual,
-                BinaryOp::Lt => IntCC::SignedLessThan,
-                BinaryOp::Le => IntCC::SignedLessThanOrEqual,
-                BinaryOp::Gt => IntCC::SignedGreaterThan,
-                BinaryOp::Ge => IntCC::SignedGreaterThanOrEqual,
+            let (symbol, cc) = match op {
+                BinaryOp::Eq => (self.runtime.string_different, IntCC::Equal),
+                BinaryOp::Ne => (self.runtime.string_different, IntCC::NotEqual),
+                BinaryOp::Lt => (self.runtime.string_compare, IntCC::SignedLessThan),
+                BinaryOp::Le => (self.runtime.string_compare, IntCC::SignedLessThanOrEqual),
+                BinaryOp::Gt => (self.runtime.string_compare, IntCC::SignedGreaterThan),
+                BinaryOp::Ge => (self.runtime.string_compare, IntCC::SignedGreaterThanOrEqual),
                 _ => {
                     return Err(CodegenError::Unsupported(format!(
                         "operator {op:?} is not valid on strings"
                     )));
                 }
+            };
+            let func_ref = self.module.declare_func_in_func(symbol, builder.func);
+            let call = builder.ins().call(func_ref, &[left, right]);
+            let Some(&result) = builder.inst_results(call).first() else {
+                return Err(CodegenError::Unsupported(
+                    "string comparison returned no result".to_owned(),
+                ));
             };
             return Ok(builder.ins().icmp_imm_s(cc, result, 0));
         }
@@ -1522,7 +1605,7 @@ impl<'a> CodegenContext<'a> {
                     | Primitive::Usize => (self.runtime.print_uint, to_i64(builder, value, false)),
                     Primitive::F32 => (self.runtime.print_f32, value),
                     Primitive::F64 | Primitive::Float => (self.runtime.print_f64, value),
-                    Primitive::String => (self.runtime.puts, value),
+                    Primitive::String => (self.runtime.print_string, value),
                     Primitive::Void | Primitive::Buffer => {
                         return Err(CodegenError::Unsupported(format!(
                             "`print` argument has unsupported type `{arg_ty}`"
@@ -1596,6 +1679,228 @@ impl<'a> CodegenContext<'a> {
                         )));
                     };
                     store_local(builder, dest, slots, result)?;
+                }
+                Ok(())
+            }
+            CallTarget::Foreign(foreign_span) => {
+                // ABI flavor comes only from the verified grant, not the operands.
+                let signature = self
+                    .verified
+                    .foreign_signature(foreign_span)
+                    .ok_or_else(|| CodegenError::Unsupported("missing foreign grant".into()))?;
+                let legacy = signature == yom_mir::ForeignSignature::LegacyCount;
+                if args.len() != signature.params().len() {
+                    return Err(CodegenError::Unsupported(format!(
+                        "foreign call in `{}` has {} arguments",
+                        function.name,
+                        args.len()
+                    )));
+                }
+                let Some(dest_local) = dest else {
+                    return Err(CodegenError::Unsupported(
+                        "foreign call has no destination".to_owned(),
+                    ));
+                };
+                let symbol = foreign_symbol_text(self.sources, foreign_span, signature)?;
+                let shell = resolve_foreign_result_shell(
+                    self.mir,
+                    local_type(function, dest_local)?,
+                    signature,
+                )?;
+                let mut words = Vec::with_capacity(2 * args.len() + 3);
+                for (arg, &param) in args.iter().zip(signature.params()) {
+                    let value =
+                        self.emit_operand(builder, arg, Type::primitive(param), function, slots)?;
+                    if param == Primitive::Buffer {
+                        let data = self
+                            .module
+                            .declare_func_in_func(self.runtime.buffer_data, builder.func);
+                        let call = builder.ins().call(data, &[value]);
+                        words.push(*builder.inst_results(call).first().ok_or_else(|| {
+                            CodegenError::Unsupported("missing buffer data".into())
+                        })?);
+                    } else {
+                        words.push(value);
+                    }
+                    if matches!(param, Primitive::String | Primitive::Buffer) {
+                        let len = if param == Primitive::String {
+                            self.runtime.string_len
+                        } else {
+                            self.runtime.buffer_len
+                        };
+                        let len_fn = self.module.declare_func_in_func(len, builder.func);
+                        let len_call = builder.ins().call(len_fn, &[value]);
+                        words.push(*builder.inst_results(len_call).first().ok_or_else(|| {
+                            CodegenError::Unsupported("missing native input length".into())
+                        })?);
+                    }
+                }
+                let out_slot = builder.func.create_sized_stack_slot(
+                    cranelift_codegen::ir::StackSlotData::new(
+                        cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
+                        8,
+                        3,
+                    ),
+                );
+                let scratch = if let Some(size) = signature.capacity() {
+                    let data = self.emit_alloc(
+                        builder,
+                        Layout {
+                            size: size as usize,
+                            align: 1,
+                        },
+                        span,
+                    )?;
+                    let capacity = builder.ins().iconst(types::I64, i64::from(size));
+                    words.extend([data, capacity]);
+                    Some((data, capacity))
+                } else {
+                    None
+                };
+                let initial = builder
+                    .ins()
+                    .iconst(types::I64, if scratch.is_some() { -1 } else { 0 });
+                builder.ins().stack_store(types::I64, initial, out_slot, 0);
+                let out_addr = builder.ins().stack_addr(types::I64, out_slot, 0);
+                words.push(out_addr);
+                let foreign_id = if let Some(id) = self.foreign_symbols.get(&symbol).copied() {
+                    id
+                } else {
+                    let id = declare_foreign_import(
+                        &mut self.module,
+                        self.target,
+                        &symbol,
+                        words.len(),
+                    )?;
+                    self.foreign_symbols.insert(symbol.clone(), id);
+                    id
+                };
+                let foreign_fn = self.module.declare_func_in_func(foreign_id, builder.func);
+                let call = builder.ins().call(foreign_fn, &words);
+                let status = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported(format!(
+                        "foreign symbol `{symbol}` returned no status"
+                    ))
+                })?;
+
+                let count_check_block = builder.create_block();
+                let status_one_block = builder.create_block();
+                let ok_block = builder.create_block();
+                let range_block = builder.create_block();
+                let invalid_block = builder.create_block();
+                let unexpected_block = builder.create_block();
+                let continuation = builder.create_block();
+
+                let is_ok = builder.ins().icmp_imm_s(IntCC::Equal, status, 0);
+                builder
+                    .ins()
+                    .brif(is_ok, count_check_block, &[], status_one_block, &[]);
+                builder.switch_to_block(status_one_block);
+                if !legacy {
+                    let other = builder.create_block();
+                    let range = builder.ins().icmp_imm_s(IntCC::Equal, status, 2);
+                    builder.ins().brif(range, range_block, &[], other, &[]);
+                    builder.switch_to_block(other);
+                }
+                let is_one = builder.ins().icmp_imm_s(IntCC::Equal, status, 1);
+                builder
+                    .ins()
+                    .brif(is_one, invalid_block, &[], unexpected_block, &[]);
+
+                builder.switch_to_block(count_check_block);
+                let raw_count = builder
+                    .ins()
+                    .stack_load(types::I64, types::I64, out_slot, 0);
+                let payload = if let Some((data, capacity)) = scratch {
+                    let text = builder.ins().iconst(
+                        types::I64,
+                        i64::from(signature.result() == Primitive::String),
+                    );
+                    let (line, column) = env_call_location(builder, self.sources, span);
+                    let copy = self
+                        .module
+                        .declare_func_in_func(self.runtime.foreign_copy, builder.func);
+                    let call = builder
+                        .ins()
+                        .call(copy, &[data, raw_count, capacity, text, line, column]);
+                    let owned = *builder
+                        .inst_results(call)
+                        .first()
+                        .ok_or_else(|| CodegenError::Unsupported("missing native output".into()))?;
+                    let valid = builder.ins().icmp_imm_s(IntCC::NotEqual, owned, 0);
+                    builder
+                        .ins()
+                        .brif(valid, ok_block, &[], unexpected_block, &[]);
+                    owned
+                } else if legacy {
+                    let too_big =
+                        builder
+                            .ins()
+                            .icmp_imm_s(IntCC::UnsignedGreaterThan, raw_count, i64::MAX);
+                    builder.ins().brif(too_big, range_block, &[], ok_block, &[]);
+                    raw_count
+                } else {
+                    builder.ins().jump(ok_block, &[]);
+                    raw_count
+                };
+
+                builder.switch_to_block(ok_block);
+                let ok_ptr = self.emit_result_with_payload(
+                    builder,
+                    shell.layout,
+                    shell.ok_discriminant,
+                    shell.ok_offset,
+                    payload,
+                    span,
+                )?;
+                store_local(builder, dest_local, slots, ok_ptr)?;
+                builder.ins().jump(continuation, &[]);
+
+                builder.switch_to_block(range_block);
+                let range_value = builder.ins().iconst(types::I64, 2);
+                let range_ptr = self.emit_result_with_payload(
+                    builder,
+                    shell.layout,
+                    shell.err_discriminant,
+                    shell.err_offset,
+                    range_value,
+                    span,
+                )?;
+                store_local(builder, dest_local, slots, range_ptr)?;
+                builder.ins().jump(continuation, &[]);
+
+                builder.switch_to_block(invalid_block);
+                let invalid_value = builder.ins().iconst(types::I64, 1);
+                let invalid_ptr = self.emit_result_with_payload(
+                    builder,
+                    shell.layout,
+                    shell.err_discriminant,
+                    shell.err_offset,
+                    invalid_value,
+                    span,
+                )?;
+                store_local(builder, dest_local, slots, invalid_ptr)?;
+                builder.ins().jump(continuation, &[]);
+
+                builder.switch_to_block(unexpected_block);
+                let unexpected_value = builder.ins().iconst(types::I64, 3);
+                let unexpected_ptr = self.emit_result_with_payload(
+                    builder,
+                    shell.layout,
+                    shell.err_discriminant,
+                    shell.err_offset,
+                    unexpected_value,
+                    span,
+                )?;
+                store_local(builder, dest_local, slots, unexpected_ptr)?;
+                builder.ins().jump(continuation, &[]);
+
+                builder.switch_to_block(continuation);
+                if let Some((data, _)) = scratch {
+                    let free = self
+                        .module
+                        .declare_func_in_func(self.runtime.free, builder.func);
+                    builder.ins().call(free, &[data]);
                 }
                 Ok(())
             }
@@ -1675,6 +1980,7 @@ impl<'a> CodegenContext<'a> {
                 );
                 Ok(())
             }
+            CallTarget::Convert(_) => Err(CodegenError::Unsupported("unlowered conversion".into())),
             CallTarget::Clone => {
                 let Some(arg) = args.first() else {
                     return Err(CodegenError::Unsupported(
@@ -6419,6 +6725,104 @@ const PROCESS_ERROR_VARIANTS_IN_TAG_ORDER: [&str; 5] = [
 /// payload (the exit code or signal number).
 const TERMINATION_VARIANTS_IN_TAG_ORDER: [&str; 2] = ["Exited", "Signaled"];
 
+/// Resolved canonical `Result[int, int]` shell facts for a native
+/// foreign call destination (ADR-034): the enum allocation layout,
+/// both variant discriminants, and both single-`int` payload
+/// offsets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ForeignResultShell {
+    /// `Result[int, int]` enum allocation layout.
+    layout: Layout,
+    /// `Ok` variant discriminant stored at offset 0.
+    ok_discriminant: u32,
+    /// `Ok` payload offset carrying the count.
+    ok_offset: usize,
+    /// `Err` variant discriminant stored at offset 0.
+    err_discriminant: u32,
+    /// `Err` payload offset carrying the error category.
+    err_offset: usize,
+}
+
+/// Whether `symbol` is a complete ASCII C symbol matching
+/// `yom_[a-z][a-z0-9_]*_v1_count` (ADR-034), checked bytewise so
+/// malformed virtual-source text can never panic or reach Cranelift.
+fn is_valid_foreign_symbol(symbol: &str) -> bool {
+    let Some(middle) = symbol
+        .strip_prefix("yom_")
+        .and_then(|rest| rest.strip_suffix("_v1_count"))
+    else {
+        return false;
+    };
+    let mut bytes = middle.bytes();
+    bytes.next().is_some_and(|byte| byte.is_ascii_lowercase())
+        && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
+/// Resolves and validates the foreign symbol text from its virtual
+/// source span (`sources.file(span.file()).text()[span.start..end]`),
+/// rejecting out-of-range or non-symbol text as unsupported.
+fn foreign_symbol_text(
+    sources: &SourceMap,
+    span: SourceSpan,
+    signature: yom_mir::ForeignSignature,
+) -> Result<String, CodegenError> {
+    let file = sources.file(span.file()).ok_or_else(|| {
+        CodegenError::Unsupported("foreign symbol span has no source file".to_owned())
+    })?;
+    let symbol = file.text().get(span.start()..span.end()).ok_or_else(|| {
+        CodegenError::Unsupported("foreign symbol span is out of range".to_owned())
+    })?;
+    if signature != yom_mir::ForeignSignature::LegacyCount {
+        let prefix = if signature.capacity().is_some() {
+            "yni3_"
+        } else {
+            "yni_"
+        };
+        // Scan once even when package or export names contain `_v1_`.
+        if !symbol.strip_prefix(prefix).is_some_and(|s| {
+            s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                && s.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                && s.as_bytes()
+                    .windows(5)
+                    .any(|w| w.starts_with(b"_v1_") && w[4].is_ascii_lowercase())
+        }) {
+            return Err(CodegenError::Unsupported("invalid YNI symbol".into()));
+        }
+    } else if !is_valid_foreign_symbol(symbol) {
+        return Err(CodegenError::Unsupported(format!(
+            "foreign symbol text `{symbol}` is not a valid v1 count symbol"
+        )));
+    }
+    Ok(symbol.to_owned())
+}
+
+/// Resolve the exact Result shell permitted by the verified signature.
+fn resolve_foreign_result_shell(
+    mir: &MirModule,
+    dest_ty: Type,
+    signature: yom_mir::ForeignSignature,
+) -> Result<ForeignResultShell, CodegenError> {
+    let result = mir_enum_for_type(mir, dest_ty, "foreign call result")?;
+    if !result.is_foreign_result(signature) {
+        return Err(CodegenError::Unsupported(format!(
+            "foreign call destination enum `{}` does not match the declared Result shell",
+            result.name
+        )));
+    }
+    let ok_variant = env_variant(result, "Ok", "foreign call result")?;
+    let err_variant = env_variant(result, "Err", "foreign call result")?;
+    let ok_field = env_single_payload(ok_variant, "foreign call result")?;
+    let err_field = env_single_payload(err_variant, "foreign call result")?;
+    Ok(ForeignResultShell {
+        layout: result.layout,
+        ok_discriminant: ok_variant.discriminant,
+        ok_offset: ok_field.offset,
+        err_discriminant: err_variant.discriminant,
+        err_offset: err_field.offset,
+    })
+}
+
 /// Finds the variant named `name` in a verified enum shell, or an
 /// internal unsupported error naming the missing variant.
 fn env_variant<'a>(
@@ -7682,6 +8086,7 @@ fn collect_string_literals(mir: &MirModule) -> Vec<String> {
                         push_operand_string(value, &mut seen, &mut strings);
                     }
                     InstructionKind::Move { .. }
+                    | InstructionKind::Convert { .. }
                     | InstructionKind::Drop { .. }
                     | InstructionKind::Borrow { .. }
                     | InstructionKind::BorrowMut { .. }
@@ -7725,13 +8130,14 @@ fn push_string(value: &ConstValue, seen: &mut HashSet<String>, strings: &mut Vec
 #[cfg(test)]
 mod tests {
     use super::{
-        JsonResultShell, descriptor_bytes, is_heap_type, resolve_env_args_shell,
-        resolve_env_at_shell, resolve_env_get_shell, resolve_fs_read_text_shell,
-        resolve_fs_write_text_shell, resolve_json_as_bool_shell, resolve_json_as_int_shell,
-        resolve_json_as_string_shell, resolve_json_at_shell, resolve_json_error_shell,
-        resolve_json_field_shell, resolve_json_parse_shell, resolve_process_close_stdin_shell,
-        resolve_process_finish_shell, resolve_process_result_shell, resolve_process_run_shell,
-        resolve_process_spawn_shell, resolve_process_status_shell, type_contains_child,
+        JsonResultShell, descriptor_bytes, is_heap_type, is_valid_foreign_symbol,
+        resolve_env_args_shell, resolve_env_at_shell, resolve_env_get_shell,
+        resolve_foreign_result_shell, resolve_fs_read_text_shell, resolve_fs_write_text_shell,
+        resolve_json_as_bool_shell, resolve_json_as_int_shell, resolve_json_as_string_shell,
+        resolve_json_at_shell, resolve_json_error_shell, resolve_json_field_shell,
+        resolve_json_parse_shell, resolve_process_close_stdin_shell, resolve_process_finish_shell,
+        resolve_process_result_shell, resolve_process_run_shell, resolve_process_spawn_shell,
+        resolve_process_status_shell, type_contains_child,
     };
     use crate::CodegenError;
     use yom_mir::{MirEnum, MirEnumField, MirField, MirModule, MirStruct, MirVariant};
@@ -8252,6 +8658,129 @@ mod tests {
                 .expect_err("wrong Some payload must be rejected");
             assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
             assert!(error.to_string().contains("`Some` payload"), "{error}");
+        }
+    }
+
+    fn foreign_result_module(
+        ok_ty: Type,
+        err_ty: Type,
+        ok_discriminant: u32,
+        err_discriminant: u32,
+    ) -> (MirModule, Type) {
+        let result = SymbolId::from_index(43);
+        let module = MirModule {
+            structs: Vec::new(),
+            enums: vec![MirEnum {
+                symbol: result,
+                name: "Result[int, int]".to_owned(),
+                variants: vec![
+                    MirVariant {
+                        name: "Ok".to_owned(),
+                        discriminant: ok_discriminant,
+                        payload: vec![MirEnumField {
+                            ty: ok_ty,
+                            offset: 8,
+                        }],
+                    },
+                    MirVariant {
+                        name: "Err".to_owned(),
+                        discriminant: err_discriminant,
+                        payload: vec![MirEnumField {
+                            ty: err_ty,
+                            offset: 8,
+                        }],
+                    },
+                ],
+                copyable: true,
+                payload_offset: 8,
+                layout: Layout { size: 16, align: 8 },
+            }],
+            functions: Vec::new(),
+            tests: Vec::new(),
+        };
+        (module, Type::Enum(result))
+    }
+
+    #[test]
+    fn foreign_result_shell_reads_canonical_int_result() {
+        let (module, dest_ty) = foreign_result_module(Type::int(), Type::int(), 0, 1);
+        let signature = yom_mir::ForeignSignature::LegacyCount;
+        let shell = resolve_foreign_result_shell(&module, dest_ty, signature).unwrap();
+        assert_eq!(shell.layout, Layout { size: 16, align: 8 });
+        assert_eq!(shell.ok_discriminant, 0);
+        assert_eq!(shell.ok_offset, 8);
+        assert_eq!(shell.err_discriminant, 1);
+        assert_eq!(shell.err_offset, 8);
+    }
+
+    #[test]
+    fn foreign_owned_shell_must_match_the_granted_owner() {
+        let text = Primitive::String;
+        let (mut module, dest) = foreign_result_module(Type::primitive(text), Type::int(), 0, 1);
+        let signature = yom_mir::ForeignSignature::owned(&[text], text, 4).unwrap();
+        assert!(resolve_foreign_result_shell(&module, dest, signature).is_err());
+        module.enums[0].copyable = false;
+        assert!(resolve_foreign_result_shell(&module, dest, signature).is_ok());
+        let binary = yom_mir::ForeignSignature::owned(&[text], Primitive::Buffer, 4).unwrap();
+        assert!(resolve_foreign_result_shell(&module, dest, binary).is_err());
+    }
+
+    #[test]
+    fn foreign_result_shell_rejects_forged_shapes() {
+        let signature = yom_mir::ForeignSignature::LegacyCount;
+        // Negative: non-enum destination, wrong payload types,
+        // swapped discriminants, and a non-copyable shell are all
+        // rejected before emission.
+        let (module, _) = foreign_result_module(Type::int(), Type::int(), 0, 1);
+        for bad_dest in [Type::int(), Type::primitive(Primitive::String)] {
+            let error = resolve_foreign_result_shell(&module, bad_dest, signature)
+                .expect_err("non-enum destination must be rejected");
+            assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        }
+        for (ok_ty, err_ty) in [
+            (Type::primitive(Primitive::String), Type::int()),
+            (Type::int(), Type::primitive(Primitive::String)),
+        ] {
+            let (module, dest_ty) = foreign_result_module(ok_ty, err_ty, 0, 1);
+            let error = resolve_foreign_result_shell(&module, dest_ty, signature)
+                .expect_err("wrong payload type must be rejected");
+            assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        }
+        let (module, dest_ty) = foreign_result_module(Type::int(), Type::int(), 1, 0);
+        let error = resolve_foreign_result_shell(&module, dest_ty, signature)
+            .expect_err("swapped discriminants must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+
+        let (mut module, dest_ty) = foreign_result_module(Type::int(), Type::int(), 0, 1);
+        module.enums[0].copyable = false;
+        let error = resolve_foreign_result_shell(&module, dest_ty, signature)
+            .expect_err("non-copyable shell must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+    }
+
+    #[test]
+    fn foreign_symbol_validation_matches_the_v1_profile_pattern() {
+        for valid in [
+            "yom_bytecount_v1_count",
+            "yom_wordcount_v1_count",
+            "yom_a_v1_count",
+            "yom_a1_b2_v1_count",
+        ] {
+            assert!(is_valid_foreign_symbol(valid), "{valid} must be valid");
+        }
+        for invalid in [
+            "yom_bytecount_v2_count",
+            "yom_Bytecount_v1_count",
+            "yom_bytecount_v1_count;",
+            "yom__v1_count",
+            "yom_1count_v1_count",
+            "bytecount_v1_count",
+            "",
+        ] {
+            assert!(
+                !is_valid_foreign_symbol(invalid),
+                "{invalid} must be invalid"
+            );
         }
     }
 

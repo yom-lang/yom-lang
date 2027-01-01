@@ -1,0 +1,30 @@
+{
+  "id":"YNI-04","phase":4,"status":"completed","required_phase_gate":"P3",
+  "qualification":"https://github.com/yom-lang/yom-lang/actions/runs/52829530975 at d3938224f8ea55e646a03116ed1340cba732d305 passed Linux 163535404116 (5.14s stall) and Windows x64 MSVC 163535404422 (5.02s stall). Each reported 16 direct GETs, zero proxy connections and zero net live Yom allocations. Review condition satisfied; Lead accepted 2026-12-30.",
+  "initial_ci":"https://github.com/yom-lang/yom-lang/actions/runs/52828665767 at 02bf352d416dab8566549524f4533e732a6aefbd Linux 163532492327 passed. Windows 163532491795 rejected rustc's /defaultlib:msvcrt before HTTP consumption. Normalize only this MSVC directive to msvcrt.",
+  "implementation_review":"ACCEPT ses_d3777a4e3ffeipaD8yUFVl9Pxm through b5cf125 and re-review of MSVC preparation correction d393822, subject to passing dual-host rerun.",
+  "workspace":"rbuild --no-sync --profile check 20261230T195745Z-b6d0e9a9a86b passed the compiler workspace. The standalone HTTP crate is qualified separately.",
+  "format":"Standalone HTTP crate cargo fmt --manifest-path native-lab/http_body/Cargo.toml -- --check passed on rbuild 20261230T195814Z-ff31c7518885 after the line wrap.",
+  "lock":"Generated on rbuild 20261230T195422Z-72c6f123e12f; verified download 20261230T195546Z-27e469d2c6e4. Diff from PM-01 lock changes only the root crate name.",
+  "linux":"Locked CLI build and SDK check 20261230T195609Z-2a90e78b6f23 passed. HTTP 20261230T195705Z-29e1c6235f69 passed: 16 direct GETs, zero proxy connections, stall 5.16s and zero live Yom allocation delta. Standalone fmt 20261230T195736Z-162fbea761c4 requested a line wrap, applied before CI.",
+  "interface_review":"ACCEPT ses_d3790d747ffeI5fseiji7gyTfR at 0341bc4 after tightening URL, proxy, timeout, outcomes, packaging and CI acceptance criteria.",
+  "title":"Qualify owned HTTP bodies using ureq and generated schema 3 Rust glue",
+  "dependencies":["YNI-03","PM-01"],
+  "specifications":["docs/ADR-038.md","docs/ADR-035.md","docs/CONTRACTS.md","docs/ADR-002.md","planning/native-integration.md"],
+  "scope":["Lead-owned ni/yni only. Independent interface review before implementation. Use isolated YomYNI01 CLI staging. No compiler changes."],
+  "allowed_files":["native-lab/http_body/**",".github/workflows/ni-compiler.yml","planning/native/YNI-04.json","planning/native-integration.md","planning/CURRENT.md"],
+  "inputs":["native-lab/http_body/{http.json,Cargo.toml,Cargo.lock,src/lib.rs,src/provider.rs,main.yom,check.py,README.md}. Rust 2021 standalone staticlib, panic abort, ureq =3.6.1 default features off, no build script. Generate adapter.rs explicitly into a temporary copy and include at crate root with mod provider."],
+  "outputs":["import http; http.get(url: string) -> Result[string,int] and http.get_bytes(url: string) -> Result[buffer,int]. Each has 65536 byte capacity. Shared safe provider writes directly into generated scratch and probes at most one extra body byte on the same reader. Preserve bytes, including NUL. No charset conversion."],
+  "contract":["Accept absolute plain HTTP URIs with host, no credentials, fragment, whitespace or controls. Parse before use. Err(1) invalid/unsupported URL. Fresh ureq agent, no environment proxy, no redirects, 5 second global timeout. One GET, only 2xx succeeds. Err(2) body exceeds capacity. Err(3) other status, transport/protocol/read failure or malformed UTF-8 for text. No retry or truncation. TLS, decompression, custom headers, streaming and general HTTP API deferred."],
+  "deliverables":["Document API, provenance, licensing and preparation. Explicit cargo rustc --release --locked --target <host> -- --print native-static-libs with release panic=abort. Assemble native.json from generated exports, target, archive path and SHA-256 plus validated deduplicated system_libraries from that note per ADR-035. Remove temporary build tree before Yom check/build/run. Only prepared package manifest, descriptor and archive in dependency."],
+  "acceptance_criteria":[
+    "Both hosts: deterministic IPv4 loopback fixture, bounded subprocesses and server shutdown. Assert exact GET paths/counts, reused URL, no redirect follow, no requests during check/build. Set upper/lower HTTP_PROXY, HTTPS_PROXY and ALL_PROXY to loopback trap with NO_PROXY cleared; require direct success and zero proxy requests.",
+    "Assert Err(1) and zero GETs for credentials, fragment, whitespace, NUL, CR, LF, HTTPS and other schemes, relative and missing-host URLs. Assert exact Ok values and lengths for empty and embedded NUL UTF-8 and binary bytes. Same malformed UTF-8 body must yield exact bytes via get_bytes and Err(3) via get.",
+    "Check exact 65536-byte success and 65537-byte Err(2) for fixed and chunked responses without truncation. Assert Err(3) for redirects, 404, truncated body, connection closed without headers and stalled response. Exactly one GET per valid call including every failure; stall must return Err(3) within a bounded window around five seconds, not subprocess termination.",
+    "Assert zero live_allocations() delta after cleanup for each success and error class including matched, forwarded and discarded results. Independent implementation acceptance."
+  ],
+  "qualification":"Add native-lab/http_body/** push trigger and python native-lab/http_body/check.py to both host steps in .github/workflows/ni-compiler.yml. Keep PM-01 and SDK tests. Also run rbuild python3 native-lab/sdk/yni/check.py.",
+  "validation_commands":["Isolated YomYNI01: rbuild cargo generate-lockfile --manifest-path native-lab/http_body/Cargo.toml; download and inspect lock before locked gates","rbuild cargo build --locked -p yom-cli","rbuild python3 native-lab/http_body/check.py","rbuild --profile check","ni-compiler Actions on Windows and Linux; record run URL, SHA and job IDs."],
+  "out_of_scope":["Implicit package preparation, publication, production TLS, language changes, Alpha 5 merge."],
+  "review_required":true
+}

@@ -18,12 +18,174 @@ use crate::ir::{
     is_valid_contract_detail_label,
 };
 
+mod aggregates;
 mod borrow_lifetimes;
 mod collections;
+mod conversions;
 mod env_calls;
 mod iteration;
+mod nominal;
+mod signatures;
 
+pub use aggregates::{AggregateFacts, AggregateRow};
+pub use collections::CollectionFacts;
 pub use env_calls::EnvGrants;
+use nominal::NominalFacts;
+pub use signatures::{SignatureFacts, SignatureRow};
+
+/// Grants for validated native-package foreign calls (ADR-034):
+/// the exact virtual symbol spans built from
+/// descriptor/target/ABI/digest-validated native exports.
+///
+/// Trust boundary: the boundary is at the Yom-source level. Rust
+/// crates calling `yom-mir` are trusted compiler code (exactly like
+/// callers of [`verify_module`] on synthetic MIR), and the driver is
+/// the only production constructor of grants; tests may also
+/// construct them. Yom source cannot construct grants or
+/// `CallTarget::Foreign` instructions: ordinary lowering only
+/// produces a foreign target from a driver-supplied mapping, and
+/// default/env-only verification (empty grants) rejects every
+/// [`CallTarget::Foreign`] as `E9000`.
+///
+/// A signature grant alone never authorizes a call's destination:
+/// trusted callers also bind the canonical merged `Result` symbol
+/// for each successful primitive with
+/// [`ForeignGrants::with_result_symbols`]. A missing or mismatched
+/// binding rejects the call even when the destination type merely
+/// has the same layout as the canonical result.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ForeignGrants {
+    signatures: HashMap<SourceSpan, ForeignSignature>,
+    result_symbols: HashMap<Primitive, SymbolId>,
+}
+
+/// Explicit ABI semantics, including the two distinct one-string ABIs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForeignSignature {
+    /// Schema 1: one string, unsigned output with checked conversion.
+    LegacyCount,
+    /// Schema 2: mixed read arguments and signed output.
+    Signed(SignedParams),
+    /// Schema 3: one bounded, caller-owned output.
+    Owned(OwnedSignature),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OwnedSignature {
+    inputs: SignedParams,
+    result: Primitive,
+    capacity: u32,
+}
+
+/// Bounded and validated once at import. No per-call parameter allocation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SignedParams {
+    params: [Primitive; ForeignSignature::MAX_PARAMS],
+    len: usize,
+}
+
+impl ForeignSignature {
+    /// Maximum supported source arity, before string expansion.
+    pub const MAX_PARAMS: usize = 4;
+
+    /// Constructs a schema 2 grant only for the reviewed primitive subset.
+    pub fn signed(params: &[Primitive]) -> Option<Self> {
+        Self::inputs(params, false).map(Self::Signed)
+    }
+
+    /// Construct a schema 3 grant without widening the schema 2 subset.
+    pub fn owned(params: &[Primitive], result: Primitive, capacity: u32) -> Option<Self> {
+        if !matches!(result, Primitive::String | Primitive::Buffer)
+            || !(1..=16_777_216).contains(&capacity)
+        {
+            return None;
+        }
+        Some(Self::Owned(OwnedSignature {
+            inputs: Self::inputs(params, true)?,
+            result,
+            capacity,
+        }))
+    }
+
+    fn inputs(params: &[Primitive], buffers: bool) -> Option<SignedParams> {
+        if !(1..=Self::MAX_PARAMS).contains(&params.len())
+            || !params.iter().all(|p| {
+                matches!(p, Primitive::String | Primitive::Int)
+                    || (buffers && *p == Primitive::Buffer)
+            })
+        {
+            return None;
+        }
+        let mut slots = [Primitive::Int; Self::MAX_PARAMS];
+        slots[..params.len()].copy_from_slice(params);
+        Some(SignedParams {
+            params: slots,
+            len: params.len(),
+        })
+    }
+
+    /// Exact type of the successful Result payload.
+    pub fn result(self) -> Primitive {
+        match self {
+            Self::Owned(p) => p.result,
+            _ => Primitive::Int,
+        }
+    }
+
+    /// Scratch bytes for owned outputs; scalar outputs use a stack slot.
+    pub fn capacity(self) -> Option<u32> {
+        match self {
+            Self::Owned(p) => Some(p.capacity),
+            _ => None,
+        }
+    }
+
+    /// Ordered Yom argument types for checking and ABI expansion.
+    pub fn params(&self) -> &[Primitive] {
+        match self {
+            Self::LegacyCount => &[Primitive::String],
+            Self::Signed(p) => &p.params[..p.len],
+            Self::Owned(p) => &p.inputs.params[..p.inputs.len],
+        }
+    }
+}
+
+impl ForeignGrants {
+    /// Builds the grant set from the driver's validated virtual
+    /// symbol spans.
+    pub fn new(spans: impl IntoIterator<Item = SourceSpan>) -> Self {
+        Self::typed(
+            spans
+                .into_iter()
+                .map(|span| (span, ForeignSignature::LegacyCount)),
+        )
+    }
+
+    /// Binds each driver-created virtual symbol to its declared ABI.
+    pub fn typed(exports: impl IntoIterator<Item = (SourceSpan, ForeignSignature)>) -> Self {
+        Self {
+            signatures: exports.into_iter().collect(),
+            result_symbols: HashMap::new(),
+        }
+    }
+
+    /// Binds each successful primitive to the trusted canonical
+    /// merged `Result[success, int]` symbol a foreign call returning
+    /// that primitive must use as its destination. Trusted Rust
+    /// callers only (the driver binds from its merged graph); the
+    /// map is retained privately in the grants and through
+    /// [`VerifiedMir`]. Without a binding for a call's successful
+    /// primitive, verification rejects the call's destination.
+    pub fn with_result_symbols(mut self, symbols: HashMap<Primitive, SymbolId>) -> Self {
+        self.result_symbols = symbols;
+        self
+    }
+
+    /// Whether `span` is exactly a granted foreign symbol span.
+    pub fn allows(&self, span: SourceSpan) -> bool {
+        self.signatures.contains_key(&span)
+    }
+}
 
 /// An opaque token proving that a [`MirModule`] passed [`verify_module`].
 ///
@@ -32,9 +194,15 @@ pub use env_calls::EnvGrants;
 #[derive(Clone, Debug)]
 pub struct VerifiedMir {
     module: MirModule,
+    foreign: ForeignGrants,
 }
 
 impl VerifiedMir {
+    /// Returns the exact signature used to verify this foreign call target.
+    pub fn foreign_signature(&self, span: SourceSpan) -> Option<ForeignSignature> {
+        self.foreign.signatures.get(&span).copied()
+    }
+
     /// Returns the verified MIR module.
     pub fn module(&self) -> &MirModule {
         &self.module
@@ -72,7 +240,7 @@ impl VerifiedMir {
 /// when they are structurally and type-correct, but reads inside them are
 /// not subject to the reachable-path initialization or lifetime analyses.
 pub fn verify_module(module: &MirModule) -> Result<VerifiedMir, Vec<Diagnostic>> {
-    verify_module_with_grants(module, None)
+    verify_module_with_grants(module, None, &ForeignGrants::default())
 }
 
 /// Verifies `module` with a trusted `std.env`/`std.fs`/`std.json`/`std.process`
@@ -94,18 +262,101 @@ pub fn verify_module_with_env(
     module: &MirModule,
     grants: &EnvGrants,
 ) -> Result<VerifiedMir, Vec<Diagnostic>> {
-    verify_module_with_grants(module, Some(grants.clone()))
+    verify_module_with_grants(module, Some(grants), &ForeignGrants::default())
 }
 
-fn verify_module_with_grants(
+/// Verifies `module` with optional trusted env grants plus native
+/// foreign grants (ADR-034) and returns the same opaque
+/// [`VerifiedMir`] token on success. The driver is the only
+/// production caller; the trust boundary is the Yom-source level
+/// (see [`ForeignGrants`]).
+///
+/// A `CallTarget::Foreign(span)` instruction is accepted only when
+/// `span` is exactly granted, initialized arguments match its
+/// declared signature, and its destination is the trusted bound
+/// canonical `Result[T, int]` symbol for its granted T while
+/// retaining that canonical shape. Other targets — including
+/// a forged span in an otherwise well-shaped call — is `E9000`.
+/// [`verify_module`] and [`verify_module_with_env`] pass empty
+/// foreign grants, so they reject every foreign call.
+pub fn verify_module_with_grants(
     module: &MirModule,
-    grants: Option<EnvGrants>,
+    env: Option<&EnvGrants>,
+    foreign: &ForeignGrants,
 ) -> Result<VerifiedMir, Vec<Diagnostic>> {
-    let mut verifier = Verifier::new_with_grants(grants);
+    verify_module_with_facts(module, env, foreign, &CollectionFacts::default())
+}
+
+/// Verify with independent checker identities in the module's symbol space.
+/// Collection operations returning Option require both bindings; entry points
+/// without facts reject those operations. Conflicts reject the entire context
+/// before inspecting MIR, even when the conflicting symbols are unused.
+pub fn verify_module_with_facts(
+    module: &MirModule,
+    env: Option<&EnvGrants>,
+    foreign: &ForeignGrants,
+    facts: &CollectionFacts,
+) -> Result<VerifiedMir, Vec<Diagnostic>> {
+    verify_module_with_aggregate_facts(module, env, foreign, facts, &AggregateFacts::default())
+}
+
+/// Verify structural rules and correspondence with independently checked
+/// declarations relocated into this module's symbol space. Unbound declarations
+/// retain structural verification only.
+pub fn verify_module_with_aggregate_facts(
+    module: &MirModule,
+    env: Option<&EnvGrants>,
+    foreign: &ForeignGrants,
+    collections: &CollectionFacts,
+    aggregates: &AggregateFacts,
+) -> Result<VerifiedMir, Vec<Diagnostic>> {
+    verify_module_with_signature_facts(
+        module,
+        env,
+        foreign,
+        collections,
+        aggregates,
+        &SignatureFacts::default(),
+    )
+}
+
+/// Additionally bind direct function headers to relocated checker signatures.
+pub fn verify_module_with_signature_facts(
+    module: &MirModule,
+    env: Option<&EnvGrants>,
+    foreign: &ForeignGrants,
+    collections: &CollectionFacts,
+    aggregates: &AggregateFacts,
+    signatures: &SignatureFacts,
+) -> Result<VerifiedMir, Vec<Diagnostic>> {
+    if collections.invalid {
+        return Err(vec![Diagnostic::error(
+            DiagnosticCode::INVALID_MIR,
+            "conflicting collection identity facts",
+        )]);
+    }
+    if aggregates.invalid {
+        return Err(vec![Diagnostic::error(
+            DiagnosticCode::INVALID_MIR,
+            "conflicting aggregate identity facts",
+        )]);
+    }
+    if signatures.invalid {
+        return Err(vec![Diagnostic::error(
+            DiagnosticCode::INVALID_MIR,
+            "conflicting function signature facts",
+        )]);
+    }
+    let mut verifier =
+        Verifier::new_with_grants(env.cloned(), foreign.clone(), collections.clone());
     verifier.verify(module);
+    aggregates.verify(module, &mut verifier);
+    signatures.verify(module, &mut verifier);
+    conversions::verify(module, aggregates, &mut verifier);
     if verifier.diagnostics.is_empty() {
         Ok(VerifiedMir {
             module: module.clone(),
+            foreign: verifier.foreign_grants,
         })
     } else {
         Err(verifier.diagnostics)
@@ -124,6 +375,11 @@ struct Verifier {
     signatures: HashMap<SymbolId, FunctionSig>,
     structs: HashMap<SymbolId, crate::ir::MirStruct>,
     enums: HashMap<SymbolId, crate::ir::MirEnum>,
+    /// Private per-module nominal graph facts (F03-05A), computed once
+    /// after both symbol tables are populated and before metadata
+    /// validation. Never carried across modules and never trusted
+    /// from stored metadata bits.
+    nominal: NominalFacts,
     diagnostics: Vec<Diagnostic>,
     /// Function symbols claimed as resource destruction hooks
     /// (ADR-021), from either side of the verified correspondence.
@@ -131,6 +387,11 @@ struct Verifier {
     /// Trusted `std.env` grant context (ADR-029), or `None` for
     /// default verification, which grants no env operations.
     env_grants: Option<EnvGrants>,
+    /// Driver-only native foreign grants (ADR-034); empty outside
+    /// [`verify_module_with_grants`], rejecting every foreign call.
+    foreign_grants: ForeignGrants,
+    collection_facts: CollectionFacts,
+    untrusted_types: Option<HashSet<Type>>,
     /// Locals used as read-only loop bindings by `IterNext` in the
     /// function currently being verified (ADR-041). They share the
     /// borrowed-local representation with mutable projections, so the
@@ -151,14 +412,22 @@ pub(super) struct NominalMaps<'a> {
 }
 
 impl Verifier {
-    fn new_with_grants(env_grants: Option<EnvGrants>) -> Self {
+    fn new_with_grants(
+        env_grants: Option<EnvGrants>,
+        foreign_grants: ForeignGrants,
+        collection_facts: CollectionFacts,
+    ) -> Self {
         Self {
             signatures: HashMap::new(),
             structs: HashMap::new(),
             enums: HashMap::new(),
+            nominal: NominalFacts::default(),
             diagnostics: Vec::new(),
             resource_hooks: HashSet::new(),
             env_grants,
+            foreign_grants,
+            collection_facts,
+            untrusted_types: None,
             read_loop_bindings: HashSet::new(),
             read_derived_views: HashSet::new(),
         }
@@ -206,6 +475,10 @@ impl Verifier {
                 self.enums.insert(enumeration.symbol, enumeration.clone());
             }
         }
+        // Compute the nominal graph facts once both symbol tables are
+        // populated (first entries win, as in the tables themselves)
+        // and before any metadata validation consumes them.
+        self.nominal = NominalFacts::compute(&module.structs, &module.enums);
         self.validate_struct_metadata(&module.structs);
         self.validate_enum_metadata(&module.enums);
         self.validate_nominal_cycles(&module.structs, &module.enums);
@@ -429,8 +702,7 @@ impl Verifier {
                             structure.name
                         ));
                     }
-                    let mut visiting = HashSet::new();
-                    if self.type_contains_resource(*argument, &mut visiting) {
+                    if self.type_contains_resource(*argument) {
                         errors.push(format!(
                             "collection `{}` type argument `{argument}` stores a resource; nested resource storage is invalid",
                             structure.name
@@ -546,12 +818,11 @@ impl Verifier {
             // ADR-021: recompute copyability (a resource is never Copy)
             // and reject nested resource storage, without trusting the
             // stored `copyable` bit.
-            let mut visiting = HashSet::new();
             let expected_copyable = structure.destruction_hook.is_none()
                 && structure
                     .fields
                     .iter()
-                    .all(|field| self.mir_copyable(field.ty, &mut visiting));
+                    .all(|field| self.mir_copyable(field.ty));
             if structure.copyable != expected_copyable {
                 errors.push(format!(
                     "struct `{}` copyable {} does not match computed copyability {}",
@@ -559,8 +830,7 @@ impl Verifier {
                 ));
             }
             for field in &structure.fields {
-                let mut visiting = HashSet::new();
-                if self.type_contains_resource(field.ty, &mut visiting) {
+                if self.type_contains_resource(field.ty) {
                     errors.push(format!(
                         "struct `{}` field `{}` stores a resource; nested resource storage is invalid",
                         structure.name, field.name
@@ -673,8 +943,7 @@ impl Verifier {
                     variant_layouts.push(layout);
                     // ADR-021: a resource payload (including either
                     // Option/Result slot) is nested storage and invalid.
-                    let mut visiting = HashSet::new();
-                    if self.type_contains_resource(field.ty, &mut visiting) {
+                    if self.type_contains_resource(field.ty) {
                         errors.push(format!(
                             "enum `{}` variant `{}` field {index} stores a resource; \
                              nested resource storage is invalid",
@@ -802,12 +1071,11 @@ impl Verifier {
                         }
                     }
                 }
-                let mut visiting = HashSet::new();
                 let expected_copyable = enumeration.variants.iter().all(|variant| {
                     variant
                         .payload
                         .iter()
-                        .all(|field| self.mir_copyable(field.ty, &mut visiting))
+                        .all(|field| self.mir_copyable(field.ty))
                 });
                 if enumeration.copyable != expected_copyable {
                     errors.push(format!(
@@ -822,57 +1090,6 @@ impl Verifier {
         }
     }
 
-    /// Recomputed copyability for verifier metadata checks (ADR-021:
-    /// computed from declaration kind and nested fields/payloads,
-    /// never trusting the stored bits): scalars are Copy, heap handles
-    /// are not (including the sealed `Arguments`/`ProcessOutput`
-    /// owners of ADR-029, the sealed `JsonValue` owner of
-    /// ADR-030 and the sealed `Child` owner of ADR-031, so
-    /// aggregates containing them are never Copy), a resource
-    /// struct is never Copy, and other nominal
-    /// types are Copy exactly when every nested field/payload type is.
-    /// Cycles and unknown symbols read as non-Copy here (the cycle and
-    /// unknown-type checks reject those modules separately).
-    fn mir_copyable(&self, ty: Type, visiting: &mut HashSet<(u8, SymbolId)>) -> bool {
-        match ty {
-            Type::Primitive(Primitive::String | Primitive::Buffer | Primitive::Void) => false,
-            Type::Arguments | Type::ProcessOutput | Type::Child | Type::JsonValue => false,
-            Type::Primitive(_) => true,
-            Type::Struct(symbol) => {
-                if !visiting.insert((0, symbol)) {
-                    return false;
-                }
-                let result = self.structs.get(&symbol).is_some_and(|structure| {
-                    structure.collection.is_none()
-                        && structure.destruction_hook.is_none()
-                        && structure
-                            .fields
-                            .iter()
-                            .all(|field| self.mir_copyable(field.ty, visiting))
-                });
-                visiting.remove(&(0, symbol));
-                result
-            }
-            Type::Enum(symbol) => {
-                if !visiting.insert((1, symbol)) {
-                    return false;
-                }
-                let result = self.enums.get(&symbol).is_some_and(|enumeration| {
-                    enumeration.variants.iter().all(|variant| {
-                        variant
-                            .payload
-                            .iter()
-                            .all(|field| self.mir_copyable(field.ty, visiting))
-                    })
-                });
-                visiting.remove(&(1, symbol));
-                result
-            }
-            Type::Array { element, .. } => self.mir_copyable(element.to_type(), visiting),
-            Type::Error => false,
-        }
-    }
-
     /// Returns whether `ty` is directly a resource struct type.
     fn is_resource_ty(&self, ty: Type) -> bool {
         match ty {
@@ -880,101 +1097,6 @@ impl Verifier {
                 .structs
                 .get(&symbol)
                 .is_some_and(|structure| structure.destruction_hook.is_some()),
-            _ => false,
-        }
-    }
-
-    /// Returns whether `ty` stores a resource anywhere inside it
-    /// (directly, as an array element, or through struct fields / enum
-    /// payloads), cycle-safe. Nested resource storage is invalid MIR
-    /// (ADR-021): descriptor cleanup cannot invoke nested hooks.
-    fn type_contains_resource(&self, ty: Type, visiting: &mut HashSet<(u8, SymbolId)>) -> bool {
-        match ty {
-            Type::Struct(symbol) => {
-                if !visiting.insert((0, symbol)) {
-                    return false;
-                }
-                let result = self.structs.get(&symbol).is_some_and(|structure| {
-                    structure.collection.as_ref().is_some_and(|collection| {
-                        collection
-                            .arguments
-                            .iter()
-                            .any(|argument| self.type_contains_resource(*argument, visiting))
-                    }) || structure.destruction_hook.is_some()
-                        || structure
-                            .fields
-                            .iter()
-                            .any(|field| self.type_contains_resource(field.ty, visiting))
-                });
-                visiting.remove(&(0, symbol));
-                result
-            }
-            Type::Enum(symbol) => {
-                if !visiting.insert((1, symbol)) {
-                    return false;
-                }
-                let result = self.enums.get(&symbol).is_some_and(|enumeration| {
-                    enumeration.variants.iter().any(|variant| {
-                        variant
-                            .payload
-                            .iter()
-                            .any(|field| self.type_contains_resource(field.ty, visiting))
-                    })
-                });
-                visiting.remove(&(1, symbol));
-                result
-            }
-            Type::Array { element, .. } => self.type_contains_resource(element.to_type(), visiting),
-            _ => false,
-        }
-    }
-
-    /// Returns whether `ty` is the sealed `Child` owner (ADR-031) or
-    /// stores one anywhere inside it (directly, as an array element,
-    /// or through struct fields / enum payloads), cycle-safe. A
-    /// `Child` is movable but never cloneable or copyable — including
-    /// inside aggregates such as a struct field, an `Option[Child]`
-    /// payload or the `Result[Child, ProcessError]` success payload —
-    /// so forged `Clone`/`Copy`/`clone(...)` instructions naming any
-    /// Child-containing destination type are rejected whatever the
-    /// stored copyable bits claim.
-    fn type_contains_child(&self, ty: Type, visiting: &mut HashSet<(u8, SymbolId)>) -> bool {
-        match ty {
-            Type::Child => true,
-            Type::Struct(symbol) => {
-                if !visiting.insert((0, symbol)) {
-                    return false;
-                }
-                let result = self.structs.get(&symbol).is_some_and(|structure| {
-                    structure.collection.as_ref().is_some_and(|collection| {
-                        collection
-                            .arguments
-                            .iter()
-                            .any(|argument| self.type_contains_child(*argument, visiting))
-                    }) || structure
-                        .fields
-                        .iter()
-                        .any(|field| self.type_contains_child(field.ty, visiting))
-                });
-                visiting.remove(&(0, symbol));
-                result
-            }
-            Type::Enum(symbol) => {
-                if !visiting.insert((1, symbol)) {
-                    return false;
-                }
-                let result = self.enums.get(&symbol).is_some_and(|enumeration| {
-                    enumeration.variants.iter().any(|variant| {
-                        variant
-                            .payload
-                            .iter()
-                            .any(|field| self.type_contains_child(field.ty, visiting))
-                    })
-                });
-                visiting.remove(&(1, symbol));
-                result
-            }
-            Type::Array { element, .. } => self.type_contains_child(element.to_type(), visiting),
             _ => false,
         }
     }
@@ -1100,127 +1222,6 @@ impl Verifier {
             if test.function.destruction_hook_for.is_some() {
                 self.error(test.span, "test body cannot be a destruction hook");
             }
-        }
-    }
-
-    /// Rejects recursive by-value cycles across structs and enums
-    /// (including self-recursion and cross-kind cycles) with the
-    /// established per-kind messages.
-    fn validate_nominal_cycles(
-        &mut self,
-        structures: &[crate::ir::MirStruct],
-        enumerations: &[crate::ir::MirEnum],
-    ) {
-        #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-        enum Nominal {
-            Struct(SymbolId),
-            Enum(SymbolId),
-        }
-        fn nominal_edges(
-            node: Nominal,
-            structs: &HashMap<SymbolId, crate::ir::MirStruct>,
-            enums: &HashMap<SymbolId, crate::ir::MirEnum>,
-        ) -> Vec<Nominal> {
-            let mut targets = Vec::new();
-            let push_ty = |ty: Type, targets: &mut Vec<Nominal>| match ty {
-                Type::Struct(target) => targets.push(Nominal::Struct(target)),
-                Type::Enum(target) => targets.push(Nominal::Enum(target)),
-                Type::Array {
-                    element: ArrayElement::Struct(target),
-                    ..
-                } => targets.push(Nominal::Struct(target)),
-                _ => {}
-            };
-            match node {
-                Nominal::Struct(symbol) => {
-                    if let Some(structure) = structs.get(&symbol) {
-                        for field in &structure.fields {
-                            push_ty(field.ty, &mut targets);
-                        }
-                    }
-                }
-                Nominal::Enum(symbol) => {
-                    if let Some(enumeration) = enums.get(&symbol) {
-                        for variant in &enumeration.variants {
-                            for field in &variant.payload {
-                                push_ty(field.ty, &mut targets);
-                            }
-                        }
-                    }
-                }
-            }
-            targets
-        }
-        fn nominal_name(
-            node: Nominal,
-            structs: &HashMap<SymbolId, crate::ir::MirStruct>,
-            enums: &HashMap<SymbolId, crate::ir::MirEnum>,
-        ) -> String {
-            match node {
-                Nominal::Struct(symbol) => structs
-                    .get(&symbol)
-                    .map(|structure| structure.name.clone())
-                    .unwrap_or_else(|| format!("struct#{symbol}")),
-                Nominal::Enum(symbol) => enums
-                    .get(&symbol)
-                    .map(|enumeration| enumeration.name.clone())
-                    .unwrap_or_else(|| format!("enum#{symbol}")),
-            }
-        }
-        fn visit(
-            node: Nominal,
-            structs: &HashMap<SymbolId, crate::ir::MirStruct>,
-            enums: &HashMap<SymbolId, crate::ir::MirEnum>,
-            states: &mut HashMap<Nominal, u8>,
-            errors: &mut Vec<String>,
-        ) {
-            states.insert(node, 1);
-            for target in nominal_edges(node, structs, enums) {
-                let known = match target {
-                    Nominal::Struct(symbol) => structs.contains_key(&symbol),
-                    Nominal::Enum(symbol) => enums.contains_key(&symbol),
-                };
-                if !known {
-                    continue;
-                }
-                match states.get(&target).copied().unwrap_or(0) {
-                    1 => {
-                        let (kind, noun) = match node {
-                            Nominal::Struct(_) => ("struct", "field"),
-                            Nominal::Enum(_) => ("enum", "payload"),
-                        };
-                        errors.push(format!(
-                            "{kind} `{}` has a recursive by-value {noun} cycle involving `{}`",
-                            nominal_name(node, structs, enums),
-                            nominal_name(target, structs, enums)
-                        ));
-                    }
-                    0 => visit(target, structs, enums, states, errors),
-                    _ => {}
-                }
-            }
-            states.insert(node, 2);
-        }
-        let mut states = HashMap::new();
-        let mut errors = Vec::new();
-        for structure in structures {
-            let node = Nominal::Struct(structure.symbol);
-            if states.get(&node).copied().unwrap_or(0) == 0
-                && self.structs.contains_key(&structure.symbol)
-            {
-                visit(node, &self.structs, &self.enums, &mut states, &mut errors);
-            }
-        }
-        for enumeration in enumerations {
-            let node = Nominal::Enum(enumeration.symbol);
-            if states.get(&node).copied().unwrap_or(0) == 0
-                && self.enums.contains_key(&enumeration.symbol)
-            {
-                visit(node, &self.structs, &self.enums, &mut states, &mut errors);
-            }
-        }
-        for error in errors {
-            self.error_spanless(error);
         }
     }
 
@@ -1582,6 +1583,113 @@ impl Verifier {
         ok_is_string && err_is_input
     }
 
+    /// Only scalar results are Copy; owned Ok payloads require drop.
+    /// Malformed metadata simply returns `false` (never panics).
+    fn is_canonical_result(&self, ty: Option<Type>, signature: ForeignSignature) -> bool {
+        let Some(Type::Enum(symbol)) = ty else {
+            return false;
+        };
+        // Identity, not layout: the destination must be the trusted
+        // merged symbol bound for this signature's successful
+        // primitive. A missing binding or a same-layout substitute
+        // symbol fails closed, whatever its shape.
+        if self.foreign_grants.result_symbols.get(&signature.result()) != Some(&symbol) {
+            return false;
+        }
+        let Some(info) = self.enums.get(&symbol) else {
+            return false;
+        };
+        info.is_foreign_result(signature)
+    }
+}
+
+impl crate::ir::MirEnum {
+    /// Shared by verification and emission so ABI layout checks cannot drift.
+    pub fn is_foreign_result(&self, signature: ForeignSignature) -> bool {
+        let info = self;
+        if info.variants.len() != 2
+            || info.copyable != (signature.result() == Primitive::Int)
+            || info.payload_offset != 8
+            || info.layout.size != 16
+            || info.layout.align != 8
+        {
+            return false;
+        }
+        let (Some(ok), Some(err)) = (
+            info.variants.iter().find(|variant| variant.name == "Ok"),
+            info.variants.iter().find(|variant| variant.name == "Err"),
+        ) else {
+            return false;
+        };
+        ok.discriminant == 0
+            && err.discriminant == 1
+            && ok.payload.len() == 1
+            && err.payload.len() == 1
+            && ok.payload.first().is_some_and(|field| {
+                field.ty == Type::primitive(signature.result()) && field.offset == 8
+            })
+            && err
+                .payload
+                .first()
+                .is_some_and(|field| field.ty == Type::int() && field.offset == 8)
+    }
+}
+
+impl Verifier {
+    /// Verifies one native foreign call: the virtual symbol
+    /// span and signature must be driver-granted, and the destination must have
+    /// the granted `Result[T, int]` shape. Every defect is E9000.
+    fn verify_foreign_call(
+        &mut self,
+        function: &MirFunction,
+        dest: &Option<LocalId>,
+        foreign_span: SourceSpan,
+        args: &[Operand],
+        initialized: Option<&[LocalFlow]>,
+        span: SourceSpan,
+    ) {
+        let Some(signature) = self.foreign_grants.signatures.get(&foreign_span).copied() else {
+            self.error(span, "ungranted foreign call target");
+            return;
+        };
+        let params = signature.params();
+        if args.len() != params.len() {
+            self.error(
+                span,
+                format!(
+                    "foreign call expects {} argument(s), found {}",
+                    params.len(),
+                    args.len()
+                ),
+            );
+        }
+        for (arg, &param) in args.iter().zip(params) {
+            self.check_operand(
+                function,
+                arg,
+                Type::primitive(param),
+                initialized,
+                span,
+                "foreign call argument",
+            );
+            self.check_value_complete(function, arg, initialized, span, "foreign call argument");
+        }
+        let dest_ty =
+            dest.and_then(|local| function.locals.get(local.index()).map(|entry| entry.ty));
+        if !self.is_canonical_result(dest_ty, signature) {
+            self.error(
+                span,
+                format!(
+                    "foreign call destination must be Result[{}, int], found `{}`",
+                    Type::primitive(signature.result()),
+                    dest_ty
+                        .map(|ty| ty.to_string())
+                        .unwrap_or_else(|| "none".to_owned())
+                ),
+            );
+        }
+    }
+
     fn local_type(
         &mut self,
         function: &MirFunction,
@@ -1931,8 +2039,7 @@ impl Verifier {
                 // forged stored copyable bit claims. (Ordinary `Copy`
                 // of a heap value remains the deep-copy snapshot the
                 // borrow-lifetime rules describe for non-resources.)
-                let mut visiting = HashSet::new();
-                if self.type_contains_resource(dest_ty, &mut visiting) {
+                if self.type_contains_resource(dest_ty) {
                     self.error(
                         span,
                         format!(
@@ -1944,8 +2051,7 @@ impl Verifier {
                 // ADR-031: a `Child` owner identity may never be
                 // duplicated by a forged `Copy` either, directly or
                 // transitively inside an aggregate.
-                let mut visiting = HashSet::new();
-                if self.type_contains_child(dest_ty, &mut visiting) {
+                if self.type_contains_child(dest_ty) {
                     self.error(
                         span,
                         format!(
@@ -2537,8 +2643,7 @@ impl Verifier {
                 }
                 // ADR-021: resources are move-only; cloning one would
                 // duplicate the owner identity.
-                let mut visiting = HashSet::new();
-                if self.type_contains_resource(dest_ty, &mut visiting) {
+                if self.type_contains_resource(dest_ty) {
                     self.error(
                         span,
                         format!(
@@ -2551,8 +2656,7 @@ impl Verifier {
                 // including transitively inside aggregates (struct
                 // fields and enum payloads such as `Option[Child]`
                 // or `Result[Child, ProcessError]`).
-                let mut visiting = HashSet::new();
-                if self.type_contains_child(dest_ty, &mut visiting) {
+                if self.type_contains_child(dest_ty) {
                     self.error(
                         span,
                         format!(
@@ -2563,6 +2667,16 @@ impl Verifier {
                 }
                 self.check_operand(function, source, dest_ty, initialized, span, "clone");
                 self.check_value_complete(function, source, initialized, span, "clone source");
+            }
+            InstructionKind::Convert { operand, dest, .. } => {
+                self.local_type(function, *dest, span);
+                self.check_operand_exists(
+                    function,
+                    &Operand::Local(*operand),
+                    initialized,
+                    span,
+                    "integer conversion",
+                );
             }
             InstructionKind::Unary { dest, op, operand } => {
                 let Some(dest_ty) = self.local_type(function, *dest, span) else {
@@ -2743,6 +2857,16 @@ impl Verifier {
                     if dest.is_some() {
                         self.error(span, "`print` returns void but call has a destination");
                     }
+                }
+                CallTarget::Foreign(foreign_span) => {
+                    self.verify_foreign_call(
+                        function,
+                        dest,
+                        *foreign_span,
+                        args,
+                        initialized,
+                        span,
+                    );
                 }
                 CallTarget::Function(symbol) => {
                     // ADR-021: a destruction hook may be invoked only
@@ -3092,6 +3216,9 @@ impl Verifier {
                         );
                     }
                 }
+                CallTarget::Convert(_) => {
+                    self.error(span, "conversion must be a Convert instruction")
+                }
                 CallTarget::Clone => {
                     if args.len() != 1 {
                         self.error(
@@ -3104,8 +3231,7 @@ impl Verifier {
                             if matches!(dest_ty, Type::Primitive(Primitive::Void)) {
                                 self.error(span, "`clone` destination cannot be void");
                             }
-                            let mut visiting = HashSet::new();
-                            if self.type_contains_resource(dest_ty, &mut visiting) {
+                            if self.type_contains_resource(dest_ty) {
                                 self.error(
                                     span,
                                     format!(
@@ -3119,8 +3245,7 @@ impl Verifier {
                             // types exactly like the `Clone`
                             // instruction, transitively through
                             // aggregates.
-                            let mut visiting = HashSet::new();
-                            if self.type_contains_child(dest_ty, &mut visiting) {
+                            if self.type_contains_child(dest_ty) {
                                 self.error(
                                     span,
                                     format!(
@@ -4088,6 +4213,22 @@ impl Verifier {
                 ))
             }
             InstructionKind::Call {
+                target: CallTarget::Foreign(target),
+                args,
+                ..
+            } => {
+                let params = self.foreign_grants.signatures.get(target)?.params();
+                let mut types = [Type::int(); ForeignSignature::MAX_PARAMS];
+                for (ty, &param) in types.iter_mut().zip(params) {
+                    *ty = Type::primitive(param);
+                }
+                Some(expected_borrows(
+                    args,
+                    &types[..params.len()],
+                    &[ParamMode::Read; ForeignSignature::MAX_PARAMS][..params.len()],
+                ))
+            }
+            InstructionKind::Call {
                 target:
                     CallTarget::Collection {
                         op, copy_a, copy_b, ..
@@ -4163,12 +4304,16 @@ impl Verifier {
     /// indexing locals by marker fields.
     fn verify_borrow_markers(&mut self, function: &MirFunction, block: &BasicBlock) {
         let instructions = &block.instructions;
+        // Reuse scratch storage across calls. Spans already live in the
+        // contiguous instruction run; only diagnostics need those spans.
+        let mut actual = Vec::new();
+        let mut ends = Vec::new();
         let mut index = 0;
         while index < instructions.len() {
             match &instructions[index].kind {
                 InstructionKind::Borrow { .. } | InstructionKind::BorrowMut { .. } => {
-                    let mut actual: Vec<BorrowMarker> = Vec::new();
-                    let mut spans: Vec<SourceSpan> = Vec::new();
+                    let start = index;
+                    actual.clear();
                     while index < instructions.len() {
                         let marker = match &instructions[index].kind {
                             InstructionKind::Borrow { arg_index, local } => BorrowMarker {
@@ -4184,15 +4329,15 @@ impl Verifier {
                             _ => break,
                         };
                         actual.push(marker);
-                        spans.push(instructions[index].span);
                         index += 1;
                     }
                     if index >= instructions.len()
                         || !matches!(instructions[index].kind, InstructionKind::Call { .. })
                     {
-                        for (marker, span) in actual.iter().zip(&spans) {
+                        for (marker, instruction) in actual.iter().zip(&instructions[start..index])
+                        {
                             self.error(
-                                *span,
+                                instruction.span,
                                 format!(
                                     "orphaned borrow marker {} must immediately precede a call in the same block",
                                     format_borrow_marker(marker)
@@ -4217,7 +4362,7 @@ impl Verifier {
                         );
                     }
                     index += 1;
-                    let mut ends: Vec<(usize, LocalId)> = Vec::new();
+                    ends.clear();
                     while index < instructions.len() {
                         match &instructions[index].kind {
                             InstructionKind::EndBorrow { arg_index, local } => {
@@ -4228,12 +4373,12 @@ impl Verifier {
                         }
                     }
                     if let Some(expected) = &expected {
-                        let expected_ends: Vec<(usize, LocalId)> = expected
+                        let expected_ends = expected
                             .iter()
                             .rev()
-                            .map(|marker| (marker.arg_index, marker.local))
-                            .collect();
-                        if ends != expected_ends {
+                            .map(|marker| (marker.arg_index, marker.local));
+                        if !ends.iter().copied().eq(expected_ends.clone()) {
+                            let expected_ends: Vec<_> = expected_ends.collect();
                             self.error(
                                 call_span,
                                 format!(
@@ -4684,6 +4829,7 @@ fn instruction_dest(kind: &InstructionKind) -> Option<LocalId> {
         | InstructionKind::Clone { dest, .. }
         | InstructionKind::Copy { dest, .. }
         | InstructionKind::Unary { dest, .. }
+        | InstructionKind::Convert { dest, .. }
         | InstructionKind::Binary { dest, .. } => Some(*dest),
         InstructionKind::Call { dest, .. } => *dest,
         InstructionKind::IterNext { dest, .. } => Some(*dest),
@@ -5797,7 +5943,7 @@ fn compute_flow_states(
             }
             let changed = match &mut states[successor] {
                 None => {
-                    states[successor] = Some(incoming_state.clone());
+                    states[successor] = Some(incoming_state);
                     true
                 }
                 Some(existing) => {

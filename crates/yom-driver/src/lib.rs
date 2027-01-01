@@ -17,6 +17,7 @@ mod linker;
 pub(crate) mod modules;
 #[cfg(any(windows, test))]
 mod msvc;
+pub(crate) mod native;
 mod pipeline;
 mod program;
 mod project;

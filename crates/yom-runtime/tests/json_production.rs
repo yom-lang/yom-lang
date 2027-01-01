@@ -446,8 +446,6 @@ static const ErrorCase cases[] = {
     {"\"\\uDC00\"", 3, 1},
     {"\"\\uD800\\u0041\"", 3, 1},
     {"\"a\\uDFFF\"", 3, 2},
-    {"\"\\u0000\"", 5, 1},
-    {"{\"\\u0000\":1}", 5, 2},
 };
 
 static int expect_error(const char *input, int64_t tag, int64_t detail) {

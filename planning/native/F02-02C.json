@@ -1,0 +1,20 @@
+{
+  "id":"F02-02C","phase":4,"required_phase_gate":"P3","status":"completed","title":"Mixed project dispatch with public Point and native bytecount","owner":"Lead","review_required":true,
+  "acceptance":"Independent final ACCEPT with no blockers for C against fdabf63 and combined B+C against a725f40e at afcf07e9f71b0f4444c283cc0cad5a57b11997ab. Three fresh graphs produced exact expected output, functions-only control unchanged. No production edits in C. No protocol replay, G1 or promotion claim.",
+  "ci":"gh workflow run windows-native.yml -R yom-lang/yom-lang --ref ni/alpha5-yni: https://github.com/yom-lang/yom-lang/actions/runs/52960925550 at afcf07e9f71b0f4444c283cc0cad5a57b11997ab passed Windows 163973297125, Linux 163973297577 and comparison 163977811315. Main-only job skipped on manual dispatch.",
+  "dispatch":"Ready 69b2fd9; one test-only builder on ni/alpha5-yni. Lead owns YomYNI01 validation.",
+  "preliminary":"fdabf63 plus uncommitted 145-line native_packages.rs insertion: rbuild 20261231T115846Z-f8101a0c0284 passed; --no-sync --profile fmt 20261231T115909Z-451b79ffec09 failed four layout checks returned to builder; --no-sync cargo test --locked -p yom-driver --test native_packages mixed_point passed 3/3 20261231T115922Z-ddd441f58a15. Repeat on corrected snapshot.",
+  "base":"896f42f","alpha":"cc7c62c","dependencies":["F02-02B"],
+  "interface":"Combined design ACCEPT at 144155d. B independently accepted, P3 approved. No unresolved semantics.",
+  "candidate_base":"fdabf6359c0cc0501424e437c294450f273b38bf",
+  "workspace":"afcf07e9f71b0f4444c283cc0cad5a57b11997ab same YomYNI01 snapshot: rbuild --no-sync --profile check passed 20261231T120139Z-15a744d4452c (fmt, clippy, workspace build and tests).",
+  "candidate":"afcf07e9f71b0f4444c283cc0cad5a57b11997ab on ni/alpha5-yni. YomYNI01 synced fdabf63 plus only then-uncommitted native_packages.rs as committed (151 insertions). B validation commands with --no-sync after rbuild: check 20261231T120018Z-9195884f6c86, --profile fmt 20261231T120040Z-7039ab9acec6, driver 154 passed 20261231T120048Z-0c7448be48f6, HIR 2 passed 20261231T120111Z-82501ce1d286, MIR 9 passed one manual benchmark ignored 20261231T120130Z-add64afd89ea.",
+  "specifications":["planning/native/F02-02B.json","planning/native/foundation/F02.md","planning/native/foundation/identity-alpha-delta.md §6.1","docs/ADR-039.md","Alpha docs/CONTRACTS.md"],
+  "allowed_files":["crates/yom-driver/tests/native_packages.rs"],
+  "dependency_control":"Third fresh direct-area variant: move the bytecount import and dependency from app to arithmetic only (../bytecount), add pub fn count(input: string) -> Result[int, int] returning bytecount.count(input) there, and match arithmetic.count(\"café\") in main. Same strict output. This exercises remapped non-entry foreign placeholders; no generic body calls native.",
+  "inputs":["Use accepted B candidate SHA (pin before dispatch), same isolated branch and shared validation commands as B. Reuse existing F02-02A relay, exercise and prepared C provider."],
+  "fixtures":["Keep F02-02A exact source and oracle. Add arithmetic dependency ../arithmetic with library manifest like relay. Copy project_traits.rs imported_types_traits_and_generic_bounds_run_natively arithmetic declarations Point, Shape including ensures result >= 0, impl Shape for Point, measure[T: Shape] verbatim. Prefix import arithmetic before existing two imports. At main start construct typed arithmetic.Point { x: 2, y: 3 } as p and print(p.area()). Second fresh fixture replaces only that print with print(arithmetic.measure(p))."],
+  "acceptance_criteria":["For each mixed app check/build non-internal, no diagnostics, exact requested artifact, exit 0, stdout 6\\n-7\\n5\\n0\\n. Existing functions-only case unchanged. Repeat B validation commands and fresh independent review on combined snapshot."],
+  "out_of_scope":["No production edits. Private link-input cardinality, driver grant mutation and inherited failure/counts remain separate F03/F05 obligations. No G1 or protocol acceptance."],
+  "rollback":"Revert only C fixture on candidate; mixed routing remains unqualified."
+}

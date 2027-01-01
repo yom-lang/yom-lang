@@ -1,0 +1,139 @@
+import http
+import std.bytes
+
+fn forward(url: string) -> Result[string, int]:
+    return http.get(url)
+
+fn expect_error(url: string, expected: int):
+    match forward(url):
+        case Result.Ok(body):
+            assert false
+        case Result.Err(code):
+            assert code == expected
+
+fn invalid_urls():
+    expect_error("http://user:pass@HOST_PORT/private", 1)
+    expect_error("http://HOST_PORT/path#fragment", 1)
+    expect_error("http://HOST_PORT/a b", 1)
+    expect_error("http://HOST_PORT/a\0b", 1)
+    expect_error("http://HOST_PORT/a\nb", 1)
+    expect_error("http://HOST_PORT/a\tb", 1)
+    let cr = buffer_new()
+    buffer_push(cr, 13)
+    match bytes.decode_utf8(cr):
+        case Option.Some(control):
+            expect_error("http://HOST_PORT/" + control, 1)
+        case Option.None:
+            assert false
+    expect_error("https://HOST_PORT/", 1)
+    expect_error("ftp://HOST_PORT/", 1)
+    expect_error("/relative", 1)
+    expect_error("http:///path", 1)
+    expect_error("http://:1234/", 1)
+    expect_error("http://127.0.0.1:99999/", 1)
+
+fn text_body():
+    let url = "http://HOST_PORT/text?q=1"
+    match forward(url):
+        case Result.Ok(body):
+            assert string_len(body) == 4
+            assert body == "a\0é"
+        case Result.Err(code):
+            assert false
+    match http.get_bytes(url):
+        case Result.Ok(data):
+            assert buffer_len(data) == 4
+            assert buffer_get(data, 0) == 97
+            assert buffer_get(data, 1) == 0
+            assert buffer_get(data, 2) == 195
+            assert buffer_get(data, 3) == 169
+        case Result.Err(code):
+            assert false
+
+fn empty_body():
+    match http.get("http://HOST_PORT/empty"):
+        case Result.Ok(body):
+            assert string_len(body) == 0
+        case Result.Err(code):
+            assert false
+    match http.get_bytes("http://HOST_PORT/empty"):
+        case Result.Ok(data):
+            assert buffer_len(data) == 0
+        case Result.Err(code):
+            assert false
+
+fn binary_body():
+    let url = "http://HOST_PORT/binary"
+    match http.get_bytes(url):
+        case Result.Ok(data):
+            assert buffer_len(data) == 4
+            assert buffer_get(data, 0) == 255
+            assert buffer_get(data, 1) == 0
+            assert buffer_get(data, 2) == 128
+            assert buffer_get(data, 3) == 1
+        case Result.Err(code):
+            assert false
+    expect_error(url, 3)
+
+fn check_exact(data: buffer):
+    assert buffer_len(data) == 65536
+    var i = 0
+    while i < 65536:
+        assert buffer_get(data, i) == 120
+        i += 1
+
+fn exact_bodies():
+    match http.get("http://HOST_PORT/exact"):
+        case Result.Ok(body):
+            assert string_len(body) == 65536
+            check_exact(bytes.encode_utf8(body))
+        case Result.Err(code):
+            assert false
+    match http.get_bytes("http://HOST_PORT/chunk-exact"):
+        case Result.Ok(data):
+            check_exact(data)
+        case Result.Err(code):
+            assert false
+
+fn overflow():
+    expect_error("http://HOST_PORT/overflow", 2)
+    match http.get_bytes("http://HOST_PORT/chunk-overflow"):
+        case Result.Ok(data):
+            assert false
+        case Result.Err(code):
+            assert code == 2
+
+fn failures():
+    expect_error("http://HOST_PORT/redirect", 3)
+    expect_error("http://HOST_PORT/missing", 3)
+    expect_error("http://HOST_PORT/truncated", 3)
+    expect_error("http://HOST_PORT/closed", 3)
+
+fn discard_body():
+    let result = http.get_bytes("http://HOST_PORT/discard")
+    discard_result(result)
+
+fn timeout_case():
+    expect_error("http://HOST_PORT/stall", 3)
+
+fn main():
+    let base = live_allocations()
+    invalid_urls()
+    assert live_allocations() == base
+    text_body()
+    assert live_allocations() == base
+    empty_body()
+    assert live_allocations() == base
+    binary_body()
+    assert live_allocations() == base
+    exact_bodies()
+    assert live_allocations() == base
+    overflow()
+    assert live_allocations() == base
+    failures()
+    assert live_allocations() == base
+    discard_body()
+    assert live_allocations() == base
+    timeout_case()
+    assert live_allocations() == base
+    print("HTTP bodies passed")

@@ -1,0 +1,28 @@
+{
+  "id":"YNI-07A","phase":4,"status":"completed","required_phase_gate":"P3",
+  "title":"Concrete Result signatures for ordinary wrapper packages",
+  "dependencies":["PNG-01","YNI-06"],
+  "specifications":["docs/ADR-039.md","docs/ADR-010.md","docs/ADR-019.md","docs/ADR-020.md","docs/ADR-032.md","docs/ADR-034.md","docs/ADR-038.md","docs/ADR-002.md","docs/CONTRACTS.md","planning/native-integration.md"],
+  "scope":["Lead integration on ni/yni after independent interface review. Share one concrete Result predicate across parameter and return checks."],
+  "out_of_scope":["Structs (YNI-07B), generic exports, new native ABI, provider builds during consumption, publication and Alpha 5 merge."],
+  "review_required":true,
+  "allowed_files":["docs/ADR-039.md","planning/native/YNI-07A.json","planning/CURRENT.md","planning/native-integration.md","crates/yom-driver/src/pipeline.rs","crates/yom-driver/tests/project_modules.rs","native-lab/png/check.py",".github/workflows/ni-compiler.yml"],
+  "inputs":["PNG-01 archive-only package, existing project_modules temporary fixtures, Alpha 5 b56e692"],
+  "deliverables":["ADR, driver admission rule, project_modules tests and PNG archive wrapper exercised by both NI compiler jobs."],
+  "fixtures":["app -> source library: int, embedded-NUL string and buffer successes, Err(1), forwarded and discarded owners, moved owner reuse, failing precondition; unsupported Result[int,string] and Size.","app -> images.pixels -> real png.decode with known RGBA and malformed input."],
+  "acceptance_criteria":[
+    "Check and run all three Result[T,int] types in parameter and return positions; assert exact values, zero net live Yom allocations after cleanup, ordinary use-after-move rejection and a real failing requires before body effects.",
+    "Unsupported shapes retain E2024 without internal error or artifact. Preserve canonical HIR remapping, grants, verification, contract checks and existing standard signatures.",
+    "Real PNG wrapper passes success and invalid input on both hosts without direct app import of png. Keep existing PNG and NI checks. Record isolated workspace job, CI URL, job IDs, SHA, merge simulation and independent verdicts."
+  ],
+  "validation_commands":["rbuild cargo test --locked -p yom-driver --test project_modules","rbuild --profile check","rbuild python3 native-lab/png/check.py","NI compiler qualification on ni/yni Windows and Linux"],
+  "evidence":[
+    "Lead accepted 2026-12-31. https://github.com/yom-lang/yom-lang/actions/runs/52902974315 at 427dac432657de98abd57e2cf16c82d35d50e199 passed Windows x64 MSVC 163781944726 and Linux x86-64 GNU 163781945014. Both logs confirm concrete Result ownership and viewer -> images -> archive-only png RGBA, Err(1), zero live delta.",
+    "Isolated YomYNI01 rbuild --no-sync --profile check 20261231T044020Z-bb1813bcd530 passed formatting, Clippy with warnings denied, locked workspace build and tests on the same staged sources as the CLI and PNG checks.",
+    "Independent implementation ACCEPT ses_d3599c8cfffeQh7O22TUOIiBRw through 427dac4. Lead closure requires isolated workspace and dual-host evidence.",
+    "Independent interface ACCEPT ses_d35ace0baffe29xoCC9q2kxKjF at e51ef82.",
+    "Preflight git merge-tree dx/alpha5 b56e692 with ni/yni 51a95e3: clean tree 09ff9715f01de3de967aacafd93ed686227c0d40. At 156f826 and 427dac4: clean tree 149416636955e2f7d7ad5cf40df445bc9e7a195b.",
+    "Isolated YomYNI01 project_modules 20261231T043736Z-8af219296cc4 failed unused-import negative fixture; reference the export to trigger signature validation. All 19 passed 20261231T043822Z-448b3c609714. Initial gate 20261231T043850Z-2bc47231e584 requested assertion formatting, corrected.",
+    "CLI 20261231T043910Z-d783778e94a6 and PNG 20261231T043943Z-c631a70ac26e passed: viewer -> images -> archive-only png, exact 16 RGBA bytes, input reuse, Err(1), zero live delta, 200 Linux sanitizer iterations and expected precondition failure."
+  ]
+}

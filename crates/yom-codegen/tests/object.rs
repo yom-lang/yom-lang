@@ -312,13 +312,15 @@ fn runtime_import_symbols_are_referenced_by_emitted_objects() {
         "fn main():\n",
         "    var i = 0\n",
         "    while i < 2:\n",
-        "        print(\"hello\")\n",
+        "        print(\"a\\0b\")\n",
+        "        print(\"a\\0b\" != \"a\")\n",
         "        print(i)\n",
         "        i += 1\n",
     ));
     let artifact = emit_object(&verified, EntryPoint::Main, &sources).expect("object");
     assert!(contains_bytes(&artifact.bytes, b"yom_print_int"));
-    assert!(contains_bytes(&artifact.bytes, b"puts"));
+    assert!(contains_bytes(&artifact.bytes, b"yom_print_string"));
+    assert!(contains_bytes(&artifact.bytes, b"yom_string_different"));
     assert!(contains_bytes(&artifact.bytes, b"yom_trap"));
 }
 

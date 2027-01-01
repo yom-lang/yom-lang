@@ -61,8 +61,9 @@ pub(crate) struct RuntimeSymbols {
     pub(crate) contract_trap: FuncId,
     pub(crate) contract_trap_details: FuncId,
     pub(crate) assert_int: FuncId,
-    pub(crate) puts: FuncId,
-    pub(crate) strcmp: FuncId,
+    pub(crate) print_string: FuncId,
+    pub(crate) string_different: FuncId,
+    pub(crate) string_compare: FuncId,
     pub(crate) alloc: FuncId,
     pub(crate) free: FuncId,
     pub(crate) alloc_count: FuncId,
@@ -88,6 +89,8 @@ pub(crate) struct RuntimeSymbols {
     pub(crate) buffer_push: FuncId,
     pub(crate) buffer_get: FuncId,
     pub(crate) buffer_len: FuncId,
+    pub(crate) buffer_data: FuncId,
+    pub(crate) foreign_copy: FuncId,
     pub(crate) list_new: FuncId,
     pub(crate) list_len: FuncId,
     pub(crate) list_push: FuncId,
@@ -286,6 +289,24 @@ pub(crate) fn declare_startup_release(
     declare_import(module, target, "yom_startup_release", &[], None)
 }
 
+/// Declares one validated native-package foreign symbol import
+/// with the target C convention. All expanded arguments (including
+/// pointers on both x64 hosts) are 64-bit; status is int32_t.
+pub(crate) fn declare_foreign_import(
+    module: &mut ObjectModule,
+    target: Target,
+    name: &str,
+    words: usize,
+) -> Result<FuncId, CodegenError> {
+    declare_import(
+        module,
+        target,
+        name,
+        &vec![types::I64; words],
+        Some(types::I32),
+    )
+}
+
 /// Returns the runtime C symbol for a trusted OS operation
 /// (ADR-029). This is codegen's only name table: emission and
 /// import declaration both key off it, so the two cannot drift
@@ -299,20 +320,20 @@ pub(crate) fn declare_startup_release(
 /// * `Count` → `yom_arguments_count(Arguments*) -> i64`.
 /// * `At` → `yom_arguments_at(Arguments*, i64, L, C) -> char*`; NULL
 ///   is absence (negative or past-end index).
-/// * `Get` → `yom_env_get(char*, char**, L, C) -> i64`: the name is
+/// * `Get` → `yom_env_get_string(char*, char**, L, C) -> i64`: the name is
 ///   borrowed, `*out` receives one newly owned string on a present
 ///   success, and the status is `-1` present, `-2` absent (`*out`
 ///   cleared), or otherwise the exact nonnegative `EnvError` tag
 ///   (`*out` cleared).
-/// * `ReadText` → `yom_fs_read_text(char*, char**, L, C) -> i64`:
+/// * `ReadText` → `yom_fs_read_text_string(char*, char**, L, C) -> i64`:
 ///   the path is borrowed, `*out` receives one newly owned string
 ///   on success, and the status is `-1` success or otherwise the
 ///   exact nonnegative `FileError` tag (`*out` cleared).
-/// * `WriteText` → `yom_fs_write_text(char*, char*, L, C) -> i64`:
+/// * `WriteText` → `yom_fs_write_text_string(char*, char*, L, C) -> i64`:
 ///   path and text are both borrowed, there is no out parameter,
 ///   and the status is `-1` success or otherwise the exact
 ///   nonnegative `FileError` tag.
-/// * `JsonParse` → `yom_json_parse(char*, JsonValue**, i64*, L, C)
+/// * `JsonParse` → `yom_json_parse_string(char*, JsonValue**, i64*, L, C)
 ///   -> i64`: the text is borrowed, `*out` receives a fresh owned
 ///   handle on success, `*out_detail` receives the byte offset for
 ///   error tags 0-5, and the status is `-1` success or otherwise
@@ -320,7 +341,7 @@ pub(crate) fn declare_startup_release(
 /// * `JsonSerialize` → `yom_json_serialize(JsonValue*, L, C) ->
 ///   char*`: the value is borrowed and a fresh owned string is
 ///   returned directly (allocation failure traps in the runtime).
-/// * `JsonField` → `yom_json_field(JsonValue*, char*, JsonValue**,
+/// * `JsonField` → `yom_json_field_string(JsonValue*, char*, JsonValue**,
 ///   i64*, L, C) -> i64` and `JsonAt` → `yom_json_at(JsonValue*,
 ///   i64, JsonValue**, i64*, L, C) -> i64`: value/key/index are
 ///   borrowed, `*out_present` reports presence (1/0) on the `-1`
@@ -335,18 +356,18 @@ pub(crate) fn declare_startup_release(
 ///   other status is the exact nonnegative `JsonError` tag.
 /// * `JsonIsNull` → `yom_json_is_null(JsonValue*) -> i64`: the
 ///   value is borrowed and a nonzero result is JSON null.
-/// * `ProcessRun` → `yom_process_run(const char*,
+/// * `ProcessRun` → `yom_process_run_string(const char*,
 ///   const YomArguments*, YomProcessOutput**) -> i32`: the
 ///   executable and the argument list are both borrowed, `*out`
 ///   receives one newly owned sealed handle on success (cleared
 ///   on error), and the status is `-1` success or otherwise the
 ///   exact nonnegative `ProcessError` tag.
-/// * `ProcessRunWithLimit` → `yom_process_run_with_limit(const
+/// * `ProcessRunWithLimit` → `yom_process_run_with_limit_string(const
 ///   char*, const YomArguments*, i64, YomProcessOutput**) -> i32`:
 ///   as `ProcessRun`, plus the caller's inclusive per-stream
 ///   byte budget `max_bytes` (no policy ceiling in codegen; the
 ///   runtime rejects negatives as `InvalidArgument`).
-/// * `ProcessRunStreamed` → `yom_process_run_streamed(const char*,
+/// * `ProcessRunStreamed` → `yom_process_run_streamed_string(const char*,
 ///   const YomArguments*, YomProcessOutput**) -> i32`: exactly
 ///   the `ProcessRun` ABI and result; the runtime streams instead
 ///   of capturing, so the handle carries empty streams and the
@@ -360,7 +381,7 @@ pub(crate) fn declare_startup_release(
 ///   `*detail` receives the termination payload, and the result
 ///   is the termination tag (`0` exited, `1` signaled, in
 ///   `Termination` variant order).
-/// * `ProcessSpawn` → `yom_process_spawn(const char*,
+/// * `ProcessSpawn` → `yom_process_spawn_string(const char*,
 ///   const YomArguments*, YomChild**) -> i32` (ADR-031): exactly
 ///   the `ProcessRun` ABI and result, but `*out` receives one
 ///   newly owned sealed `Child` handle on success (cleared on
@@ -401,24 +422,24 @@ pub(crate) const fn env_runtime_symbol(op: EnvOp) -> &'static str {
         EnvOp::Append => "yom_arguments_append",
         EnvOp::Count => "yom_arguments_count",
         EnvOp::At => "yom_arguments_at",
-        EnvOp::Get => "yom_env_get",
-        EnvOp::ReadText => "yom_fs_read_text",
-        EnvOp::WriteText => "yom_fs_write_text",
-        EnvOp::JsonParse => "yom_json_parse",
+        EnvOp::Get => "yom_env_get_string",
+        EnvOp::ReadText => "yom_fs_read_text_string",
+        EnvOp::WriteText => "yom_fs_write_text_string",
+        EnvOp::JsonParse => "yom_json_parse_string",
         EnvOp::JsonSerialize => "yom_json_serialize",
-        EnvOp::JsonField => "yom_json_field",
+        EnvOp::JsonField => "yom_json_field_string",
         EnvOp::JsonAt => "yom_json_at",
         EnvOp::JsonAsString => "yom_json_as_string",
         EnvOp::JsonAsInt => "yom_json_as_int",
         EnvOp::JsonAsBool => "yom_json_as_bool",
         EnvOp::JsonIsNull => "yom_json_is_null",
-        EnvOp::ProcessRun => "yom_process_run",
-        EnvOp::ProcessRunWithLimit => "yom_process_run_with_limit",
-        EnvOp::ProcessRunStreamed => "yom_process_run_streamed",
+        EnvOp::ProcessRun => "yom_process_run_string",
+        EnvOp::ProcessRunWithLimit => "yom_process_run_with_limit_string",
+        EnvOp::ProcessRunStreamed => "yom_process_run_streamed_string",
         EnvOp::ProcessStdout => "yom_process_stdout",
         EnvOp::ProcessStderr => "yom_process_stderr",
         EnvOp::ProcessStatus => "yom_process_status",
-        EnvOp::ProcessSpawn => "yom_process_spawn",
+        EnvOp::ProcessSpawn => "yom_process_spawn_string",
         EnvOp::ProcessPump => "yom_process_pump",
         EnvOp::ProcessStdoutChunk => "yom_process_stdout_chunk",
         EnvOp::ProcessStderrChunk => "yom_process_stderr_chunk",
@@ -704,11 +725,18 @@ impl RuntimeSymbols {
             // line/column. Declared through the selected target's C
             // calling convention like every other runtime import.
             assert_int: declare_import(module, target, "yom_assert_int", &[types::I64; 5], None)?,
-            puts: declare_import(module, target, "puts", &[types::I64], Some(types::I32))?,
-            strcmp: declare_import(
+            print_string: declare_import(module, target, "yom_print_string", &[types::I64], None)?,
+            string_different: declare_import(
                 module,
                 target,
-                "strcmp",
+                "yom_string_different",
+                &[types::I64, types::I64],
+                Some(types::I32),
+            )?,
+            string_compare: declare_import(
+                module,
+                target,
+                "yom_string_compare",
                 &[types::I64, types::I64],
                 Some(types::I32),
             )?,
@@ -875,6 +903,20 @@ impl RuntimeSymbols {
                 target,
                 "yom_write_stream",
                 &[types::I64; 2],
+                Some(types::I64),
+            )?,
+            buffer_data: declare_import(
+                module,
+                target,
+                "yom_buffer_data",
+                &[types::I64],
+                Some(types::I64),
+            )?,
+            foreign_copy: declare_import(
+                module,
+                target,
+                "yom_foreign_copy",
+                &[types::I64; 6],
                 Some(types::I64),
             )?,
             buffer_len: declare_import(
@@ -1170,24 +1212,27 @@ mod tests {
             (EnvOp::Append, "yom_arguments_append"),
             (EnvOp::Count, "yom_arguments_count"),
             (EnvOp::At, "yom_arguments_at"),
-            (EnvOp::Get, "yom_env_get"),
-            (EnvOp::ReadText, "yom_fs_read_text"),
-            (EnvOp::WriteText, "yom_fs_write_text"),
-            (EnvOp::JsonParse, "yom_json_parse"),
+            (EnvOp::Get, "yom_env_get_string"),
+            (EnvOp::ReadText, "yom_fs_read_text_string"),
+            (EnvOp::WriteText, "yom_fs_write_text_string"),
+            (EnvOp::JsonParse, "yom_json_parse_string"),
             (EnvOp::JsonSerialize, "yom_json_serialize"),
-            (EnvOp::JsonField, "yom_json_field"),
+            (EnvOp::JsonField, "yom_json_field_string"),
             (EnvOp::JsonAt, "yom_json_at"),
             (EnvOp::JsonAsString, "yom_json_as_string"),
             (EnvOp::JsonAsInt, "yom_json_as_int"),
             (EnvOp::JsonAsBool, "yom_json_as_bool"),
             (EnvOp::JsonIsNull, "yom_json_is_null"),
-            (EnvOp::ProcessRun, "yom_process_run"),
-            (EnvOp::ProcessRunWithLimit, "yom_process_run_with_limit"),
-            (EnvOp::ProcessRunStreamed, "yom_process_run_streamed"),
+            (EnvOp::ProcessRun, "yom_process_run_string"),
+            (
+                EnvOp::ProcessRunWithLimit,
+                "yom_process_run_with_limit_string",
+            ),
+            (EnvOp::ProcessRunStreamed, "yom_process_run_streamed_string"),
             (EnvOp::ProcessStdout, "yom_process_stdout"),
             (EnvOp::ProcessStderr, "yom_process_stderr"),
             (EnvOp::ProcessStatus, "yom_process_status"),
-            (EnvOp::ProcessSpawn, "yom_process_spawn"),
+            (EnvOp::ProcessSpawn, "yom_process_spawn_string"),
             (EnvOp::ProcessPump, "yom_process_pump"),
             (EnvOp::ProcessStdoutChunk, "yom_process_stdout_chunk"),
             (EnvOp::ProcessStderrChunk, "yom_process_stderr_chunk"),

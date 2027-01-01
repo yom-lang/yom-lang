@@ -111,7 +111,7 @@
       "path": "invalid/invalid_escape.yom",
       "expect": "reject",
       "category": "string",
-      "rule": "GRAMMAR.md: strings support escaped quote, backslash, newline and tab; invalid escapes rejected",
+      "rule": "GRAMMAR.md: strings support escaped quote, backslash, newline, tab and NUL (\\0); invalid escapes rejected",
       "reason": "The string contains the unsupported escape \\q."
     },
     {

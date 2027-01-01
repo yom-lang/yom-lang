@@ -27,8 +27,8 @@ use yom_source::{SourceError, SourceFile, SourceId, SourceMap, SourceSpan};
 
 use crate::editor::project::ProjectSnapshots;
 use yom_types::{
-    ArrayElement, CanonicalType, EnvOp, ExternalFunctionInfo, HANDLE_LAYOUT, INPUT_ERROR_VARIANTS,
-    Primitive, Type, align_up, slot_layout,
+    ArrayElement, CanonicalType, EnvOp, ExternalFunctionInfo, HANDLE_LAYOUT, Primitive, Type,
+    align_up, slot_layout,
 };
 
 /// One bundled module available to `import` declarations.
@@ -175,6 +175,16 @@ pub(crate) struct ProjectIdentity {
     pub entry: PathBuf,
 }
 
+/// Canonical identity of one native package: the pair of its
+/// canonical manifest path and canonical descriptor path (ADR-034).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct NativeIdentity {
+    /// Canonical path of the package's `yom.toml`.
+    pub manifest: PathBuf,
+    /// Canonical path of the package's native descriptor.
+    pub descriptor: PathBuf,
+}
+
 /// Stable identity of a loaded module, used to load each distinct
 /// module once and to key merged-symbol offsets in the pipeline.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -183,6 +193,20 @@ pub(crate) enum ModuleIdentity {
     Bundled(String),
     /// Project module, keyed by its canonical manifest+entry pair.
     Project(ProjectIdentity),
+    /// Native package module, keyed by its canonical
+    /// manifest+descriptor pair (ADR-034).
+    Native(NativeIdentity),
+}
+
+/// The body of one loaded module: an ordinary parsed Yom source
+/// module, or a validated native package with no Yom source at all
+/// (ADR-034).
+#[derive(Debug)]
+pub(crate) enum LoadedBody {
+    /// Ordinary Yom source module.
+    Source(ParseResult),
+    /// Validated native package (no resolution/type info exists).
+    Native(crate::native::NativePackage),
 }
 
 /// A bundled module loaded from the catalog into the shared source map.
@@ -194,9 +218,9 @@ pub(crate) struct LoadedModule {
     /// bundled modules, or the canonical manifest+entry pair for
     /// project modules.
     pub identity: ModuleIdentity,
-    /// Its parse result (the driver depends on the parser, not directly
-    /// on the AST crate, so the parsed module travels inside it).
-    pub parsed: ParseResult,
+    /// Its body (the driver depends on the parser, not directly on
+    /// the AST crate, so the parsed module travels inside it).
+    pub body: LoadedBody,
     /// Its distinct source-map identity.
     pub source_id: SourceId,
     /// Catalog trusted-operation capability for this module (ADR-020).
@@ -216,6 +240,15 @@ impl LoadedModule {
     /// Returns the dotted path spelling.
     pub fn dotted_path(&self) -> String {
         self.path.join(".")
+    }
+
+    /// Returns the parse result of a source module, or `None` for a
+    /// native module.
+    pub fn parsed(&self) -> Option<&ParseResult> {
+        match &self.body {
+            LoadedBody::Source(parsed) => Some(parsed),
+            LoadedBody::Native(_) => None,
+        }
     }
 }
 
@@ -373,7 +406,7 @@ fn load_bundled_module_with_id(
             .map(|part| (*part).to_owned())
             .collect(),
         identity: ModuleIdentity::Bundled(format!("std:{dotted}")),
-        parsed,
+        body: LoadedBody::Source(parsed),
         source_id,
         trusted_ops: source_module.trusted_ops,
         bundled: true,
@@ -406,6 +439,7 @@ pub(crate) fn load_project_modules(
     let mut state = LoadState {
         loaded: Vec::new(),
         loaded_by_identity: HashMap::new(),
+        native_symbols: HashMap::new(),
         module_identities: HashMap::new(),
         protected_paths: Vec::new(),
         stack: Vec::new(),
@@ -418,10 +452,10 @@ pub(crate) fn load_project_modules(
                 if let Ok(canonical_manifest) = fs::canonicalize(&manifest.path) {
                     state.module_identities.insert(
                         manifest.package_name.clone(),
-                        ProjectIdentity {
+                        ModuleIdentity::Project(ProjectIdentity {
                             manifest: canonical_manifest,
                             entry: canonical.clone(),
-                        },
+                        }),
                     );
                 }
                 state.stack.push((canonical, manifest.package_name.clone()));
@@ -446,9 +480,52 @@ fn record_protected_path(paths: &mut Vec<PathBuf>, path: &Path) {
 struct LoadState {
     loaded: Vec<LoadedModule>,
     loaded_by_identity: HashMap<ModuleIdentity, usize>,
-    module_identities: HashMap<String, ProjectIdentity>,
+    native_symbols: HashMap<String, String>,
+    module_identities: HashMap<String, ModuleIdentity>,
     protected_paths: Vec<PathBuf>,
     stack: Vec<(PathBuf, String)>,
+}
+
+fn register_module_identity(
+    state: &mut LoadState,
+    name: &str,
+    identity: ModuleIdentity,
+    import_span: yom_source::SourceSpan,
+) -> Result<(), Vec<Diagnostic>> {
+    if let Some(existing) = state.module_identities.get(name) {
+        if *existing != identity {
+            let describe = |module: &ModuleIdentity| -> String {
+                match module {
+                    ModuleIdentity::Project(project) => format!(
+                        "`{}` (manifest `{}`)",
+                        project.entry.display(),
+                        project.manifest.display()
+                    ),
+                    ModuleIdentity::Native(native) => format!(
+                        "native package `{name}` (manifest `{}`)",
+                        native.manifest.display()
+                    ),
+                    ModuleIdentity::Bundled(key) => format!("bundled module `{key}`"),
+                }
+            };
+            let mut resolutions = [describe(existing), describe(&identity)];
+            resolutions.sort();
+            return Err(vec![
+                Diagnostic::error(
+                    DiagnosticCode::UNKNOWN_MODULE,
+                    format!(
+                        "ambiguous local module `{name}`: it resolves to both {} and {}; \
+                     each dependency name must identify one package",
+                        resolutions[0], resolutions[1]
+                    ),
+                )
+                .with_span(import_span),
+            ]);
+        }
+    } else {
+        state.module_identities.insert(name.to_owned(), identity);
+    }
+    Ok(())
 }
 
 fn load_imports(
@@ -550,7 +627,171 @@ fn load_imports(
             )
             .with_span(import.span)]);
         }
-        let canonical = match fs::canonicalize(&dependency_manifest.entry) {
+        if let Some(descriptor_path) = &dependency_manifest.native_descriptor {
+            // ADR-034: a native package contributes no Yom source,
+            // no recursion and no merge symbols. Its descriptor and
+            // artifact are validated (including the artifact digest)
+            // and protected from output overwrite; any failure is
+            // E2024 at this import.
+            let canonical_manifest = match fs::canonicalize(&dependency_manifest.path) {
+                Ok(path) => path,
+                Err(error) => {
+                    return Err(vec![Diagnostic::error(
+                        DiagnosticCode::UNKNOWN_MODULE,
+                        format!(
+                            "cannot load local dependency `{name}` declared in `{}`: manifest `{}` cannot be read: {error}",
+                            manifest.path.display(),
+                            dependency_manifest.path.display()
+                        ),
+                    )
+                    .with_span(import.span)]);
+                }
+            };
+            let canonical_descriptor = match fs::canonicalize(descriptor_path) {
+                Ok(path) => path,
+                Err(error) => {
+                    return Err(vec![Diagnostic::error(
+                        DiagnosticCode::UNKNOWN_MODULE,
+                        format!(
+                            "cannot load local dependency `{name}` declared in `{}`: native descriptor `{}` cannot be read: {error}",
+                            manifest.path.display(),
+                            descriptor_path.display()
+                        ),
+                    )
+                    .with_span(import.span)]);
+                }
+            };
+            // ADR-034 containment: the resolved descriptor must stay
+            // inside the resolved package root and be a regular file
+            // (checked via metadata before any read, so directories,
+            // FIFOs and symlink/junction escapes never reach
+            // `read_to_string`).
+            let canonical_root = match fs::canonicalize(&dependency_manifest.root) {
+                Ok(path) => path,
+                Err(error) => {
+                    return Err(vec![Diagnostic::error(
+                        DiagnosticCode::UNKNOWN_MODULE,
+                        format!(
+                            "cannot load local dependency `{name}` declared in `{}`: package root `{}` cannot be read: {error}",
+                            manifest.path.display(),
+                            dependency_manifest.root.display()
+                        ),
+                    )
+                    .with_span(import.span)]);
+                }
+            };
+            if !canonical_descriptor.starts_with(&canonical_root) {
+                return Err(vec![Diagnostic::error(
+                    DiagnosticCode::UNKNOWN_MODULE,
+                    format!(
+                        "invalid native package `{name}` declared in `{}`: native descriptor `{}` escapes the package directory",
+                        manifest.path.display(),
+                        descriptor_path.display()
+                    ),
+                )
+                .with_span(import.span)]);
+            }
+            match fs::metadata(&canonical_descriptor) {
+                Ok(metadata) if metadata.is_file() => {}
+                Ok(_) => {
+                    return Err(vec![Diagnostic::error(
+                        DiagnosticCode::UNKNOWN_MODULE,
+                        format!(
+                            "invalid native package `{name}` declared in `{}`: native descriptor `{}` is not a regular file",
+                            manifest.path.display(),
+                            descriptor_path.display()
+                        ),
+                    )
+                    .with_span(import.span)]);
+                }
+                Err(error) => {
+                    return Err(vec![Diagnostic::error(
+                        DiagnosticCode::UNKNOWN_MODULE,
+                        format!(
+                            "cannot load local dependency `{name}` declared in `{}`: native descriptor `{}` cannot be read: {error}",
+                            manifest.path.display(),
+                            descriptor_path.display()
+                        ),
+                    )
+                    .with_span(import.span)]);
+                }
+            }
+            let key = ModuleIdentity::Native(NativeIdentity {
+                manifest: canonical_manifest.clone(),
+                descriptor: canonical_descriptor.clone(),
+            });
+            register_module_identity(state, name, key.clone(), import.span)?;
+            if state.loaded_by_identity.contains_key(&key) {
+                continue;
+            }
+            let package = match crate::native::validate_native_package(
+                &dependency_manifest.root,
+                descriptor_path,
+                &dependency_manifest.package_name,
+                sources,
+            ) {
+                Ok(package) => package,
+                Err(message) => {
+                    return Err(vec![
+                        Diagnostic::error(
+                            DiagnosticCode::UNKNOWN_MODULE,
+                            format!(
+                                "invalid native package `{name}` declared in `{}`: {message}",
+                                manifest.path.display()
+                            ),
+                        )
+                        .with_span(import.span),
+                    ]);
+                }
+            };
+            record_protected_path(&mut state.protected_paths, &canonical_manifest);
+            for export in &package.exports {
+                let symbol = sources
+                    .file(export.symbol_span.file())
+                    .expect("validated export")
+                    .text();
+                let owner = format!("{name}.{}", export.name);
+                if let Some(previous) = state
+                    .native_symbols
+                    .insert(symbol.to_owned(), owner.clone())
+                {
+                    return Err(vec![Diagnostic::error(
+                        DiagnosticCode::UNKNOWN_MODULE,
+                        format!("duplicate native symbol `{symbol}` declared by `{previous}` and `{owner}`"),
+                    ).with_span(import.span)]);
+                }
+            }
+            record_protected_path(&mut state.protected_paths, &canonical_descriptor);
+            record_protected_path(&mut state.protected_paths, &package.artifact_file);
+            let source_id = package
+                .exports
+                .first()
+                .map(|export| export.symbol_span.file())
+                .expect("validated native package has exports");
+            state
+                .loaded_by_identity
+                .insert(key.clone(), state.loaded.len());
+            state.loaded.push(LoadedModule {
+                path: vec![name.clone()],
+                identity: key,
+                body: LoadedBody::Native(package),
+                source_id,
+                trusted_ops: &[],
+                bundled: false,
+            });
+            continue;
+        }
+        let Some(entry_path) = dependency_manifest.entry.clone() else {
+            return Err(vec![Diagnostic::error(
+                DiagnosticCode::UNKNOWN_MODULE,
+                format!(
+                    "local dependency `{name}` declared in `{}` has neither a [package] entry nor a [native] descriptor",
+                    manifest.path.display()
+                ),
+            )
+            .with_span(import.span)]);
+        };
+        let canonical = match fs::canonicalize(&entry_path) {
             Ok(path) => path,
             Err(error) => {
                 return Err(vec![
@@ -559,7 +800,7 @@ fn load_imports(
                         format!(
                             "cannot load local dependency `{name}` declared in `{}`: entry `{}` cannot be read: {error}",
                             manifest.path.display(),
-                            dependency_manifest.entry.display()
+                            entry_path.display()
                         ),
                     )
                     .with_span(import.span),
@@ -586,38 +827,8 @@ fn load_imports(
             manifest: canonical_manifest.clone(),
             entry: canonical.clone(),
         };
-        if let Some(existing) = state.module_identities.get(name) {
-            if *existing != project_identity {
-                let mut resolutions = [
-                    format!(
-                        "`{}` (manifest `{}`)",
-                        existing.entry.display(),
-                        existing.manifest.display()
-                    ),
-                    format!(
-                        "`{}` (manifest `{}`)",
-                        canonical.display(),
-                        canonical_manifest.display()
-                    ),
-                ];
-                resolutions.sort();
-                return Err(vec![
-                    Diagnostic::error(
-                        DiagnosticCode::UNKNOWN_MODULE,
-                        format!(
-                            "ambiguous local module `{name}`: it resolves to both {} and {}; \
-                         each dependency name must identify one package",
-                            resolutions[0], resolutions[1]
-                        ),
-                    )
-                    .with_span(import.span),
-                ]);
-            }
-        } else {
-            state
-                .module_identities
-                .insert(name.clone(), project_identity.clone());
-        }
+        let key = ModuleIdentity::Project(project_identity);
+        register_module_identity(state, name, key.clone(), import.span)?;
         if let Some(position) = state.stack.iter().position(|(path, _)| *path == canonical) {
             let mut cycle: Vec<String> = state.stack[position..]
                 .iter()
@@ -633,13 +844,12 @@ fn load_imports(
             )
             .with_span(import.span)]);
         }
-        let key = ModuleIdentity::Project(project_identity);
         if state.loaded_by_identity.contains_key(&key) {
             continue;
         }
         record_protected_path(&mut state.protected_paths, &canonical_manifest);
         record_protected_path(&mut state.protected_paths, &canonical);
-        let source_id = match sources.load_file(&dependency_manifest.entry) {
+        let source_id = match sources.load_file(&entry_path) {
             Ok(id) => id,
             Err(error) => {
                 return Err(vec![
@@ -676,7 +886,7 @@ fn load_imports(
         state.loaded.push(LoadedModule {
             path: vec![name.clone()],
             identity: key,
-            parsed: parsed_dependency,
+            body: LoadedBody::Source(parsed_dependency),
             source_id,
             trusted_ops: &[],
             bundled: false,
@@ -1056,7 +1266,27 @@ fn process_trusted_import(
         ]);
         return Ok(TrustedFlow::Stop);
     }
-    let canonical_entry = match fs::canonicalize(&dependency_manifest.entry) {
+    if dependency_manifest.native_descriptor.is_some() {
+        // ADR-034: editor queries do not support native packages
+        // yet. Report E2024 at the import span without reading or
+        // executing any provider code, and never try to load the
+        // (absent) source entry.
+        state.diagnose(vec![
+            Diagnostic::error(
+                DiagnosticCode::UNKNOWN_MODULE,
+                format!(
+                    "native package `{name}` is not supported by editor queries yet; \
+                 remove the native dependency or use `yom check`/`yom build`"
+                ),
+            )
+            .with_span(span),
+        ]);
+        return Ok(TrustedFlow::Stop);
+    }
+    let Some(entry_path) = dependency_manifest.entry.clone() else {
+        return Err(TrustedGraphDenied);
+    };
+    let canonical_entry = match fs::canonicalize(&entry_path) {
         Ok(path) => path,
         Err(error) => {
             state.diagnose(vec![
@@ -1065,7 +1295,7 @@ fn process_trusted_import(
                     format!(
                         "cannot load local dependency `{name}` declared in `{}`: entry `{}` cannot be read: {error}",
                         manifest.path.display(),
-                        dependency_manifest.entry.display()
+                        entry_path.display()
                     ),
                 )
                 .with_span(span),
@@ -1276,7 +1506,7 @@ fn finalize_trusted_graph(
             modules.push(LoadedModule {
                 path: info.path.clone(),
                 identity: event.clone(),
-                parsed,
+                body: LoadedBody::Source(parsed),
                 source_id: info.source_id,
                 trusted_ops: &[],
                 bundled: false,
@@ -1404,7 +1634,10 @@ pub(crate) fn load_trusted_graph(
     }
     let manifest =
         crate::project::load_manifest(&canonical_manifest).map_err(|_| TrustedGraphDenied)?;
-    let canonical_entry = fs::canonicalize(&manifest.entry).map_err(|_| TrustedGraphDenied)?;
+    let Some(entry_path) = manifest.entry.clone() else {
+        return Err(TrustedGraphDenied);
+    };
+    let canonical_entry = fs::canonicalize(&entry_path).map_err(|_| TrustedGraphDenied)?;
     if canonical_entry != canonical_target || !canonical_entry.starts_with(&package_dir) {
         return Err(TrustedGraphDenied);
     }
@@ -2212,6 +2445,60 @@ pub(crate) fn validate_env_trusted_grant(
     }
 }
 
+/// Keep every checker row until relocation, including potentially conflicting
+/// bindings that map to one merged symbol.
+#[derive(Default)]
+pub(crate) struct CollectionBindings {
+    aggregates: Vec<yom_mir::AggregateRow>,
+    signatures: Vec<yom_mir::SignatureRow>,
+    options: Vec<(SymbolId, Type)>,
+    collections: Vec<(SymbolId, yom_types::CollectionInfo)>,
+}
+
+impl CollectionBindings {
+    pub(crate) fn checked(info: &yom_types::TypeInfo) -> Self {
+        let mut aggregates = yom_mir::AggregateRow::from_checked(info);
+        aggregates.extend(yom_mir::AggregateRow::from_results(info));
+        aggregates.extend(yom_mir::AggregateRow::from_conversions(info));
+        Self {
+            aggregates,
+            signatures: yom_mir::SignatureRow::from_checked(info),
+            options: info.option_bindings().collect(),
+            collections: info
+                .structs()
+                .iter()
+                .filter_map(|s| Some((s.symbol, s.collection.clone()?)))
+                .collect(),
+        }
+    }
+
+    fn remap(&mut self, map: &dyn Fn(SymbolId) -> SymbolId) {
+        for row in &mut self.aggregates {
+            row.remap(map, &|ty| remap_type(ty, map));
+        }
+        for row in &mut self.signatures {
+            row.remap(map, &|ty| remap_type(ty, map));
+        }
+        for (symbol, payload) in &mut self.options {
+            *symbol = map(*symbol);
+            remap_type(payload, map);
+        }
+        for (symbol, collection) in &mut self.collections {
+            *symbol = map(*symbol);
+            for argument in &mut collection.arguments {
+                remap_type(argument, map);
+            }
+        }
+    }
+}
+
+pub(crate) struct MergedIdentities {
+    pub aggregates: yom_mir::AggregateFacts,
+    pub signatures: yom_mir::SignatureFacts,
+    pub enum_keys: HashMap<CanonicalType, SymbolId>,
+    pub collections: yom_mir::CollectionFacts,
+}
+
 /// One bundled module's lowered HIR plus the size of its local symbol
 /// table, ready to merge into the entry module's identity space.
 pub(crate) struct BundledHir {
@@ -2226,6 +2513,7 @@ pub(crate) struct BundledHir {
     /// merge remaps these structurally instead of by offset; source
     /// declarations are absent from this map and keep offset mapping.
     pub enum_keys: HashMap<SymbolId, CanonicalType>,
+    pub bindings: CollectionBindings,
     /// Placeholder symbols in this module mapped to their already-offset
     /// target symbols in the merged program.
     pub external_targets: HashMap<SymbolId, SymbolId>,
@@ -2262,11 +2550,12 @@ pub(crate) fn merge_hir_modules(
     external_targets: &HashMap<SymbolId, SymbolId>,
     bundled: Vec<BundledHir>,
     entry_enum_keys: &HashMap<SymbolId, CanonicalType>,
-) -> (HirModule, HashMap<CanonicalType, SymbolId>) {
+    mut bindings: CollectionBindings,
+) -> (HirModule, MergedIdentities) {
     if !external_targets.is_empty() {
-        remap_hir_module(&mut entry, &|symbol| {
-            external_targets.get(&symbol).copied().unwrap_or(symbol)
-        });
+        let map = |symbol| external_targets.get(&symbol).copied().unwrap_or(symbol);
+        remap_hir_module(&mut entry, &map);
+        bindings.remap(&map);
     }
     let span = entry.span;
     let mut structs = entry.structs;
@@ -2325,7 +2614,7 @@ pub(crate) fn merge_hir_modules(
         // source declarations are remapped and appended below.
         let detached_enums = std::mem::take(&mut imported.hir.enums);
         let external_targets = &imported.external_targets;
-        remap_hir_module(&mut imported.hir, &|symbol| {
+        let map = |symbol: SymbolId| {
             if let Some(target) = external_targets.get(&symbol) {
                 return *target;
             }
@@ -2333,7 +2622,13 @@ pub(crate) fn merge_hir_modules(
                 .get(&symbol)
                 .copied()
                 .unwrap_or_else(|| SymbolId::from_index(offset + symbol.index()))
-        });
+        };
+        remap_hir_module(&mut imported.hir, &map);
+        imported.bindings.remap(&map);
+        bindings.aggregates.extend(imported.bindings.aggregates);
+        bindings.signatures.extend(imported.bindings.signatures);
+        bindings.options.extend(imported.bindings.options);
+        bindings.collections.extend(imported.bindings.collections);
         let prefix = imported.path.join(".");
         for function in &mut imported.hir.functions {
             function.name = format!("{prefix}.{}", function.name);
@@ -2348,15 +2643,10 @@ pub(crate) fn merge_hir_modules(
             if synthetic_locals.contains(&definition.symbol) {
                 continue;
             }
-            definition.symbol = SymbolId::from_index(offset + definition.symbol.index());
+            definition.symbol = map(definition.symbol);
             for variant in &mut definition.variants {
                 for field in &mut variant.payload {
-                    remap_type(&mut field.ty, &|symbol| {
-                        local_map
-                            .get(&symbol)
-                            .copied()
-                            .unwrap_or_else(|| SymbolId::from_index(offset + symbol.index()))
-                    });
+                    remap_type(&mut field.ty, &map);
                 }
             }
             enums.push(definition);
@@ -2374,7 +2664,13 @@ pub(crate) fn merge_hir_modules(
         tests,
         span,
     };
-    (merged, merged_keys)
+    let identities = MergedIdentities {
+        aggregates: yom_mir::AggregateFacts::from_rows(bindings.aggregates),
+        signatures: yom_mir::SignatureFacts::from_rows(bindings.signatures),
+        enum_keys: merged_keys,
+        collections: yom_mir::CollectionFacts::from_pairs(bindings.options, bindings.collections),
+    };
+    (merged, identities)
 }
 
 /// Returns the canonical form of an exporter-local type under that
@@ -2410,7 +2706,7 @@ fn canonical_copyable(canonical: &CanonicalType) -> bool {
             primitive,
             Primitive::String | Primitive::Buffer | Primitive::Void
         ),
-        CanonicalType::InputError | CanonicalType::Os(_) | CanonicalType::JsonError => true,
+        CanonicalType::Nominal(_) | CanonicalType::Os(_) | CanonicalType::JsonError => true,
         CanonicalType::Arguments
         | CanonicalType::Child
         | CanonicalType::ProcessOutput
@@ -2449,7 +2745,7 @@ fn merged_type_for_canonical(
         CanonicalType::ProcessOutput => Type::ProcessOutput,
         CanonicalType::Child => Type::Child,
         CanonicalType::JsonValue => Type::JsonValue,
-        CanonicalType::InputError
+        CanonicalType::Nominal(_)
         | CanonicalType::Os(_)
         | CanonicalType::JsonError
         | CanonicalType::Option(_)
@@ -2538,7 +2834,8 @@ fn build_canonical_enum(
 ) -> HirEnum {
     use yom_hir::{HirEnumField, HirEnumVariant};
     let variants: Vec<(&'static str, u32, Vec<CanonicalType>)> = match canonical {
-        CanonicalType::InputError => INPUT_ERROR_VARIANTS
+        CanonicalType::Nominal(kind) => kind
+            .variants()
             .iter()
             .enumerate()
             .map(|(tag, name)| (*name, tag as u32, Vec::new()))
@@ -2651,6 +2948,10 @@ fn remap_template(block: &mut yom_hir::TemplateBlock, map: &dyn Fn(SymbolId) -> 
     fn remap_value(value: &mut TemplateValue, map: &dyn Fn(SymbolId) -> SymbolId) {
         match value {
             TemplateValue::Fixed(expr) => remap_expr(expr, map),
+            TemplateValue::Convert(_, _, ty, operand) => {
+                remap_type(ty, map);
+                remap_value(operand, map);
+            }
             TemplateValue::Struct(_, fields) => {
                 for (_, value) in fields {
                     remap_value(value, map);
@@ -2724,6 +3025,18 @@ fn remap_template(block: &mut yom_hir::TemplateBlock, map: &dyn Fn(SymbolId) -> 
     }
 }
 
+fn remap_contracts(clauses: &mut [yom_hir::HirContractClause], map: &dyn Fn(SymbolId) -> SymbolId) {
+    for clause in clauses {
+        clause.owner = map(clause.owner);
+        // ADR-025: the selector follows the same canonical Result
+        // specialization as the return type, including pending instances.
+        if let Some(selector) = &mut clause.selector {
+            selector.enum_symbol = map(selector.enum_symbol);
+        }
+        remap_expr(&mut clause.expr, map);
+    }
+}
+
 fn remap_hir_module(module: &mut HirModule, map: &dyn Fn(SymbolId) -> SymbolId) {
     for pending in &mut module.instances {
         let instance = &mut pending.request;
@@ -2735,10 +3048,7 @@ fn remap_hir_module(module: &mut HirModule, map: &dyn Fn(SymbolId) -> SymbolId) 
         if let Some(result) = &mut instance.result_symbol {
             *result = map(*result);
         }
-        for clause in &mut pending.contracts {
-            clause.owner = map(clause.owner);
-            remap_expr(&mut clause.expr, map);
-        }
+        remap_contracts(&mut pending.contracts, map);
         instance.template = map(instance.template);
         instance.target = map(instance.target);
         for target in instance.targets.values_mut() {
@@ -2822,17 +3132,7 @@ fn remap_hir_module(module: &mut HirModule, map: &dyn Fn(SymbolId) -> SymbolId) 
             remap_type(&mut param.ty, map);
         }
         remap_type(&mut function.return_type, map);
-        for clause in &mut function.contracts {
-            clause.owner = map(clause.owner);
-            // P3.32 (ADR-025): a guarded clause's selector names the
-            // function's `Result[T, E]` specialization, so it relocates
-            // with the return type through the same map (offset for
-            // source enums, structural key for compiler enums).
-            if let Some(selector) = &mut clause.selector {
-                selector.enum_symbol = map(selector.enum_symbol);
-            }
-            remap_expr(&mut clause.expr, map);
-        }
+        remap_contracts(&mut function.contracts, map);
         if let Some(symbol) = &mut function.result_symbol {
             *symbol = map(*symbol);
         }
@@ -3111,6 +3411,229 @@ mod tests {
         let parsed = parse(&lexed.tokens);
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
         parsed
+    }
+
+    fn bundle(source: &str) -> super::BundledHir {
+        use yom_types::Type;
+
+        let parsed = parse_source(source);
+        let resolved = yom_resolve::resolve_module(&parsed.module);
+        assert!(resolved.diagnostics.is_empty());
+        let checked = yom_types::check_module(&parsed.module, &resolved.resolution);
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+        let info = &checked.info;
+        let hir = yom_hir::lower_module(&parsed.module, &resolved.resolution, info).unwrap();
+        let enum_keys = info
+            .enums()
+            .iter()
+            .filter_map(|e| Some((e.symbol, info.canonical_type_of(Type::Enum(e.symbol))?)))
+            .collect();
+        super::BundledHir {
+            path: vec!["synthetic".into()],
+            hir,
+            symbol_count: resolved.resolution.symbols().len() + info.synthetic_symbol_count(),
+            enum_keys,
+            bindings: super::CollectionBindings::checked(info),
+            external_targets: Default::default(),
+        }
+    }
+
+    #[test]
+    fn direct_signature_relocates_target_and_nested_results() {
+        use yom_mir::{ForeignGrants, verify_module_with_signature_facts};
+        use yom_types::Type;
+
+        let entry = bundle("struct Seed:\n    value: int\n");
+        let imported = bundle(
+            "fn relay(x: Result[int, bool]) -> Result[Result[int, bool], int]:\n    return Result.Ok(x)\n",
+        );
+        let target = imported.hir.functions[0].symbol;
+        let keys = imported.enum_keys.clone();
+        assert_eq!(keys.len(), 2);
+        let (hir, identities) = super::merge_hir_modules(
+            entry.hir,
+            entry.symbol_count,
+            &Default::default(),
+            vec![imported],
+            &entry.enum_keys,
+            entry.bindings,
+        );
+        let relocated = hir.functions[0].symbol;
+        assert_ne!(relocated, target);
+        for (symbol, key) in keys {
+            assert_ne!(identities.enum_keys[&key], symbol);
+        }
+        let mut mir = yom_mir::lower_module(&hir).unwrap();
+        let verify = |module: &yom_mir::MirModule| {
+            verify_module_with_signature_facts(
+                module,
+                None,
+                &ForeignGrants::default(),
+                &identities.collections,
+                &identities.aggregates,
+                &identities.signatures,
+            )
+        };
+        verify(&mir).unwrap();
+        let relay = &mir.functions[0];
+        assert_eq!(relay.return_type, Type::Enum(mir.enums[1].symbol));
+        assert_eq!(
+            relay.locals[relay.params[0].index()].ty,
+            Type::Enum(mir.enums[0].symbol)
+        );
+        mir.functions.clear();
+        assert_eq!(
+            verify(&mir).unwrap_err(),
+            [yom_diagnostics::Diagnostic::error(
+                yom_diagnostics::DiagnosticCode::INVALID_MIR,
+                format!(
+                    "internal compiler error: invalid MIR: function signature mismatch for symbol {relocated}"
+                ),
+            )]
+        );
+    }
+
+    #[test]
+    fn source_result_relocates_outer_and_nested_bindings() {
+        use yom_mir::{ForeignGrants, verify_module_with_aggregate_facts};
+        use yom_types::Type;
+
+        let entry = bundle("struct Seed:\n    value: int\n");
+        let imported = bundle(
+            "fn probe(x: Result[Result[int, bool], Result[bool, int]]) -> int:\n    return 1\n",
+        );
+        let local = imported.enum_keys.clone();
+        assert_eq!(local.len(), 3);
+        let (hir, identities) = super::merge_hir_modules(
+            entry.hir,
+            entry.symbol_count,
+            &Default::default(),
+            vec![imported],
+            &entry.enum_keys,
+            entry.bindings,
+        );
+        for (symbol, key) in local {
+            assert_ne!(identities.enum_keys[&key], symbol);
+        }
+        let mut mir = yom_mir::lower_module(&hir).unwrap();
+        let verify = |module: &yom_mir::MirModule| {
+            verify_module_with_aggregate_facts(
+                module,
+                None,
+                &ForeignGrants::default(),
+                &identities.collections,
+                &identities.aggregates,
+            )
+        };
+        verify(&mir).unwrap();
+        let [left, right, outer] = mir.enums.as_mut_slice() else {
+            panic!("expected two nested results and their outer shell");
+        };
+        assert_eq!(outer.variants[0].payload[0].ty, Type::Enum(left.symbol));
+        assert_eq!(outer.variants[1].payload[0].ty, Type::Enum(right.symbol));
+        outer.variants[0].payload[0].ty = Type::Enum(right.symbol);
+        assert!(verify(&mir).unwrap_err().iter().any(|error| {
+            error.span.is_none() && error.message.contains("aggregate identity mismatch")
+        }));
+    }
+
+    #[test]
+    fn aggregate_identity_import_relocation_and_bundle_conflicts() {
+        use super::merge_hir_modules;
+        use std::collections::HashMap;
+        use yom_mir::{ForeignGrants, verify_module_with_aggregate_facts};
+        use yom_resolve::SymbolId;
+        use yom_types::{ArrayElement, Type};
+
+        // Synthetic bundled import: force both offset mapping and reuse of
+        // an entry canonical enum rather than relying on today's catalog.
+        let source = "struct A:
+    value: int
+struct Holder:
+    inner: A
+    items: [A; 2]
+    maybe: Option[int]
+enum Choice:
+    Empty
+    Item(A, Option[int])
+";
+        let bundles = [
+            None,
+            Some(source.to_owned()),
+            Some(source.replace("inner", "other")),
+        ];
+        for extra in bundles {
+            let mut entry = bundle("struct Seed:\n    value: Option[int]\n");
+            let imported = bundle(source);
+            let option = entry.bindings.options[0].0;
+            let local_option = imported.bindings.options[0].0;
+            assert_ne!(local_option, option);
+            let offset = entry.symbol_count;
+            let relocate = |symbol: SymbolId| {
+                if symbol == local_option {
+                    option
+                } else {
+                    SymbolId::from_index(offset + symbol.index())
+                }
+            };
+            let a = relocate(imported.hir.structs[0].symbol);
+            let holder = relocate(imported.hir.structs[1].symbol);
+            let local_choice = imported.hir.enums.iter().find(|e| e.name == "Choice");
+            let choice = relocate(local_choice.unwrap().symbol);
+            if let Some(other) = &extra {
+                // Simulate an independently checked binding bundle already
+                // relocated into the entry namespace, without duplicating HIR.
+                let mut bindings = bundle(other).bindings;
+                bindings.remap(&relocate);
+                entry.bindings.aggregates.extend(bindings.aggregates);
+            }
+            let (hir, identities) = merge_hir_modules(
+                entry.hir,
+                offset,
+                &HashMap::new(),
+                vec![imported],
+                &entry.enum_keys,
+                entry.bindings,
+            );
+            let mut mir = yom_mir::lower_module(&hir).unwrap();
+            let verify = |module: &yom_mir::MirModule| {
+                verify_module_with_aggregate_facts(
+                    module,
+                    None,
+                    &ForeignGrants::default(),
+                    &identities.collections,
+                    &identities.aggregates,
+                )
+            };
+            if extra.as_deref().is_some_and(|s| s != source) {
+                let errors = verify(&mir).unwrap_err();
+                assert_eq!(errors.len(), 1);
+                assert_eq!(errors[0].message, "conflicting aggregate identity facts");
+                continue;
+            }
+            verify(&mir).unwrap();
+            let structure = mir.structs.iter_mut().find(|s| s.symbol == holder).unwrap();
+            let fields = &structure.fields;
+            assert_eq!(fields[0].ty, Type::Struct(a));
+            assert_eq!(
+                fields[1].ty,
+                Type::Array {
+                    element: ArrayElement::Struct(a),
+                    length: 2,
+                }
+            );
+            assert_eq!(fields[2].ty, Type::Enum(option));
+            structure.name = "Changed".into();
+            let enumeration = mir.enums.iter_mut().find(|e| e.symbol == choice).unwrap();
+            let payload = &enumeration.variants[1].payload;
+            assert_eq!(payload[0].ty, Type::Struct(a));
+            assert_eq!(payload[1].ty, Type::Enum(option));
+            enumeration.name = "Other".into();
+            let errors = verify(&mir).unwrap_err();
+            assert_eq!(errors.len(), 2);
+            assert!(errors[0].message.contains("`Holder`"));
+            assert!(errors[1].message.contains("`Choice`"));
+        }
     }
 
     #[test]
@@ -3717,9 +4240,11 @@ mod tests {
                 hir: imported,
                 symbol_count: 20,
                 enum_keys: HashMap::new(),
+                bindings: Default::default(),
                 external_targets: HashMap::new(),
             }],
             &HashMap::new(),
+            Default::default(),
         );
 
         assert_eq!(merged.structs.len(), 1);
@@ -3856,9 +4381,11 @@ mod tests {
                 hir: imported,
                 symbol_count: 20,
                 enum_keys: HashMap::new(),
+                bindings: Default::default(),
                 external_targets: HashMap::new(),
             }],
             &HashMap::new(),
+            Default::default(),
         );
 
         assert_eq!(merged.functions.len(), 1);
@@ -3943,7 +4470,7 @@ mod tests {
             tests: Vec::new(),
             span: span(),
         };
-        let imported = HirModule {
+        let mut imported = HirModule {
             instances: Vec::new(),
             imports: Vec::new(),
             structs: Vec::new(),
@@ -4014,6 +4541,55 @@ mod tests {
             tests: Vec::new(),
             span: span(),
         };
+        // Pending specializations must relocate both outcome selectors,
+        // preserving their distinct source locations and the unguarded clause.
+        let mut contracts = Vec::new();
+        for (ordinal, guard) in [
+            Some((HirResultTag::Ok, 2, 4)),
+            Some((HirResultTag::Err, 6, 9)),
+            None,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut clause = imported.functions[0].contracts[0].clone();
+            clause.owner = sym(8);
+            clause.ordinal = ordinal;
+            clause.selector = guard.map(|(tag, start, end)| HirContractSelector {
+                tag,
+                enum_symbol: result_symbol,
+                span: SourceSpan::from_bounds(SourceId::from_index(0), start, end).unwrap(),
+            });
+            contracts.push(clause);
+        }
+        let mut expected = contracts.clone();
+        imported.instances.push(yom_hir::HirInstance {
+            request: yom_types::GenericInstance {
+                receiver: None,
+                template: sym(7),
+                target: sym(8),
+                name: "forward".to_owned(),
+                arguments: vec![Type::int()],
+                layouts: vec![Type::Enum(result_symbol)],
+                projections: HashMap::new(),
+                literals: HashMap::new(),
+                params: Vec::new(),
+                result: yom_types::GenericSlot::Layout(0),
+                result_symbol: None,
+                targets: HashMap::new(),
+                constructors: HashMap::new(),
+                collection_calls: HashMap::new(),
+                for_sources: HashMap::new(),
+                locals: Vec::new(),
+                span: span(),
+                call_span: span(),
+            },
+            contracts,
+            block: yom_hir::TemplateBlock {
+                span: span(),
+                statements: Vec::new(),
+            },
+        });
         let mut enum_keys = HashMap::new();
         enum_keys.insert(
             result_symbol,
@@ -4031,9 +4607,11 @@ mod tests {
                 hir: imported,
                 symbol_count: 20,
                 enum_keys,
+                bindings: Default::default(),
                 external_targets: HashMap::new(),
             }],
             &HashMap::new(),
+            Default::default(),
         );
 
         // The compiler-known enum is allocated fresh past every
@@ -4051,6 +4629,508 @@ mod tests {
         assert_eq!(selector.tag, HirResultTag::Err);
         assert_eq!(selector.enum_symbol, sym(30));
         assert_eq!(selector.span, span());
+
+        assert_eq!(merged.instances.len(), 1);
+        let pending = &merged.instances[0];
+        let request = &pending.request;
+        assert_eq!(request.template, sym(17));
+        assert_eq!(request.target, sym(18));
+        assert_eq!(request.resolve(request.result), Some(Type::Enum(sym(30))));
+        for clause in &mut expected {
+            clause.owner = sym(18);
+            if let Some(selector) = &mut clause.selector {
+                selector.enum_symbol = sym(30);
+            }
+        }
+        assert_eq!(pending.contracts, expected);
+    }
+
+    // F05-03B inherited postcondition provenance: the trait clause in
+    // the `arithmetic` project dependency is the defining source for
+    // both the direct `Point.area` call and the generic
+    // `arithmetic.measure(Point)` route, on both backends.
+    const INHERITED_AREA_ARITHMETIC_SOURCE: &str = concat!(
+        "pub struct Point:\n",
+        "    x: int\n",
+        "    y: int\n\n",
+        "pub trait Shape:\n",
+        "    fn area(self) -> int\n",
+        "        ensures result >= 0\n\n",
+        "impl Shape for Point:\n",
+        "    fn area(self) -> int:\n",
+        "        return self.x * self.y\n\n",
+        "pub fn measure[T: Shape](item: T) -> int:\n",
+        "    return item.area()\n",
+    );
+
+    const INHERITED_AREA_ARITHMETIC_MANIFEST: &str = concat!(
+        "schema_version = 1\n\n",
+        "[package]\n",
+        "name = \"arithmetic\"\n",
+        "version = \"0.1.0\"\n",
+        "entry = \"src/lib.yom\"\n",
+    );
+
+    const INHERITED_AREA_APP_MANIFEST: &str = concat!(
+        "schema_version = 1\n\n",
+        "[package]\n",
+        "name = \"app\"\n",
+        "version = \"0.1.0\"\n",
+        "entry = \"src/main.yom\"\n\n",
+        "[dependencies]\n",
+        "arithmetic = { path = \"../arithmetic\" }\n",
+    );
+
+    static INHERITED_AREA_COUNTER: std::sync::atomic::AtomicU64 =
+        std::sync::atomic::AtomicU64::new(0);
+
+    struct InheritedAreaProject {
+        root: std::path::PathBuf,
+        app_source: std::path::PathBuf,
+    }
+
+    impl InheritedAreaProject {
+        fn new(label: &str, app_source_text: &str) -> Self {
+            use std::sync::atomic::Ordering;
+
+            let counter = INHERITED_AREA_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let root = std::env::temp_dir().join(format!(
+                "yom-driver-modules-inherited-area-{label}-{}-{counter}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).expect("temp project creates");
+            let app_source = root.join("app/src/main.yom");
+            let project = Self { root, app_source };
+            project.write("arithmetic/yom.toml", INHERITED_AREA_ARITHMETIC_MANIFEST);
+            project.write("arithmetic/src/lib.yom", INHERITED_AREA_ARITHMETIC_SOURCE);
+            project.write("app/yom.toml", INHERITED_AREA_APP_MANIFEST);
+            project.write("app/src/main.yom", app_source_text);
+            project
+        }
+
+        fn write(&self, relative: &str, text: &str) {
+            let path = self.root.join(relative);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("temp project parent creates");
+            }
+            std::fs::write(&path, text).expect("fixture writes");
+        }
+    }
+
+    impl Drop for InheritedAreaProject {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn inherited_area_executable_name() -> &'static str {
+        if cfg!(windows) {
+            "program.exe"
+        } else {
+            "program"
+        }
+    }
+
+    fn inherited_area_first_line(bytes: &[u8]) -> String {
+        String::from_utf8_lossy(bytes)
+            .lines()
+            .next()
+            .unwrap_or("")
+            .to_owned()
+    }
+
+    fn assert_inherited_area_case(label: &str, call: &str, y: &str, negative: bool) {
+        use std::process::Command;
+
+        use crate::pipeline::{analyze_path, build_file};
+        use yom_mir::{ExecutionOutcome, Interpreter, TerminatorKind, TrapKind};
+
+        let app_source_text = format!(
+            "import arithmetic\n\nfn main():\n    let p: arithmetic.Point = arithmetic.Point {{ x: 2, y: {y} }}\n    print({call})\n"
+        );
+        let project = InheritedAreaProject::new(label, &app_source_text);
+        let analysis = analyze_path(&project.app_source);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{label}: analysis diagnostics: {:?}",
+            analysis.diagnostics
+        );
+        assert!(!analysis.internal, "{label}: analysis internal");
+        let verified = analysis.verified.expect("verified MIR");
+        let defining_file = analysis
+            .sources
+            .files()
+            .iter()
+            .find(|file| file.text() == INHERITED_AREA_ARITHMETIC_SOURCE)
+            .expect("defining file in source map");
+        let defining_id = defining_file.id();
+        assert!(
+            defining_file
+                .name()
+                .replace('\\', "/")
+                .ends_with("arithmetic/src/lib.yom"),
+            "{label}: defining file {}",
+            defining_file.name()
+        );
+        if negative {
+            let mut area_functions = Vec::new();
+            let mut function_names = Vec::new();
+            for function in &verified.module().functions {
+                function_names.push(function.name.as_str());
+                if function.diagnostic_name() == "arithmetic.Point.area" {
+                    area_functions.push(function);
+                }
+            }
+            assert_eq!(area_functions.len(), 1, "{label}: {function_names:?}");
+            let area = area_functions[0];
+            let mut trap_blocks = Vec::new();
+            for (index, block) in area.blocks.iter().enumerate() {
+                let trap_kind = match &block.terminator.kind {
+                    TerminatorKind::Trap { kind } => Some(*kind),
+                    TerminatorKind::ContractTrap { kind, .. } => Some(*kind),
+                    _ => None,
+                };
+                if trap_kind == Some(TrapKind::PostconditionFailed) {
+                    trap_blocks.push(index);
+                }
+            }
+            assert_eq!(trap_blocks.len(), 1, "{label}: one postcondition trap");
+            let trap_span = area.blocks[trap_blocks[0]].terminator.span;
+            assert_eq!(trap_span.file(), defining_id, "{label}: MIR trap file");
+            let trap_file = analysis
+                .sources
+                .file(trap_span.file())
+                .expect("MIR trap file exists");
+            let trap_position = trap_file.line_column(trap_span.start());
+            assert_eq!(
+                (trap_position.line, trap_position.column),
+                (7, 9),
+                "{label}: MIR trap location"
+            );
+            assert_eq!(
+                &trap_file.text()[trap_span.start()..trap_span.end()],
+                "ensures result >= 0",
+                "{label}: MIR trap clause"
+            );
+        }
+        let interpreted = Interpreter::new().run_main(&verified);
+        if negative {
+            assert_eq!(interpreted.stdout, "", "{label}: interpreter stdout");
+            match interpreted.outcome {
+                ExecutionOutcome::Trapped {
+                    kind: TrapKind::PostconditionFailed,
+                    span: Some(span),
+                } => {
+                    assert_eq!(span.file(), defining_id, "{label}: interpreter trap file");
+                    let file = analysis
+                        .sources
+                        .file(span.file())
+                        .expect("interpreter trap file exists");
+                    let position = file.line_column(span.start());
+                    assert_eq!(
+                        (position.line, position.column),
+                        (7, 9),
+                        "{label}: interpreter trap location"
+                    );
+                    assert_eq!(
+                        &file.text()[span.start()..span.end()],
+                        "ensures result >= 0",
+                        "{label}: interpreter trap clause"
+                    );
+                }
+                other => panic!("{label}: expected postcondition trap, got {other:?}"),
+            }
+        } else {
+            assert_eq!(interpreted.stdout, "6\n", "{label}: interpreter stdout");
+            assert_eq!(
+                interpreted.outcome,
+                ExecutionOutcome::Exited { code: 0 },
+                "{label}: interpreter exit"
+            );
+        }
+        let executable = project.root.join(inherited_area_executable_name());
+        let built = build_file(&project.app_source, &executable);
+        assert!(
+            built.diagnostics.is_empty(),
+            "{label}: build diagnostics: {:?}",
+            built.diagnostics
+        );
+        assert!(!built.internal, "{label}: build internal");
+        assert_eq!(
+            built.artifact,
+            Some(executable.clone()),
+            "{label}: artifact"
+        );
+        let mut command = Command::new(&executable);
+        if negative {
+            command.env_remove("YOM_CONTRACT_DETAILS");
+        }
+        let native = command.output().expect("native executable runs");
+        if negative {
+            assert!(!native.status.success(), "{label}: native should abort");
+            assert!(native.stdout.is_empty(), "{label}: native stdout");
+            assert_eq!(
+                inherited_area_first_line(&native.stderr),
+                concat!(
+                    "fatal error: postcondition failed in function `arithmetic.Point.area` ",
+                    "at line 7, column 9"
+                ),
+                "{label}: native fatal line"
+            );
+        } else {
+            assert_eq!(native.status.code(), Some(0), "{label}: native exit");
+            assert_eq!(native.stdout, b"6\n".to_vec(), "{label}: native stdout");
+            assert!(native.stderr.is_empty(), "{label}: native stderr");
+        }
+    }
+
+    #[test]
+    fn inherited_area_provenance_direct_positive() {
+        assert_inherited_area_case("direct-positive", "p.area()", "3", false);
+    }
+
+    #[test]
+    fn inherited_area_provenance_direct_negative() {
+        assert_inherited_area_case("direct-negative", "p.area()", "-3", true);
+    }
+
+    #[test]
+    fn inherited_area_provenance_generic_positive() {
+        assert_inherited_area_case("generic-positive", "arithmetic.measure(p)", "3", false);
+    }
+
+    #[test]
+    fn inherited_area_provenance_generic_negative() {
+        assert_inherited_area_case("generic-negative", "arithmetic.measure(p)", "-3", true);
+    }
+
+    // F02-03A 02a: one public `Result[Image, ImageError]` value travels
+    // model -> facade -> app with one declaration identity, on both the
+    // interpreter and native backends. The printed live-allocation
+    // deltas around each `show` call must be zero; the exact physical
+    // allocator deltas across `show(true)` are predicted at 4 alloc /
+    // 4 free (buffer handle + storage, Image, Result) and asserted in
+    // the program itself so the specified stdout stays exact.
+    const PUBLIC_NOMINAL_MODEL_SOURCE: &str = concat!(
+        "pub struct Image:\n",
+        "    width: int\n",
+        "    pixels: buffer\n\n",
+        "pub enum ImageError:\n",
+        "    Invalid\n\n",
+        "pub fn load(valid: bool) -> Result[Image, ImageError]:\n",
+        "    if valid:\n",
+        "        let bytes = buffer_new()\n",
+        "        let zero: u8 = 0\n",
+        "        let high: u8 = 255\n",
+        "        buffer_push(bytes, zero)\n",
+        "        buffer_push(bytes, high)\n",
+        "        return Result.Ok(Image { width: 2, pixels: bytes })\n",
+        "    return Result.Err(ImageError.Invalid)\n",
+    );
+
+    const PUBLIC_NOMINAL_FACADE_SOURCE: &str = concat!(
+        "import model\n\n",
+        "pub fn load(valid: bool) -> Result[model.Image, model.ImageError]:\n",
+        "    return model.load(valid)\n",
+    );
+
+    fn public_nominal_manifest(name: &str, dependencies: &str) -> String {
+        let mut text = format!(
+            "schema_version = 1\n\n[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\
+             entry = \"src/lib.yom\"\n"
+        );
+        if !dependencies.is_empty() {
+            text.push_str(&format!("\n[dependencies]\n{dependencies}"));
+        }
+        text
+    }
+
+    static PUBLIC_NOMINAL_COUNTER: std::sync::atomic::AtomicU64 =
+        std::sync::atomic::AtomicU64::new(0);
+
+    struct PublicNominalProject {
+        root: std::path::PathBuf,
+        app_source: std::path::PathBuf,
+    }
+
+    impl PublicNominalProject {
+        fn new(label: &str, app_source_text: &str) -> Self {
+            use std::sync::atomic::Ordering;
+
+            let counter = PUBLIC_NOMINAL_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let root = std::env::temp_dir().join(format!(
+                "yom-driver-modules-public-nominal-{label}-{}-{counter}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).expect("temp project creates");
+            let app_source = root.join("app/src/lib.yom");
+            let project = Self { root, app_source };
+            project.write("model/yom.toml", &public_nominal_manifest("model", ""));
+            project.write("model/src/lib.yom", PUBLIC_NOMINAL_MODEL_SOURCE);
+            project.write(
+                "facade/yom.toml",
+                &public_nominal_manifest("facade", "model = { path = \"../model\" }\n"),
+            );
+            project.write("facade/src/lib.yom", PUBLIC_NOMINAL_FACADE_SOURCE);
+            project.write(
+                "app/yom.toml",
+                &public_nominal_manifest(
+                    "app",
+                    "model = { path = \"../model\" }\nfacade = { path = \"../facade\" }\n",
+                ),
+            );
+            project.write("app/src/lib.yom", app_source_text);
+            project
+        }
+
+        fn write(&self, relative: &str, text: &str) {
+            let path = self.root.join(relative);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("temp project parent creates");
+            }
+            std::fs::write(&path, text).expect("fixture writes");
+        }
+    }
+
+    impl Drop for PublicNominalProject {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn public_nominal_02a_public_result_identity_both_backends() {
+        use std::process::Command;
+
+        use crate::pipeline::{analyze_path, build_file};
+        use yom_mir::{ExecutionOutcome, Interpreter};
+
+        let project = PublicNominalProject::new(
+            "02a",
+            concat!(
+                "import model\n",
+                "import facade\n\n",
+                "fn show(valid: bool):\n",
+                "    let base = live_allocations()\n",
+                "    let outcome: Result[model.Image, model.ImageError] = facade.load(valid)\n",
+                "    match outcome:\n",
+                "        case Result.Ok(image):\n",
+                "            assert live_allocations() - base == 3\n",
+                "            print(image.width)\n",
+                "            print(buffer_len(image.pixels))\n",
+                "            print(buffer_get(image.pixels, 0))\n",
+                "            print(buffer_get(image.pixels, 1))\n",
+                "        case Result.Err(error):\n",
+                "            match error:\n",
+                "                case model.ImageError.Invalid:\n",
+                "                    print(-1)\n\n",
+                "fn main():\n",
+                "    let base_live = live_allocations()\n",
+                "    let base_alloc = alloc_count()\n",
+                "    let base_free = free_count()\n",
+                "    show(true)\n",
+                "    assert alloc_count() - base_alloc == 4\n",
+                "    assert free_count() - base_free == 4\n",
+                "    print(live_allocations() - base_live)\n",
+                "    let before_false = live_allocations()\n",
+                "    show(false)\n",
+                "    print(live_allocations() - before_false)\n",
+            ),
+        );
+        let analysis = analyze_path(&project.app_source);
+        assert!(
+            analysis.diagnostics.is_empty() && !analysis.internal,
+            "02a: {:?}",
+            analysis.diagnostics
+        );
+        assert_eq!(analysis.sources.len(), 3, "app plus facade plus model");
+        let verified = analysis.verified.expect("verified MIR");
+        let interpreted = Interpreter::new().run_main(&verified);
+        assert_eq!(
+            interpreted.outcome,
+            ExecutionOutcome::Exited { code: 0 },
+            "02a: interpreter exit"
+        );
+        assert_eq!(
+            interpreted.stdout, "2\n2\n0\n255\n0\n-1\n0\n",
+            "02a: interpreter"
+        );
+        let executable = project.root.join(inherited_area_executable_name());
+        let built = build_file(&project.app_source, &executable);
+        assert!(
+            built.diagnostics.is_empty() && !built.internal,
+            "02a: build {:?}",
+            built.diagnostics
+        );
+        assert_eq!(built.artifact, Some(executable.clone()), "02a: artifact");
+        let native = Command::new(&executable)
+            .output()
+            .expect("02a: native executable runs");
+        assert_eq!(native.status.code(), Some(0), "02a: native exit");
+        assert_eq!(
+            native.stdout,
+            b"2\n2\n0\n255\n0\n-1\n0\n".to_vec(),
+            "02a: native"
+        );
+        assert!(native.stderr.is_empty(), "02a: native stderr");
+    }
+
+    #[test]
+    fn public_nominal_02a_double_match_reuse_is_rejected() {
+        use crate::pipeline::{analyze_path, build_file};
+
+        let project = PublicNominalProject::new(
+            "02a-negative",
+            concat!(
+                "import model\n",
+                "import facade\n\n",
+                "fn show(valid: bool):\n",
+                "    let outcome: Result[model.Image, model.ImageError] = facade.load(valid)\n",
+                "    match outcome:\n",
+                "        case Result.Ok(image):\n",
+                "            print(image.width)\n",
+                "        case Result.Err(error):\n",
+                "            match error:\n",
+                "                case model.ImageError.Invalid:\n",
+                "                    print(-1)\n",
+                "    match outcome:\n",
+                "        case Result.Ok(image):\n",
+                "            print(image.width)\n",
+                "        case Result.Err(error):\n",
+                "            match error:\n",
+                "                case model.ImageError.Invalid:\n",
+                "                    print(-1)\n\n",
+                "fn main():\n",
+                "    show(true)\n",
+            ),
+        );
+        let analysis = analyze_path(&project.app_source);
+        assert!(
+            !analysis.internal,
+            "02a negative: {:?}",
+            analysis.diagnostics
+        );
+        assert!(analysis.verified.is_none(), "02a negative: no verified MIR");
+        assert!(
+            analysis
+                .diagnostics
+                .iter()
+                .any(|d| d.code.as_str() == "E2001"),
+            "02a negative: {:?}",
+            analysis.diagnostics
+        );
+        let executable = project.root.join(inherited_area_executable_name());
+        let built = build_file(&project.app_source, &executable);
+        assert!(!built.internal, "02a negative: build internal");
+        assert_eq!(built.artifact, None, "02a negative: no artifact");
+        assert!(!executable.exists(), "02a negative: no executable file");
+        assert!(
+            built.diagnostics.iter().any(|d| d.code.as_str() == "E2001"),
+            "02a negative: build {:?}",
+            built.diagnostics
+        );
     }
 }
 

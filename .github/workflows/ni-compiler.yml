@@ -1,0 +1,88 @@
+name: NI compiler qualification
+
+on:
+  push:
+    branches: [ni/phase4, ni/http-package, ni/yni]
+    paths:
+      - crates/**
+      - Cargo.toml
+      - Cargo.lock
+      - native-lab/http_demo/**
+      - native-lab/http_body/**
+      - native-lab/zlib/**
+      - native-lab/png/**
+      - .agents/skills/yom-yni/**
+      - native-lab/sdk/yni/**
+      - native-lab/foundation/**
+      - .github/workflows/ni-compiler.yml
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            triple: x86_64-unknown-linux-gnu
+          - os: windows-2025
+            triple: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      HOST_TRIPLE: ${{ matrix.triple }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - name: Install Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          toolchain="stable-${HOST_TRIPLE}"
+          rustup toolchain install "${toolchain}" --profile minimal
+          rustup default "${toolchain}"
+          echo "RUSTUP_TOOLCHAIN=${toolchain}" >> "$GITHUB_ENV"
+          rustc -vV
+          cargo -V
+      - name: Format and targeted tests (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          cargo fmt --manifest-path native-lab/http_body/Cargo.toml -- --check
+          cargo build --locked -p yom-cli
+          python native-lab/foundation/test_check.py
+          python native-lab/foundation/check.py --all
+          python native-lab/sdk/yni/check.py
+          python native-lab/http_body/check.py
+          python native-lab/zlib/check.py
+          python native-lab/png/check.py
+          python .agents/skills/yom-yni/check.py
+          cargo test --locked -p yom-lexer -p yom-runtime -p yom-diagnostics -p yom-hir -p yom-mir -p yom-ownership -p yom-codegen -p yom-driver -p yom-cli --no-fail-fast
+      - name: Targeted tests (Windows x64 MSVC)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC x64 tools missing' }
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          cargo build --locked -p yom-cli
+          python native-lab/foundation/test_check.py
+          python native-lab/foundation/check.py --all
+          python native-lab/sdk/yni/check.py
+          python native-lab/http_body/check.py
+          python native-lab/zlib/check.py
+          python native-lab/png/check.py
+          python .agents/skills/yom-yni/check.py
+          cargo test --locked -p yom-lexer -p yom-runtime -p yom-diagnostics -p yom-hir -p yom-mir -p yom-ownership -p yom-codegen -p yom-driver -p yom-cli --no-fail-fast

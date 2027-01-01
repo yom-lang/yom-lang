@@ -1,0 +1,20 @@
+import http
+
+fn fetch():
+    match http.get("http://HOST_PORT/text?q=1"):
+        case Result.Ok(body):
+            assert body == "a\0é"
+            assert string_len(body) == 4
+        case Result.Err(code):
+            assert false
+    match http.get("https://HOST_PORT/text?q=1"):
+        case Result.Ok(body):
+            assert false
+        case Result.Err(code):
+            assert code == 1
+
+fn main():
+    let base = live_allocations()
+    fetch()
+    assert live_allocations() == base
+    print("http passed")

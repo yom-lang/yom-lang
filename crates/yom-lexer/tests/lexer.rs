@@ -161,17 +161,18 @@ fn eof_closes_open_blocks_and_unterminated_lines() {
 
 #[test]
 fn string_escapes_decode_and_spans_include_quotes() {
-    let result = lex_text("let s = \"a\\n\\t\\\"\\\\b\"\n");
+    let source = "let s = \"a\\n\\t\\\"\\\\\\0b\"\n";
+    let result = lex_text(source);
     assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
     let string = result
         .tokens
         .iter()
         .find(|token| matches!(token.kind, TokenKind::String(_)))
         .expect("string token");
-    assert_eq!(string.kind, TokenKind::String("a\n\t\"\\b".to_owned()));
+    assert_eq!(string.kind, TokenKind::String("a\n\t\"\\\0b".to_owned()));
     assert_eq!(
-        &"let s = \"a\\n\\t\\\"\\\\b\"\n"[string.span.start()..string.span.end()],
-        "\"a\\n\\t\\\"\\\\b\""
+        &source[string.span.start()..string.span.end()],
+        "\"a\\n\\t\\\"\\\\\\0b\""
     );
 }
 
@@ -321,6 +322,7 @@ fn invalid_escape_message_lists_supported_escapes() {
     assert_eq!(diagnostic.code, DiagnosticCode::INVALID_ESCAPE);
     assert!(diagnostic.message.contains("invalid escape sequence"));
     assert!(diagnostic.message.contains("\\n"));
+    assert!(diagnostic.message.contains("\\0"));
 }
 
 #[test]

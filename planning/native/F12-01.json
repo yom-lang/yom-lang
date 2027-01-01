@@ -1,0 +1,18 @@
+{
+  "id":"F12-01","title":"CRT and multi-archive qualification design","status":"completed","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "revision":"Specify per-toolchain symbol baselines, attribution sets, pinned Rust transitive notes and conditional Windows A1/A2/A4 acceptance after CRT correction. Real archive inventories remain required.",
+  "second_review":"1d1a2e9 changes requested: restrict measured need to declared entries and remove unmeasured pass claim. Revised sections 2.6, 3.2 and 3.3 with PNG and synthetic R2 examples for re-review.",
+  "review":"743fb7d: define baseline system-symbol attribution and evidence for transitive rustc native-static-libs; distinguish historical zlib success from proposed CRT rejection.",
+  "handoff":"743fb7d: desk trace 12a-b through C and Rust recipes and run 52858371823; prior combined link does not prove CRT compatibility.",
+  "evidence":["Independent interface ACCEPT c3d4fc7; ready then dispatched to lane E.","Independent desk re-review ACCEPT 1e0c8df: per-declaration checks, transitive note, closure and inventory prerequisites reconciled. Lead accepts design only; no measured archive verdict."],
+  "specifications":["planning/native/foundation/execution.md","planning/native/foundation/F12.md","docs/ADR-034.md","docs/ADR-035.md","docs/ADR-036.md","docs/ADR-037.md","docs/ADR-038.md"],
+  "scope":["E: ni/yni design for preparation, link and distribution gates."],
+  "out_of_scope":["Changing flags, publishing archives, new integrations."],
+  "allowed_files":["planning/native/foundation/portability.md"],
+  "inputs":["native-lab/{png,zlib,http_body,bytecount}/check.py","native-lab/http_body/{Cargo.toml,Cargo.lock,src/lib.rs,src/provider.rs}","native-lab/bytecount/provider.rs","native-lab/sdk/yni/generate.py","crates/yom-driver/src/{native,linker}.rs",".agents/skills/yom-yni/qualification.md"],
+  "deliverables":["portability.md: distinguish recipe flags, expected directives and measured objects; specify architecture, runtime, allocator, panic, libraries, provenance and private defined/unresolved code/data checks."],
+  "fixtures":["12a: PNG + standalone zlib + http_body must run in both manifest orders; http_body + bytecount Rust staticlib deterministic or explicit pre-link incompatibility in either order; clean offline archive consumer, zero preparation.","12b: private code/data collision including z_errmsg, wrong CRT, cycle, wrong target, post-validation tamper, path escape, missing notice."],
+  "acceptance_criteria":["Map each vector to exact checks, expected outcome and responsible gate, name both collision owners. No reliance on link order or inference of Rust compatibility from C flags."],
+  "validation_commands":["Independent desk review against named recipes, archive checks and Actions run 52858371823; identify unmeasured properties."],
+  "rollback":"Withdraw design before flag changes."
+}

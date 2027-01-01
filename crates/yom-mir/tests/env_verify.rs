@@ -2392,7 +2392,10 @@ fn read_text_wrong_error_enum_is_rejected() {
 #[test]
 fn unrelated_granted_enum_is_rejected() {
     let mut extra = grants();
-    extra.enums.insert(CanonicalType::InputError, sym(77));
+    extra.enums.insert(
+        CanonicalType::Nominal(yom_types::CompilerNominal::InputError),
+        sym(77),
+    );
     expect_invalid_with(
         &module_with(canonical_enums(), vec![args_wrapper()]),
         &extra,
@@ -2901,7 +2904,10 @@ fn strict_unrelated_json_grant_is_rejected() {
     // A granted canonical whose symbol is absent from the module
     // is rejected even though the module never uses it.
     let mut extra = grants();
-    extra.enums.insert(CanonicalType::InputError, sym(77));
+    extra.enums.insert(
+        CanonicalType::Nominal(yom_types::CompilerNominal::InputError),
+        sym(77),
+    );
     expect_invalid_with(
         &module_with(canonical_enums(), vec![json_parse_wrapper()]),
         &extra,

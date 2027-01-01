@@ -34,8 +34,7 @@ pub(super) enum FileError {
     NotFound,
     /// The host denied access.
     PermissionDenied,
-    /// The file bytes are not valid Yom text: malformed UTF-8 or
-    /// an embedded NUL. (Read only.)
+    /// The file bytes are malformed UTF-8. (Read only.)
     InvalidText,
     /// The file exceeds [`MAX_READ_BYTES`]. (Read only.)
     TooLarge,
@@ -129,7 +128,7 @@ fn is_directory(path: &Path) -> Result<bool, FileError> {
 ///
 /// At most [`MAX_READ_BYTES`] bytes are accepted (one probe byte
 /// decides overflow, reported [`FileError::TooLarge`] before any
-/// decoding). Malformed UTF-8 or an embedded NUL is
+/// decoding). Malformed UTF-8 is
 /// [`FileError::InvalidText`]; a leading BOM and the exact line
 /// endings are preserved. The file handle is scoped to this call
 /// and closed on every path.
@@ -179,7 +178,7 @@ fn read_text_with_limit<R: Read>(mut reader: R, limit: usize) -> Result<String, 
         return Err(FileError::TooLarge);
     }
     match std::str::from_utf8(&bytes) {
-        Ok(text) if !bytes.contains(&0) => Ok(text.to_owned()),
+        Ok(text) => Ok(text.to_owned()),
         _ => Err(FileError::InvalidText),
     }
 }
@@ -398,14 +397,14 @@ mod tests {
     }
 
     #[test]
-    fn malformed_utf8_and_nul_are_invalid_text() {
+    fn malformed_utf8_is_invalid_but_nul_is_text() {
         let temp = TempDir::new("invalidtext");
         let bad = temp.join("bad.txt");
         std::fs::write(&bad, [0xFF, 0xFE]).expect("raw write");
         assert_eq!(read_text(&path_text(&bad)), Err(FileError::InvalidText));
         let nul = temp.join("nul.txt");
         std::fs::write(&nul, b"a\0b").expect("raw write");
-        assert_eq!(read_text(&path_text(&nul)), Err(FileError::InvalidText));
+        assert_eq!(read_text(&path_text(&nul)).unwrap(), "a\0b");
     }
 
     #[test]

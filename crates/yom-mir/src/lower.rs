@@ -4076,6 +4076,18 @@ impl<'a> FunctionLowerer<'a> {
         if matches!(target, CallTarget::Function(_)) {
             return self.lower_function_call(target, args, result_ty, span);
         }
+        if matches!(target, CallTarget::Foreign(_)) {
+            // Native-package exports read arguments for the call only, so
+            // it takes the ordinary read-mode call path (borrow
+            // markers, Result destination and drop flag included).
+            return self.lower_call_with_modes(
+                target,
+                &vec![ParamMode::Read; args.len()],
+                args,
+                result_ty,
+                span,
+            );
+        }
         if let CallTarget::Env(op) = target {
             // Trusted `std.env` intrinsics (ADR-029): the ordinary
             // function-call mode path with the descriptor modes, so
@@ -4109,6 +4121,40 @@ impl<'a> FunctionLowerer<'a> {
             operands.push(self.lower_operand_snapshot(arg)?);
         }
         match target {
+            CallTarget::Convert(row) => {
+                let [source] = operands.as_slice() else {
+                    return Err(self.internal(span, "conversion requires one operand"));
+                };
+                let operand = match source {
+                    Operand::Local(id) => *id,
+                    _ => {
+                        let dest = self.temp_local(Type::Primitive(row.source()), span, "integer");
+                        self.emit(
+                            InstructionKind::Copy {
+                                dest,
+                                source: source.clone(),
+                            },
+                            span,
+                        );
+                        dest
+                    }
+                };
+                let dest = self.temp_local(result_ty, span, "conversion");
+                self.emit(
+                    InstructionKind::Convert {
+                        source: row.source(),
+                        destination: row.destination(),
+                        mode: row.mode(),
+                        operand,
+                        dest,
+                    },
+                    span,
+                );
+                if needs_drop_type(result_ty) {
+                    self.set_flag(dest, true, span);
+                }
+                Ok(Some(Operand::Local(dest)))
+            }
             CallTarget::Collection { .. } => {
                 unreachable!("collection calls use lower_call_with_modes")
             }

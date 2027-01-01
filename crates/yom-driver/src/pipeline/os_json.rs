@@ -21,7 +21,12 @@ str:a\"b\\c\n\n\
 err:kind\n\
 str:😀\n\
 err:unicode:1\n\
-err:text:1\n\
+str:\0\n\
+err:syntax:2\n\
+ok:{\"a\\u0000b\":\"x\\u0000y\"}\n\
+false\n\
+true\n\
+field:a\0b=some:2\n\
 err:kind\n\
 int:42\n\
 int:-9223372036854775808\n\

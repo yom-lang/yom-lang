@@ -1,0 +1,17 @@
+{
+  "id":"F01-03","title":"Paired verifier and output memory measurement protocol","status":"completed","phase":4,"required_phase_gate":"P3","dependencies":["YNI-07A"],"base":"62c56ff","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "revision":"Per-child wait4 and explicit allocator, publication, abort and retry ledgers. Replayed 11c: 6 copied, 4112 peak, final zero.",
+  "review":"743fb7d: correct cumulative Linux child peak attribution, allocator zeroing and exact publication/failure ledgers before re-review.",
+  "handoff":"743fb7d: desk replay 01c/d and 11a-c; ratios 1/1.09/0.05 and 2/2/0. No performance measurements claimed.",
+  "evidence":["Independent interface ACCEPT c3d4fc7; ready then dispatched to lane B.","Independent desk re-review ACCEPT 76e40a7: per-child attribution, 01c/d ranks and 11a-c ledgers reconciled. Lead accepts design only."],
+  "specifications":["planning/native/foundation/execution.md","planning/native/foundation/F01.md","planning/native/foundation/F11.md"],
+  "scope":["B: design raw records, units, pairing, noise and missing data rules on ni/yni."],
+  "out_of_scope":["Code, timing claims, production counters, workflow edits."],
+  "inputs":["benchmarks/yni_verifier.py",".github/workflows/yni-verifier.yml","crates/yom-mir/tests/foreign_calls.rs","crates/yom-runtime/src/runtime.c"],
+  "allowed_files":["planning/native/foundation/measurement.md"],
+  "deliverables":["measurement.md: trace verifier_scaling through existing JSON; label legacy separately. Specify SHA, host, toolchain, case axes, batch, pair, order, elapsed ns, process peak and output bytes. Attribute requested/initialized/reserved/copied/peak/final bytes per Yom, adapter and upstream to a source or unavailable with reason; aggregate allocation counts cannot substitute."],
+  "fixtures":["01c/d: after warm-up 21 alternating pairs i=1..21, baseline 100 ns candidate 89+i ns, both peaks 4096 bytes. Repeat with candidate 200 ns in two jobs.","11a/b/c: B=16777216, binary sizes 0/16/4095/4096/4097/B/B+1, two fields B-1 plus 2, split e282ac at 1/2, e282ff, abort and retry."],
+  "acceptance_criteria":["Median candidate/base 1, nearest-rank p95 1.09, raw ratio MAD 0.05; doubled 2/2/0 triggers investigation; peak ratio 1. Define inconclusive cases and growth gate.","Show legacy initialization B vs first 16-byte writer payload <=4096, old+new <=2B for single writer, overhead separately. Reject excess before append allocation, one invocation, no failed publication, zero final live delta after drop."],
+  "validation_commands":["Independent desk review: trace named inputs, sort 21 ratios, check ranks 11/20 and median absolute deviation, replay each byte ledger including growth and failure."],
+  "rollback":"Withdraw design before workflow changes."
+}

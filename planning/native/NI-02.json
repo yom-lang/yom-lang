@@ -1,0 +1,28 @@
+{
+  "id": "NI-02",
+  "phase": 4,
+  "title": "Rust and C adapter SDKs and generator",
+  "status": "completed",
+  "required_phase_gate": "P3",
+  "dependencies": ["NI-01"],
+  "specifications": ["docs/ADR-033.md", "planning/native-integration.md", "planning/native/NI-02.md"],
+  "allowed_files": ["native-lab/sdk/**", "native-lab/.rbuild.json", ".github/workflows/ni-bytecount.yml"],
+  "parallel_scope": "Lead owns CI and rbuild configuration. Builder owns SDK only. NI-01 stays read-only.",
+  "outputs": ["binding.h", "binding.rs", "Both-host conformance results"],
+  "unresolved_semantics": [],
+  "scope": ["Generate C and Rust declarations and checked conversion helpers from one reviewed binding description."],
+  "out_of_scope": ["Public CLI, Yom syntax, async, automatic safe wrappers for arbitrary headers"],
+  "inputs": ["Read-only accepted NI-01 fixtures"],
+  "fixtures": ["Bytecount v1, missing borrow duration, missing allocator, unsupported layout, out-of-range count, unwritten output on failure"],
+  "deliverables": ["Standalone SDKs, generator, fixtures and remote runner"],
+  "acceptance_criteria": ["Two generation runs produce identical bytes. Generated adapters pass NI-01 on both hosts. Reject invalid declarations and conversions before use."],
+  "validation_commands": ["From native-lab/ with YomNI02 only: rbuild --print-config", "From native-lab/ with YomNI02 only: rbuild --dry-run", "From native-lab/ with YomNI02 only: rbuild python3 sdk/check.py", "Windows Actions: python native-lab/sdk/check.py", "Linux Actions: python3 native-lab/sdk/check.py"],
+  "review_required": true,
+  "evidence": [
+    "Independent implementation review ACCEPT 1788760/c7581ca (ses_d39de78e9ffeD6GWMMIK9PwOrL): no blockers. Lead accepts standalone NI-02 only.",
+    "c7581ca70d6fc1d61bbb85af4f66c39f8661ae04: isolated rbuild 20261230T092418Z-9f07c920c2b0 passed; https://github.com/yom-lang/yom-lang/actions/runs/52720825171 passed Windows MSVC 163165877921 and Linux GNU 163165878149. All raw/checked/controlled/renamed cases and negative schema checks passed.",
+    "37ca05106c617cfb12443a48c63bcdbad8b50c49: rbuild 20261230T091524Z-eddeed74a44a and Linux 163161155435 passed. Windows 163161155092 failed LNK1181 looking up yom_provider_rust.lib in https://github.com/yom-lang/yom-lang/actions/runs/52719425057. Use rustc's explicit DLL import library.",
+    "Design review requested explicit error precedence, C artifact and schema rules. Re-review ACCEPT 3a8d2bf (ses_d39de78e9ffeD6GWMMIK9PwOrL). Separate SDK and test writers; Lead owns remote validation.",
+    "NI-01 independently accepted at c877799. Isolated native-lab rbuild print-config and dry-run confirmed YomNI02 remote source, container and both caches. Read-only NI-01 baseline passed there in 20261230T090450Z-dcf78b2c679d."
+  ]
+}

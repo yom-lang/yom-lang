@@ -7,9 +7,8 @@ use std::path::{Component, Path, PathBuf};
 
 use yom_codegen::EntryPoint;
 use yom_diagnostics::{Diagnostic, DiagnosticCode, Severity};
-use yom_hir::lower_module as lower_hir;
 use yom_lexer::lex;
-use yom_mir::{VerifiedMir, lower_module as lower_mir, verify_module};
+use yom_mir::{VerifiedMir, lower_module as lower_mir};
 use yom_ownership::{validate_module as validate_ownership, validate_result_handling};
 use yom_parser::{ParseResult, parse};
 use yom_resolve::{
@@ -130,6 +129,10 @@ pub(crate) struct Analysis {
     /// Every real input file read for this analysis: source files and
     /// discovered project manifests. Builds refuse to overwrite any of them.
     pub(crate) protected_paths: Vec<PathBuf>,
+    /// Validated native-package linker inputs (ADR-034): empty on
+    /// every failure path; collected from validated native modules
+    /// on success so build/test link the exact verified bytes.
+    pub(crate) native_inputs: Vec<crate::native::NativeLinkInput>,
 }
 
 pub(crate) fn analyze_path(path: &Path) -> Analysis {
@@ -140,6 +143,7 @@ pub(crate) fn analyze_path(path: &Path) -> Analysis {
             sources,
             verified: None,
             protected_paths: Vec::new(),
+            native_inputs: Vec::new(),
             diagnostics: vec![Diagnostic::from_source_error(&error)],
             internal: false,
         },
@@ -203,9 +207,53 @@ pub(crate) fn analyze_loaded(sources: SourceMap, id: SourceId) -> Analysis {
 
 struct PreparedModule {
     loaded: crate::modules::LoadedModule,
-    resolution: Resolution,
-    info: yom_types::TypeInfo,
-    enum_keys: HashMap<SymbolId, CanonicalType>,
+    body: PreparedBody,
+}
+
+/// Preparation state of one loaded module (ADR-034): source modules
+/// carry their resolution and checked type info, while native
+/// modules have neither (no fake `Resolution`/`TypeInfo`).
+#[allow(clippy::large_enum_variant)]
+enum PreparedBody {
+    /// Ordinary Yom source module.
+    Source {
+        resolution: Resolution,
+        info: yom_types::TypeInfo,
+        enum_keys: HashMap<SymbolId, CanonicalType>,
+    },
+    /// Validated native package: export metadata only.
+    Native(crate::native::NativePackage),
+}
+
+impl PreparedModule {
+    /// Returns the resolution of a source module, or `None` for a
+    /// native module.
+    fn resolution(&self) -> Option<&Resolution> {
+        match &self.body {
+            PreparedBody::Source { resolution, .. } => Some(resolution),
+            PreparedBody::Native(_) => None,
+        }
+    }
+
+    /// Returns the checked type info of a source module, or `None`
+    /// for a native module.
+    fn info(&self) -> Option<&yom_types::TypeInfo> {
+        match &self.body {
+            PreparedBody::Source { info, .. } => Some(info),
+            PreparedBody::Native(_) => None,
+        }
+    }
+
+    /// Returns the checked type info of a source module, or an
+    /// internal diagnostic naming the module (source-only callers).
+    fn source_info(&self) -> Result<&yom_types::TypeInfo, Box<Diagnostic>> {
+        self.info().ok_or_else(|| {
+            Box::new(internal_diagnostic(format!(
+                "native module `{}` has no type info",
+                self.loaded.dotted_path()
+            )))
+        })
+    }
 }
 
 /// One captured module handed to resilient editor query
@@ -297,10 +345,10 @@ pub(crate) fn prepare_query_modules(inputs: Vec<QueryModuleInput>) -> Vec<QueryM
         let loaded = crate::modules::LoadedModule {
             path: path.clone(),
             identity: identity.clone(),
-            parsed: ParseResult {
+            body: crate::modules::LoadedBody::Source(ParseResult {
                 module: parsed.module.clone(),
                 diagnostics: parsed.diagnostics.clone(),
-            },
+            }),
             source_id,
             trusted_ops,
             bundled,
@@ -316,9 +364,11 @@ pub(crate) fn prepare_query_modules(inputs: Vec<QueryModuleInput>) -> Vec<QueryM
         });
         prepared.push(PreparedModule {
             loaded,
-            resolution: resolved.resolution,
-            info: info.unwrap_or_default(),
-            enum_keys,
+            body: PreparedBody::Source {
+                resolution: resolved.resolution,
+                info: info.unwrap_or_default(),
+                enum_keys,
+            },
         });
     }
     outputs
@@ -337,7 +387,7 @@ fn host_grants(
 
     fn collect_enums(canonical: &CanonicalType, into: &mut HashSet<CanonicalType>) {
         match canonical {
-            CanonicalType::InputError
+            CanonicalType::Nominal(_)
             | CanonicalType::Os(_)
             | CanonicalType::JsonError
             | CanonicalType::Option(_)
@@ -378,7 +428,14 @@ fn host_grants(
             }
             let export = exports.iter().find(|e| e.name == op.name())?;
             wrappers.insert(SymbolId::from_index(base + export.symbol.index()), op);
-            let signature = op.signature(module.loaded.parsed.module.span);
+            let signature = op.signature(
+                module
+                    .loaded
+                    .parsed()
+                    .expect("env wrapper module is a source module")
+                    .module
+                    .span,
+            );
             for canonical in signature
                 .params
                 .iter()
@@ -396,49 +453,87 @@ fn host_grants(
 }
 
 fn public_exports(prepared: &PreparedModule) -> Vec<ModuleExport> {
-    let module = &prepared.loaded.parsed.module;
-    let mut exports = Vec::new();
-    for function in module.functions.iter().filter(|item| item.is_pub) {
-        if let Some(symbol) = prepared.resolution.symbol_at(function.name.span) {
-            exports.push(ModuleExport {
-                name: function.name.name.clone(),
-                symbol,
-                span: function.name.span,
+    match &prepared.body {
+        // Validated native exports: descriptor-local indices stay
+        // unoffset (never merged bases) and spans are the descriptor
+        // virtual symbol spans.
+        PreparedBody::Native(package) => package
+            .exports
+            .iter()
+            .enumerate()
+            .map(|(index, export)| ModuleExport {
+                name: export.name.clone(),
+                symbol: SymbolId::from_index(index),
+                span: export.symbol_span,
                 kind: ModuleExportKind::Function,
-            });
+            })
+            .collect(),
+        PreparedBody::Source { resolution, .. } => {
+            let module = &prepared
+                .loaded
+                .parsed()
+                .expect("source module body carries its parse result")
+                .module;
+            // Preserve all four Alpha kinds through this module's own
+            // checked resolution, in functions/structs/enums/traits order.
+            let mut exports = Vec::new();
+            let mut collect = |name: &str, span: SourceSpan, kind: ModuleExportKind| {
+                if let Some(symbol) = resolution.symbol_at(span) {
+                    exports.push(ModuleExport {
+                        name: name.to_owned(),
+                        symbol,
+                        span,
+                        kind,
+                    });
+                }
+            };
+            for function in module.functions.iter().filter(|item| item.is_pub) {
+                collect(
+                    &function.name.name,
+                    function.name.span,
+                    ModuleExportKind::Function,
+                );
+            }
+            for structure in module.structs.iter().filter(|item| item.is_pub) {
+                collect(
+                    &structure.name.name,
+                    structure.name.span,
+                    ModuleExportKind::Struct,
+                );
+            }
+            for enumeration in module.enums.iter().filter(|item| item.is_pub) {
+                collect(
+                    &enumeration.name.name,
+                    enumeration.name.span,
+                    ModuleExportKind::Enum,
+                );
+            }
+            for declaration in module.traits.iter().filter(|item| item.is_pub) {
+                collect(
+                    &declaration.name.name,
+                    declaration.name.span,
+                    ModuleExportKind::Trait,
+                );
+            }
+            if prepared.loaded.bundled
+                && prepared.loaded.identity
+                    == crate::modules::ModuleIdentity::Bundled("std:std.convert".into())
+            {
+                use yom_types::IntegerConversion;
+                for (index, (dest, mode)) in IntegerConversion::families().enumerate() {
+                    exports.push(ModuleExport {
+                        name: IntegerConversion::member(dest, mode),
+                        symbol: SymbolId::from_index(index),
+                        span: module.span,
+                        kind: ModuleExportKind::IntegerConversion {
+                            family: index as u8,
+                        },
+                    });
+                }
+            }
+            exports
         }
     }
-    for structure in module.structs.iter().filter(|item| item.is_pub) {
-        if let Some(symbol) = prepared.resolution.symbol_at(structure.name.span) {
-            exports.push(ModuleExport {
-                name: structure.name.name.clone(),
-                symbol,
-                span: structure.name.span,
-                kind: ModuleExportKind::Struct,
-            });
-        }
-    }
-    for enumeration in module.enums.iter().filter(|item| item.is_pub) {
-        if let Some(symbol) = prepared.resolution.symbol_at(enumeration.name.span) {
-            exports.push(ModuleExport {
-                name: enumeration.name.name.clone(),
-                symbol,
-                span: enumeration.name.span,
-                kind: ModuleExportKind::Enum,
-            });
-        }
-    }
-    for declaration in module.traits.iter().filter(|item| item.is_pub) {
-        if let Some(symbol) = prepared.resolution.symbol_at(declaration.name.span) {
-            exports.push(ModuleExport {
-                name: declaration.name.name.clone(),
-                symbol,
-                span: declaration.name.span,
-                kind: ModuleExportKind::Trait,
-            });
-        }
-    }
-    exports
 }
 
 fn import_bindings(parsed: &ParseResult, prepared: &[PreparedModule]) -> Vec<ImportedModule> {
@@ -474,7 +569,54 @@ fn build_external_signatures(
                 external.name
             ))));
         };
-        let Some(info) = module.info.function_info(external.export_symbol) else {
+        if let PreparedBody::Native(package) = &module.body {
+            // ADR-036: native exports use the validated profile
+            // signature directly, never the restricted source
+            // canonicalization below.
+            let Some(export) = package
+                .exports
+                .iter()
+                .enumerate()
+                .find(|(index, _)| *index == external.export_symbol.index())
+            else {
+                return Err(Box::new(internal_diagnostic(format!(
+                    "native export `{}` of `{}` has no validated export",
+                    external.name,
+                    module.loaded.dotted_path()
+                ))));
+            };
+            let params = export.1.signature.params();
+            external_signatures.insert(
+                external.symbol,
+                ExternalFunctionInfo {
+                    params: params
+                        .iter()
+                        .copied()
+                        .map(CanonicalType::Primitive)
+                        .collect(),
+                    param_modes: vec![yom_hir::ParamMode::Read; params.len()],
+                    param_names: (0..params.len())
+                        .map(|i| {
+                            if i == 0 {
+                                "input".to_owned()
+                            } else {
+                                format!("input{}", i + 1)
+                            }
+                        })
+                        .collect(),
+                    return_type: CanonicalType::Result(
+                        Box::new(CanonicalType::Primitive(export.1.signature.result())),
+                        Box::new(CanonicalType::Primitive(Primitive::Int)),
+                    ),
+                    span: export.1.symbol_span,
+                },
+            );
+            continue;
+        }
+        let Some(info) = module
+            .info()
+            .and_then(|info| info.function_info(external.export_symbol))
+        else {
             return Err(Box::new(internal_diagnostic(format!(
                 "exported function `{}` of `{}` has no checked signature",
                 external.name,
@@ -482,40 +624,66 @@ fn build_external_signatures(
             ))));
         };
         let export_span = module
-            .loaded
-            .parsed
-            .module
-            .functions
-            .iter()
-            .find(|function| {
-                module.resolution.symbol_at(function.name.span) == Some(external.export_symbol)
-            })
-            .map(|function| function.name.span)
-            .unwrap_or(module.loaded.parsed.module.span);
-        let Some(canonical) = canonical_external_signature(info, &module.info, export_span) else {
-            if module.loaded.bundled {
-                return Err(Box::new(internal_diagnostic(format!(
-                    "exported function `{}` of `{}` has an unsupported signature shape",
-                    external.name,
-                    module.loaded.dotted_path()
-                ))));
-            }
-            return Err(Box::new(
-                Diagnostic::error(
-                    DiagnosticCode::UNKNOWN_MODULE,
-                    format!(
-                        "exported function `{}` of `{}` has a type that cannot cross a module boundary; \
-                         use primitive types, OS types or the supported Option/Result forms",
-                        external.name,
-                        module.loaded.dotted_path()
-                    ),
-                )
-                .with_span(export_span),
-            ));
-        };
+            .resolution()
+            .and_then(|resolution| resolution.symbols().get(external.export_symbol))
+            .and_then(|symbol| symbol.span)
+            .ok_or_else(|| Box::new(internal_diagnostic("source export has no defining span")))?;
+        let canonical = canonical_external_signature(info, module.source_info()?, export_span)
+            .ok_or_else(|| export_error(&module.loaded, &external.name, export_span))?;
         external_signatures.insert(external.symbol, canonical);
     }
     Ok(external_signatures)
+}
+
+fn export_error(
+    loaded: &crate::modules::LoadedModule,
+    name: &str,
+    span: SourceSpan,
+) -> Box<Diagnostic> {
+    let path = loaded.dotted_path();
+    if loaded.bundled {
+        return Box::new(internal_diagnostic(format!(
+            "exported function `{name}` of `{path}` has an unsupported signature shape"
+        )));
+    }
+    Box::new(
+        Diagnostic::error(
+            DiagnosticCode::UNKNOWN_MODULE,
+            format!(
+                "exported function `{name}` of `{path}` has a type that cannot cross a module boundary"
+            ),
+        )
+        .with_span(span),
+    )
+}
+
+/// Check unused exports too. Index by definition span, but visit declarations
+/// in source order so the first error is independent of import use and hashing.
+fn validate_source_exports(
+    loaded: &crate::modules::LoadedModule,
+    resolution: &Resolution,
+    info: &TypeInfo,
+) -> Result<(), Box<Diagnostic>> {
+    let parsed = loaded.parsed().expect("checked source dependency");
+    let signatures: HashMap<_, _> = info
+        .function_signatures()
+        .iter()
+        .filter_map(|(id, signature)| Some((resolution.symbols().get(*id)?.span?, signature)))
+        .collect();
+    for function in parsed.module.functions.iter().filter(|f| f.is_pub) {
+        let span = function.name.span;
+        let Some(signature) = signatures.get(&span) else {
+            return Err(Box::new(internal_diagnostic(format!(
+                "exported function `{}` of `{}` has no checked signature",
+                function.name.name,
+                loaded.dotted_path()
+            ))));
+        };
+        if canonical_external_signature(signature, info, span).is_none() {
+            return Err(export_error(loaded, &function.name.name, span));
+        }
+    }
+    Ok(())
 }
 
 fn module_base(
@@ -529,20 +697,163 @@ fn module_base(
         .and_then(|module| bases.get(&module.loaded.identity).copied())
 }
 
+/// Builds the `lower_module_with_foreign` map for one source
+/// module's resolution: each external placeholder that names a
+/// native export maps to that export's virtual symbol span
+/// (ADR-034). Placeholders for ordinary source exports are absent.
+fn foreign_targets_for(
+    resolution: &Resolution,
+    prepared: &[PreparedModule],
+) -> HashMap<SymbolId, SourceSpan> {
+    let mut targets = HashMap::new();
+    for external in resolution.external_functions() {
+        let Some(module) = prepared
+            .iter()
+            .find(|module| module.loaded.path == external.module_path)
+        else {
+            continue;
+        };
+        let PreparedBody::Native(package) = &module.body else {
+            continue;
+        };
+        if let Some(export) = package
+            .exports
+            .iter()
+            .enumerate()
+            .find(|(index, _)| *index == external.export_symbol.index())
+        {
+            targets.insert(external.symbol, export.1.symbol_span);
+        }
+    }
+    targets
+}
+
+/// Whether `module_path` names a prepared native module (ADR-034).
+fn is_native_module(prepared: &[PreparedModule], module_path: &[String]) -> bool {
+    prepared.iter().any(|module| {
+        module.loaded.path == module_path && matches!(module.body, PreparedBody::Native(_))
+    })
+}
+
 fn materialize_enums(prepared: &[PreparedModule]) -> Vec<(CanonicalType, SourceSpan)> {
     let mut materialize = Vec::new();
     for module in prepared {
-        for (symbol, canonical) in &module.enum_keys {
-            let span = module
-                .info
+        let PreparedBody::Source {
+            info, enum_keys, ..
+        } = &module.body
+        else {
+            continue;
+        };
+        let fallback_span = module
+            .loaded
+            .parsed()
+            .expect("source module body carries its parse result")
+            .module
+            .span;
+        for (symbol, canonical) in enum_keys.iter() {
+            let span = info
                 .enum_by_symbol(*symbol)
                 .and_then(|info| info.variants.first())
                 .map(|variant| variant.span)
-                .unwrap_or(module.loaded.parsed.module.span);
+                .unwrap_or(fallback_span);
             materialize.push((canonical.clone(), span));
         }
     }
     materialize
+}
+
+/// Shared final verification tail for both graph routes (separate
+/// and merged): one typed-grant verification path preserving host
+/// (env) grants, deriving foreign grants exclusively from validated
+/// native exports, and exposing each native link input only on
+/// success. Every failure returns no verified module and empty
+/// native inputs.
+fn finish_verified_analysis(
+    sources: SourceMap,
+    protected_paths: Vec<PathBuf>,
+    warnings: Vec<Diagnostic>,
+    prepared: &[PreparedModule],
+    bases: &HashMap<crate::modules::ModuleIdentity, usize>,
+    identities: crate::modules::MergedIdentities,
+    mir: &yom_mir::MirModule,
+) -> Analysis {
+    let merged_keys = identities.enum_keys;
+    // Bind each validated native export signature to its trusted
+    // merged-graph `Result[success, int]` symbol before `host_grants`
+    // consumes `merged_keys`. The symbol comes only from that exact
+    // canonical key in the merged graph — never from the MIR, a
+    // provider name, or a hardcoded success list. A missing key
+    // leaves the success primitive unbound and verification then
+    // rejects the call's destination; unused exports are not
+    // required to be materialized.
+    let mut result_symbols: HashMap<Primitive, SymbolId> = HashMap::new();
+    for module in prepared {
+        let PreparedBody::Native(package) = &module.body else {
+            continue;
+        };
+        for export in &package.exports {
+            let key = CanonicalType::Result(
+                Box::new(CanonicalType::Primitive(export.signature.result())),
+                Box::new(CanonicalType::Primitive(Primitive::Int)),
+            );
+            if let Some(symbol) = merged_keys.get(&key) {
+                result_symbols.insert(export.signature.result(), *symbol);
+            }
+        }
+    }
+    let env_grants = host_grants(prepared, bases, merged_keys);
+    let foreign_grants = yom_mir::ForeignGrants::typed(
+        prepared
+            .iter()
+            .filter_map(|module| match &module.body {
+                PreparedBody::Native(package) => Some(
+                    package
+                        .exports
+                        .iter()
+                        .map(|export| (export.symbol_span, export.signature)),
+                ),
+                PreparedBody::Source { .. } => None,
+            })
+            .flatten(),
+    )
+    .with_result_symbols(result_symbols);
+    match yom_mir::verify_module_with_signature_facts(
+        mir,
+        env_grants.as_ref(),
+        &foreign_grants,
+        &identities.collections,
+        &identities.aggregates,
+        &identities.signatures,
+    ) {
+        Ok(verified) => Analysis {
+            sources,
+            verified: Some(verified),
+            protected_paths,
+            native_inputs: prepared
+                .iter()
+                .filter_map(|module| match &module.body {
+                    PreparedBody::Native(package) => {
+                        Some(crate::native::native_link_input(package))
+                    }
+                    PreparedBody::Source { .. } => None,
+                })
+                .collect(),
+            diagnostics: warnings,
+            internal: false,
+        },
+        Err(diagnostics) => {
+            let mut all = warnings;
+            all.extend(diagnostics);
+            Analysis {
+                sources,
+                verified: None,
+                protected_paths,
+                native_inputs: Vec::new(),
+                diagnostics: all,
+                internal: true,
+            }
+        }
+    }
 }
 
 fn analyze_loaded_with_path(
@@ -556,6 +867,7 @@ fn analyze_loaded_with_path(
             sources,
             verified: None,
             protected_paths: protected_paths.clone(),
+            native_inputs: Vec::new(),
             diagnostics: vec![internal_diagnostic(
                 "source map lost the freshly loaded file",
             )],
@@ -569,6 +881,7 @@ fn analyze_loaded_with_path(
             sources,
             verified: None,
             protected_paths: protected_paths.clone(),
+            native_inputs: Vec::new(),
             diagnostics: lexed.diagnostics,
             internal: false,
         };
@@ -579,6 +892,7 @@ fn analyze_loaded_with_path(
             sources,
             verified: None,
             protected_paths: protected_paths.clone(),
+            native_inputs: Vec::new(),
             diagnostics: parsed.diagnostics,
             internal: false,
         };
@@ -596,6 +910,7 @@ fn analyze_loaded_with_path(
                     sources,
                     verified: None,
                     protected_paths: protected_paths.clone(),
+                    native_inputs: Vec::new(),
                     diagnostics,
                     internal: false,
                 };
@@ -657,10 +972,15 @@ pub(crate) fn analyze_graph(
     modules: Vec<crate::modules::LoadedModule>,
     protected_paths: Vec<PathBuf>,
 ) -> Analysis {
-    if modules
-        .iter()
-        .any(|module| !module.bundled && module_declares_user_items(&module.parsed.module))
-    {
+    if modules.iter().any(|module| {
+        // Only non-bundled source dependencies declaring Alpha user
+        // items trigger the merged route; native bodies have no parsed
+        // source to inspect.
+        !module.bundled
+            && module
+                .parsed()
+                .is_some_and(|parsed| module_declares_user_items(&parsed.module))
+    }) {
         return analyze_merged_project_graph(sources, parsed, modules, protected_paths);
     }
     // Warning-severity diagnostics from an earlier stage (currently
@@ -671,19 +991,34 @@ pub(crate) fn analyze_graph(
     let mut warnings: Vec<Diagnostic> = Vec::new();
     let mut prepared: Vec<PreparedModule> = Vec::with_capacity(modules.len());
     for loaded in modules {
-        let bindings = import_bindings(&loaded.parsed, &prepared);
+        if let crate::modules::LoadedBody::Native(package) = &loaded.body {
+            // ADR-034: native modules skip resolve/typecheck entirely;
+            // their exports are served directly by `public_exports`
+            // and `build_external_signatures`, and they contribute
+            // zero merge symbols below.
+            let package = package.clone();
+            prepared.push(PreparedModule {
+                body: PreparedBody::Native(package),
+                loaded,
+            });
+            continue;
+        }
+        let loaded_parsed = loaded
+            .parsed()
+            .expect("source module body carries its parse result");
+        let bindings = import_bindings(loaded_parsed, &prepared);
         // Trusted private operations bind only under the catalog
         // capability carried by this loaded module (ADR-020).
         let resolved = if loaded.bundled {
             if loaded.trusted_ops.is_empty() {
-                resolve_module(&loaded.parsed.module)
+                resolve_module(&loaded_parsed.module)
             } else {
-                resolve_module_with_trusted_ops(&loaded.parsed.module, loaded.trusted_ops)
+                resolve_module_with_trusted_ops(&loaded_parsed.module, loaded.trusted_ops)
             }
-        } else if loaded.parsed.module.imports.is_empty() {
-            resolve_module(&loaded.parsed.module)
+        } else if loaded_parsed.module.imports.is_empty() {
+            resolve_module(&loaded_parsed.module)
         } else {
-            resolve_module_with_imports(&loaded.parsed.module, &bindings)
+            resolve_module_with_imports(&loaded_parsed.module, &bindings)
         };
         if resolved.has_errors() {
             let mut diagnostics = warnings;
@@ -692,6 +1027,7 @@ pub(crate) fn analyze_graph(
                 sources,
                 verified: None,
                 protected_paths: protected_paths.clone(),
+                native_inputs: Vec::new(),
                 diagnostics,
                 internal: false,
             };
@@ -707,6 +1043,7 @@ pub(crate) fn analyze_graph(
                     sources,
                     verified: None,
                     protected_paths: protected_paths.clone(),
+                    native_inputs: Vec::new(),
                     diagnostics,
                     internal,
                 };
@@ -715,10 +1052,10 @@ pub(crate) fn analyze_graph(
         let materialize = materialize_enums(&prepared);
         let checked =
             if loaded.bundled || (external_signatures.is_empty() && materialize.is_empty()) {
-                check_module(&loaded.parsed.module, &resolved.resolution)
+                check_module(&loaded_parsed.module, &resolved.resolution)
             } else {
                 check_module_with_external_canonical(
-                    &loaded.parsed.module,
+                    &loaded_parsed.module,
                     &resolved.resolution,
                     &external_signatures,
                     &materialize,
@@ -731,31 +1068,52 @@ pub(crate) fn analyze_graph(
                 sources,
                 verified: None,
                 protected_paths: protected_paths.clone(),
+                native_inputs: Vec::new(),
                 diagnostics,
                 internal: false,
             };
         }
         warnings.extend(checked.diagnostics);
+        if let Err(error) = validate_source_exports(&loaded, &resolved.resolution, &checked.info) {
+            let internal = error.code.is_internal();
+            warnings.push(*error);
+            return Analysis {
+                sources,
+                verified: None,
+                protected_paths,
+                native_inputs: Vec::new(),
+                diagnostics: warnings,
+                internal,
+            };
+        }
         let enum_keys = canonical_enum_keys(&checked.info);
         prepared.push(PreparedModule {
             loaded,
-            resolution: resolved.resolution,
-            info: checked.info,
-            enum_keys,
+            body: PreparedBody::Source {
+                resolution: resolved.resolution,
+                info: checked.info,
+                enum_keys,
+            },
         });
     }
 
     // Every imported declaration span must carry that module's own
     // source identity: separate files are never concatenated or mixed.
+    // Native modules have no Yom declarations to check (ADR-034).
     for prepared in &prepared {
-        let identity_ok = prepared
+        if matches!(prepared.body, PreparedBody::Native(_)) {
+            continue;
+        }
+        let parsed_module = prepared
             .loaded
-            .parsed
+            .parsed()
+            .expect("source module body carries its parse result");
+        let identity_ok = parsed_module
             .module
             .functions
             .iter()
             .all(|function| function.name.span.file() == prepared.loaded.source_id)
-            && prepared.loaded.parsed.module.span.file() == prepared.loaded.source_id;
+            && parsed_module.module.span.file() == prepared.loaded.source_id;
         if !identity_ok {
             let mut diagnostics = warnings;
             diagnostics.push(internal_diagnostic(format!(
@@ -766,6 +1124,7 @@ pub(crate) fn analyze_graph(
                 sources,
                 verified: None,
                 protected_paths: protected_paths.clone(),
+                native_inputs: Vec::new(),
                 diagnostics,
                 internal: true,
             };
@@ -783,6 +1142,7 @@ pub(crate) fn analyze_graph(
             sources,
             verified: None,
             protected_paths: protected_paths.clone(),
+            native_inputs: Vec::new(),
             diagnostics,
             internal: false,
         };
@@ -816,6 +1176,7 @@ pub(crate) fn analyze_graph(
                 sources,
                 verified: None,
                 protected_paths: protected_paths.clone(),
+                native_inputs: Vec::new(),
                 diagnostics,
                 internal,
             };
@@ -835,6 +1196,7 @@ pub(crate) fn analyze_graph(
             sources,
             verified: None,
             protected_paths: protected_paths.clone(),
+            native_inputs: Vec::new(),
             diagnostics,
             internal: false,
         };
@@ -847,11 +1209,25 @@ pub(crate) fn analyze_graph(
     let mut bases: HashMap<crate::modules::ModuleIdentity, usize> = HashMap::new();
     let mut next_base = entry_total;
     for prepared in &prepared {
+        // Native modules contribute zero merge symbols (ADR-034):
+        // they still occupy the identity map slot at the current
+        // base so placeholder lookups stay total, but advance by 0.
+        let count = match &prepared.body {
+            PreparedBody::Source {
+                resolution, info, ..
+            } => resolution.symbols().len() + info.synthetic_symbol_count(),
+            PreparedBody::Native(_) => 0,
+        };
         bases.insert(prepared.loaded.identity.clone(), next_base);
-        next_base += prepared.resolution.symbols().len() + prepared.info.synthetic_symbol_count();
+        next_base += count;
     }
     let mut external_targets: HashMap<SymbolId, SymbolId> = HashMap::new();
     for external in resolved.resolution.external_functions() {
+        // ADR-034: native placeholders have no imported HIR function
+        // to remap; they lower to Foreign via `foreign_targets`.
+        if is_native_module(&prepared, &external.module_path) {
+            continue;
+        }
         let base = module_base(&prepared, &bases, &external.module_path)
             .expect("checked external module has a merged base");
         external_targets.insert(
@@ -859,7 +1235,13 @@ pub(crate) fn analyze_graph(
             SymbolId::from_index(base + external.export_symbol.index()),
         );
     }
-    let hir = match lower_hir(&parsed.module, &resolved.resolution, &checked.info) {
+    let entry_foreign_targets = foreign_targets_for(&resolved.resolution, &prepared);
+    let hir = match yom_hir::lower_module_with_foreign(
+        &parsed.module,
+        &resolved.resolution,
+        &checked.info,
+        &entry_foreign_targets,
+    ) {
         Ok(hir) => hir,
         Err(error) => {
             let mut diagnostics = warnings;
@@ -868,6 +1250,7 @@ pub(crate) fn analyze_graph(
                 sources,
                 verified: None,
                 protected_paths: protected_paths.clone(),
+                native_inputs: Vec::new(),
                 diagnostics,
                 internal: true,
             };
@@ -875,8 +1258,20 @@ pub(crate) fn analyze_graph(
     };
     let mut bundled_hirs = Vec::with_capacity(prepared.len());
     for prepared_module in &prepared {
+        let PreparedBody::Source {
+            resolution,
+            info,
+            enum_keys,
+        } = &prepared_module.body
+        else {
+            // ADR-034: native modules contribute no BundledHir entry.
+            continue;
+        };
         let mut module_external_targets: HashMap<SymbolId, SymbolId> = HashMap::new();
-        for external in prepared_module.resolution.external_functions() {
+        for external in resolution.external_functions() {
+            if is_native_module(&prepared, &external.module_path) {
+                continue;
+            }
             let base = module_base(&prepared, &bases, &external.module_path)
                 .expect("checked external module has a merged base");
             module_external_targets.insert(
@@ -884,17 +1279,23 @@ pub(crate) fn analyze_graph(
                 SymbolId::from_index(base + external.export_symbol.index()),
             );
         }
-        match lower_hir(
-            &prepared_module.loaded.parsed.module,
-            &prepared_module.resolution,
-            &prepared_module.info,
+        let module_foreign_targets = foreign_targets_for(resolution, &prepared);
+        let parsed_module = prepared_module
+            .loaded
+            .parsed()
+            .expect("source module body carries its parse result");
+        match yom_hir::lower_module_with_foreign(
+            &parsed_module.module,
+            resolution,
+            info,
+            &module_foreign_targets,
         ) {
             Ok(hir) => bundled_hirs.push(crate::modules::BundledHir {
                 path: prepared_module.loaded.path.clone(),
                 hir,
-                symbol_count: prepared_module.resolution.symbols().len()
-                    + prepared_module.info.synthetic_symbol_count(),
-                enum_keys: prepared_module.enum_keys.clone(),
+                symbol_count: resolution.symbols().len() + info.synthetic_symbol_count(),
+                enum_keys: enum_keys.clone(),
+                bindings: crate::modules::CollectionBindings::checked(info),
                 external_targets: module_external_targets,
             }),
             Err(error) => {
@@ -904,6 +1305,7 @@ pub(crate) fn analyze_graph(
                     sources,
                     verified: None,
                     protected_paths: protected_paths.clone(),
+                    native_inputs: Vec::new(),
                     diagnostics,
                     internal: true,
                 };
@@ -911,12 +1313,13 @@ pub(crate) fn analyze_graph(
         }
     }
     let entry_enum_keys = canonical_enum_keys(&checked.info);
-    let (mut merged_hir, merged_keys) = crate::modules::merge_hir_modules(
+    let (mut merged_hir, identities) = crate::modules::merge_hir_modules(
         hir,
         entry_total,
         &external_targets,
         bundled_hirs,
         &entry_enum_keys,
+        crate::modules::CollectionBindings::checked(&checked.info),
     );
     if let Err(error) = yom_hir::monomorphize(&mut merged_hir) {
         let internal = error.code == DiagnosticCode::INTERNAL_ERROR;
@@ -926,6 +1329,7 @@ pub(crate) fn analyze_graph(
             sources,
             verified: None,
             protected_paths: protected_paths.clone(),
+            native_inputs: Vec::new(),
             diagnostics,
             internal,
         };
@@ -939,6 +1343,7 @@ pub(crate) fn analyze_graph(
                 sources,
                 verified: None,
                 protected_paths: protected_paths.clone(),
+                native_inputs: Vec::new(),
                 diagnostics,
                 internal: true,
             };
@@ -952,6 +1357,7 @@ pub(crate) fn analyze_graph(
             sources,
             verified: None,
             protected_paths: protected_paths.clone(),
+            native_inputs: Vec::new(),
             diagnostics,
             internal: false,
         };
@@ -971,34 +1377,20 @@ pub(crate) fn analyze_graph(
             sources,
             verified: None,
             protected_paths: protected_paths.clone(),
+            native_inputs: Vec::new(),
             diagnostics,
             internal: false,
         };
     }
-    let verification = match host_grants(&prepared, &bases, merged_keys) {
-        Some(grants) => yom_mir::verify_module_with_env(&mir, &grants),
-        None => verify_module(&mir),
-    };
-    match verification {
-        Ok(verified) => Analysis {
-            sources,
-            verified: Some(verified),
-            protected_paths: protected_paths.clone(),
-            diagnostics: warnings,
-            internal: false,
-        },
-        Err(diagnostics) => {
-            let mut all = warnings;
-            all.extend(diagnostics);
-            Analysis {
-                sources,
-                verified: None,
-                protected_paths: protected_paths.clone(),
-                diagnostics: all,
-                internal: true,
-            }
-        }
-    }
+    finish_verified_analysis(
+        sources,
+        protected_paths,
+        warnings,
+        &prepared,
+        &bases,
+        identities,
+        &mir,
+    )
 }
 
 /// Checks a project graph containing user types or traits as one merged
@@ -1012,17 +1404,33 @@ fn analyze_merged_project_graph(
     let mut warnings: Vec<Diagnostic> = Vec::new();
     let mut prepared: Vec<PreparedModule> = Vec::with_capacity(modules.len());
     for loaded in modules {
-        let bindings = import_bindings(&loaded.parsed, &prepared);
+        if let crate::modules::LoadedBody::Native(package) = &loaded.body {
+            // Native-first (ADR-034): skip resolve/typecheck entirely;
+            // never fabricate a parse result, resolution or type info.
+            // Validated exports are served by `public_exports`,
+            // `build_external_signatures` and `foreign_targets_for`,
+            // and the module reserves no merged base below.
+            let package = package.clone();
+            prepared.push(PreparedModule {
+                body: PreparedBody::Native(package),
+                loaded,
+            });
+            continue;
+        }
+        let loaded_parsed = loaded
+            .parsed()
+            .expect("source module body carries its parse result");
+        let bindings = import_bindings(loaded_parsed, &prepared);
         let resolved = if loaded.bundled {
             if loaded.trusted_ops.is_empty() {
-                resolve_module(&loaded.parsed.module)
+                resolve_module(&loaded_parsed.module)
             } else {
-                resolve_module_with_trusted_ops(&loaded.parsed.module, loaded.trusted_ops)
+                resolve_module_with_trusted_ops(&loaded_parsed.module, loaded.trusted_ops)
             }
-        } else if loaded.parsed.module.imports.is_empty() {
-            resolve_module(&loaded.parsed.module)
+        } else if loaded_parsed.module.imports.is_empty() {
+            resolve_module(&loaded_parsed.module)
         } else {
-            resolve_module_with_imports(&loaded.parsed.module, &bindings)
+            resolve_module_with_imports(&loaded_parsed.module, &bindings)
         };
         if resolved.has_errors() {
             let mut diagnostics = warnings;
@@ -1031,12 +1439,15 @@ fn analyze_merged_project_graph(
                 sources,
                 verified: None,
                 protected_paths: protected_paths.clone(),
+                native_inputs: Vec::new(),
                 diagnostics,
                 internal: false,
             };
         }
         warnings.extend(resolved.diagnostics);
         if loaded.bundled {
+            // Validation-only external signatures (the result is
+            // discarded), then a plain check of the bundled source.
             if let Err(diagnostic) = build_external_signatures(&resolved.resolution, &prepared) {
                 let internal = diagnostic.code.is_internal();
                 let mut diagnostics = warnings;
@@ -1045,11 +1456,12 @@ fn analyze_merged_project_graph(
                     sources,
                     verified: None,
                     protected_paths: protected_paths.clone(),
+                    native_inputs: Vec::new(),
                     diagnostics,
                     internal,
                 };
             }
-            let checked = check_module(&loaded.parsed.module, &resolved.resolution);
+            let checked = check_module(&loaded_parsed.module, &resolved.resolution);
             if checked.has_errors() {
                 let mut diagnostics = warnings;
                 diagnostics.extend(checked.diagnostics);
@@ -1057,24 +1469,43 @@ fn analyze_merged_project_graph(
                     sources,
                     verified: None,
                     protected_paths: protected_paths.clone(),
+                    native_inputs: Vec::new(),
                     diagnostics,
                     internal: false,
                 };
             }
             warnings.extend(checked.diagnostics);
+            let exports = validate_source_exports(&loaded, &resolved.resolution, &checked.info);
+            if let Err(error) = exports {
+                warnings.push(*error);
+                return Analysis {
+                    sources,
+                    verified: None,
+                    protected_paths,
+                    native_inputs: Vec::new(),
+                    diagnostics: warnings,
+                    internal: true,
+                };
+            }
             let enum_keys = canonical_enum_keys(&checked.info);
             prepared.push(PreparedModule {
                 loaded,
-                resolution: resolved.resolution,
-                info: checked.info,
-                enum_keys,
+                body: PreparedBody::Source {
+                    resolution: resolved.resolution,
+                    info: checked.info,
+                    enum_keys,
+                },
             });
         } else {
+            // Project source checking is deferred to the whole-program
+            // `merge_project` below; no separate checked info exists yet.
             prepared.push(PreparedModule {
                 loaded,
-                resolution: resolved.resolution,
-                info: yom_types::TypeInfo::default(),
-                enum_keys: HashMap::new(),
+                body: PreparedBody::Source {
+                    resolution: resolved.resolution,
+                    info: yom_types::TypeInfo::default(),
+                    enum_keys: HashMap::new(),
+                },
             });
         }
     }
@@ -1092,6 +1523,7 @@ fn analyze_merged_project_graph(
             sources,
             verified: None,
             protected_paths: protected_paths.clone(),
+            native_inputs: Vec::new(),
             diagnostics,
             internal: false,
         };
@@ -1101,17 +1533,41 @@ fn analyze_merged_project_graph(
     let mut inputs = Vec::new();
     inputs.push(crate::program::ProjectInput {
         path: Vec::new(),
-        is_entry: true,
+        owner: None,
         module: &entry_parsed.module,
         resolution: &entry_resolved.resolution,
     });
     for prepared_module in &prepared {
+        // Only non-bundled source bodies enter `merge_project`: bundled
+        // modules keep their separate check, and native modules have
+        // neither a parsed module nor a resolution to merge.
+        let PreparedBody::Source { resolution, .. } = &prepared_module.body else {
+            continue;
+        };
         if !prepared_module.loaded.bundled {
+            use crate::modules::ModuleIdentity;
+            let ModuleIdentity::Project(owner) = &prepared_module.loaded.identity else {
+                warnings.push(internal_diagnostic(
+                    "non-bundled source module lacks project identity",
+                ));
+                return Analysis {
+                    sources,
+                    verified: None,
+                    protected_paths: protected_paths.clone(),
+                    native_inputs: Vec::new(),
+                    diagnostics: warnings,
+                    internal: true,
+                };
+            };
             inputs.push(crate::program::ProjectInput {
                 path: prepared_module.loaded.path.clone(),
-                is_entry: false,
-                module: &prepared_module.loaded.parsed.module,
-                resolution: &prepared_module.resolution,
+                owner: Some(owner),
+                module: &prepared_module
+                    .loaded
+                    .parsed()
+                    .expect("source module body carries its parse result")
+                    .module,
+                resolution,
             });
         }
     }
@@ -1123,6 +1579,7 @@ fn analyze_merged_project_graph(
             sources,
             verified: None,
             protected_paths: protected_paths.clone(),
+            native_inputs: Vec::new(),
             diagnostics,
             internal: false,
         };
@@ -1137,6 +1594,7 @@ fn analyze_merged_project_graph(
                 sources,
                 verified: None,
                 protected_paths: protected_paths.clone(),
+                native_inputs: Vec::new(),
                 diagnostics,
                 internal,
             };
@@ -1156,6 +1614,7 @@ fn analyze_merged_project_graph(
             sources,
             verified: None,
             protected_paths: protected_paths.clone(),
+            native_inputs: Vec::new(),
             diagnostics,
             internal: false,
         };
@@ -1165,13 +1624,29 @@ fn analyze_merged_project_graph(
     let entry_total = merged.resolution.symbols().len() + checked.info.synthetic_symbol_count();
     let mut bases: HashMap<crate::modules::ModuleIdentity, usize> = HashMap::new();
     let mut next_base = entry_total;
+    // Merged bases are reserved for bundled modules only: project
+    // symbols already live in the merged resolution's ranges, and
+    // native modules contribute zero symbols and no base.
     for prepared_module in prepared.iter().filter(|module| module.loaded.bundled) {
+        let PreparedBody::Source {
+            resolution, info, ..
+        } = &prepared_module.body
+        else {
+            continue;
+        };
         bases.insert(prepared_module.loaded.identity.clone(), next_base);
-        next_base += prepared_module.resolution.symbols().len()
-            + prepared_module.info.synthetic_symbol_count();
+        next_base += resolution.symbols().len() + info.synthetic_symbol_count();
     }
     let mut external_targets: HashMap<SymbolId, SymbolId> = HashMap::new();
     for external in merged.resolution.external_functions() {
+        // Native placeholders have no merged-base HIR function; they
+        // lower to Foreign through `foreign_targets_for` below, with
+        // descriptor-local export indices left unoffset. The expect
+        // is reserved for a genuinely unloaded (non-native) module,
+        // which `build_external_signatures` already rejects above.
+        if is_native_module(&prepared, &external.module_path) {
+            continue;
+        }
         let base = module_base(&prepared, &bases, &external.module_path)
             .expect("checked external module has a merged base");
         external_targets.insert(
@@ -1180,7 +1655,13 @@ fn analyze_merged_project_graph(
         );
     }
     merged.module.tests.truncate(merged.entry_test_count);
-    let hir = match lower_hir(&merged.module, &merged.resolution, &checked.info) {
+    let merged_foreign_targets = foreign_targets_for(&merged.resolution, &prepared);
+    let hir = match yom_hir::lower_module_with_foreign(
+        &merged.module,
+        &merged.resolution,
+        &checked.info,
+        &merged_foreign_targets,
+    ) {
         Ok(hir) => hir,
         Err(error) => {
             let mut diagnostics = warnings;
@@ -1189,6 +1670,7 @@ fn analyze_merged_project_graph(
                 sources,
                 verified: None,
                 protected_paths: protected_paths.clone(),
+                native_inputs: Vec::new(),
                 diagnostics,
                 internal: true,
             };
@@ -1196,8 +1678,19 @@ fn analyze_merged_project_graph(
     };
     let mut bundled_hirs = Vec::new();
     for prepared_module in prepared.iter().filter(|module| module.loaded.bundled) {
+        let PreparedBody::Source {
+            resolution,
+            info,
+            enum_keys,
+        } = &prepared_module.body
+        else {
+            continue;
+        };
         let mut module_external_targets: HashMap<SymbolId, SymbolId> = HashMap::new();
-        for external in prepared_module.resolution.external_functions() {
+        for external in resolution.external_functions() {
+            if is_native_module(&prepared, &external.module_path) {
+                continue;
+            }
             let base = module_base(&prepared, &bases, &external.module_path)
                 .expect("checked external module has a merged base");
             module_external_targets.insert(
@@ -1205,17 +1698,23 @@ fn analyze_merged_project_graph(
                 SymbolId::from_index(base + external.export_symbol.index()),
             );
         }
-        match lower_hir(
-            &prepared_module.loaded.parsed.module,
-            &prepared_module.resolution,
-            &prepared_module.info,
+        let module_foreign_targets = foreign_targets_for(resolution, &prepared);
+        let parsed_module = prepared_module
+            .loaded
+            .parsed()
+            .expect("source module body carries its parse result");
+        match yom_hir::lower_module_with_foreign(
+            &parsed_module.module,
+            resolution,
+            info,
+            &module_foreign_targets,
         ) {
             Ok(hir) => bundled_hirs.push(crate::modules::BundledHir {
                 path: prepared_module.loaded.path.clone(),
                 hir,
-                symbol_count: prepared_module.resolution.symbols().len()
-                    + prepared_module.info.synthetic_symbol_count(),
-                enum_keys: prepared_module.enum_keys.clone(),
+                symbol_count: resolution.symbols().len() + info.synthetic_symbol_count(),
+                enum_keys: enum_keys.clone(),
+                bindings: crate::modules::CollectionBindings::checked(info),
                 external_targets: module_external_targets,
             }),
             Err(error) => {
@@ -1225,6 +1724,7 @@ fn analyze_merged_project_graph(
                     sources,
                     verified: None,
                     protected_paths: protected_paths.clone(),
+                    native_inputs: Vec::new(),
                     diagnostics,
                     internal: true,
                 };
@@ -1232,12 +1732,13 @@ fn analyze_merged_project_graph(
         }
     }
     let entry_enum_keys = canonical_enum_keys(&checked.info);
-    let (mut merged_hir, merged_keys) = crate::modules::merge_hir_modules(
+    let (mut merged_hir, identities) = crate::modules::merge_hir_modules(
         hir,
         entry_total,
         &external_targets,
         bundled_hirs,
         &entry_enum_keys,
+        crate::modules::CollectionBindings::checked(&checked.info),
     );
     if let Err(error) = yom_hir::monomorphize(&mut merged_hir) {
         let internal = error.code == DiagnosticCode::INTERNAL_ERROR;
@@ -1247,6 +1748,7 @@ fn analyze_merged_project_graph(
             sources,
             verified: None,
             protected_paths: protected_paths.clone(),
+            native_inputs: Vec::new(),
             diagnostics,
             internal,
         };
@@ -1260,6 +1762,7 @@ fn analyze_merged_project_graph(
                 sources,
                 verified: None,
                 protected_paths: protected_paths.clone(),
+                native_inputs: Vec::new(),
                 diagnostics,
                 internal: true,
             };
@@ -1273,6 +1776,7 @@ fn analyze_merged_project_graph(
             sources,
             verified: None,
             protected_paths: protected_paths.clone(),
+            native_inputs: Vec::new(),
             diagnostics,
             internal: false,
         };
@@ -1285,34 +1789,20 @@ fn analyze_merged_project_graph(
             sources,
             verified: None,
             protected_paths: protected_paths.clone(),
+            native_inputs: Vec::new(),
             diagnostics,
             internal: false,
         };
     }
-    let verification = match host_grants(&prepared, &bases, merged_keys) {
-        Some(grants) => yom_mir::verify_module_with_env(&mir, &grants),
-        None => verify_module(&mir),
-    };
-    match verification {
-        Ok(verified) => Analysis {
-            sources,
-            verified: Some(verified),
-            protected_paths: protected_paths.clone(),
-            diagnostics: warnings,
-            internal: false,
-        },
-        Err(diagnostics) => {
-            let mut all = warnings;
-            all.extend(diagnostics);
-            Analysis {
-                sources,
-                verified: None,
-                protected_paths: protected_paths.clone(),
-                diagnostics: all,
-                internal: true,
-            }
-        }
-    }
+    finish_verified_analysis(
+        sources,
+        protected_paths,
+        warnings,
+        &prepared,
+        &bases,
+        identities,
+        &mir,
+    )
 }
 
 /// Runs `yom check`: loads `path`, lexes, parses, resolves, type-checks,
@@ -1329,7 +1819,12 @@ pub fn check_file(path: &Path) -> CheckOutcome {
 /// Runs `yom build`: checks `path`, emits a native object and links it with the
 /// minimal runtime archive into `output`. No artifact is produced on error.
 pub fn build_file(path: &Path, output: &Path) -> BuildOutcome {
-    let analysis = analyze_path(path);
+    finish_build(analyze_path(path), output)
+}
+
+/// Shared build tail: `build_file` forwards its analysis here so the
+/// driver-tail controls below consume the exact production suffix.
+fn finish_build(analysis: Analysis, output: &Path) -> BuildOutcome {
     if has_error_diagnostics(&analysis.diagnostics) {
         return BuildOutcome {
             diagnostics: analysis.diagnostics,
@@ -1368,12 +1863,14 @@ pub fn build_file(path: &Path, output: &Path) -> BuildOutcome {
             artifact: None,
         };
     }
-    match crate::linker::link_entry_for_source(
+    match crate::linker::link_entry_for_target_with_native(
         &analysis.sources,
         verified,
         EntryPoint::Main,
         output,
+        crate::target::DEFAULT_TARGET,
         &analysis.protected_paths,
+        &analysis.native_inputs,
     ) {
         Ok(()) => BuildOutcome {
             diagnostics: analysis.diagnostics.clone(),
@@ -1403,9 +1900,9 @@ pub fn build_file(path: &Path, output: &Path) -> BuildOutcome {
 /// `Ok(None)` when `output` is confirmed distinct from `source` (or
 /// confirmed absent after prospective resolution), and `Err(diagnostic)`
 /// with `E9002` when identity cannot be established. Only the confirmed
-/// cases may proceed to a build: a failed identity lookup — on Windows
+/// cases may proceed to a build: a failed identity lookup â€” on Windows
 /// a locked existing output, a source handle error, or indeterminate
-/// prospective resolution — is never permission to overwrite (ADR-026).
+/// prospective resolution â€” is never permission to overwrite (ADR-026).
 /// Unix keeps its established resolution semantics, which report only
 /// confirmed aliases here and leave other failures to later stages.
 pub(crate) fn output_alias_diagnostic(
@@ -1463,7 +1960,7 @@ fn identity_error_diagnostic(
         format!(
             "cannot verify that output path `{}` is distinct from source \
              file `{}`: {error}; refusing to risk overwriting the source \
-             — close any program holding these files open (for example \
+             â€” close any program holding these files open (for example \
              if the output is locked), check the paths, and retry",
             output.display(),
             source.display()
@@ -1861,7 +2358,13 @@ pub fn test_file(path: &Path, filter: Option<&str>) -> TestRunOutcome {
             report: None,
         };
     };
-    match crate::test_runner::run_tests(&analysis.sources, verified, filter) {
+    match crate::test_runner::run_tests(
+        &analysis.sources,
+        verified,
+        &analysis.protected_paths,
+        &analysis.native_inputs,
+        filter,
+    ) {
         Ok(report) => TestRunOutcome {
             diagnostics: analysis.diagnostics.clone(),
             sources: analysis.sources,
@@ -1895,118 +2398,68 @@ fn canonical_enum_keys(info: &TypeInfo) -> HashMap<SymbolId, CanonicalType> {
         .collect()
 }
 
-/// Extracts one exported signature in canonical form (ADR-020,
-/// widened by P3.40/ADR-027): primitive parameters, `Option[int]` /
-/// `Option[string]` parameters, and `Result[int, InputError]`
-/// parameters; returns are primitive, `Option[int]` /
-/// `Option[string]`, or a reviewed `Result[success, InputError]`
-/// (success primitive). ADR-029 also transports the four Copy OS
-/// enums, sealed owners and the reviewed OS result shapes. Bundled
-/// shape validation (catalog-identity keyed, in `modules.rs`)
-/// rejects such signatures with `E2024` before checking, so this is
-/// fail-closed defense for the trusted catalog only. Which module
-/// may use which shape is the validation layer's decision; this
-/// layer only guarantees the importer can materialize the shape
-/// with its own interners, keyed by semantic identity.
+/// ADR-044: compose only checked, portable value types. Sealed owners
+/// cannot enter through recursion, even inside an otherwise valid Result.
+fn result_component(ty: &CanonicalType) -> bool {
+    use CanonicalType as C;
+    match ty {
+        C::Primitive(p) => *p != Primitive::Void,
+        C::Nominal(_) | C::Os(_) | C::JsonError => true,
+        C::Array(element, _) => matches!(**element, C::Primitive(p) if p != Primitive::Void),
+        C::Option(inner) => result_component(inner),
+        C::Result(ok, err) => {
+            (matches!(**ok, C::Primitive(Primitive::Void)) || result_component(ok))
+                && result_component(err)
+        }
+        C::Arguments | C::ProcessOutput | C::Child | C::JsonValue => false,
+    }
+}
+
+fn source_signature_type(ty: &CanonicalType, is_return: bool) -> bool {
+    use CanonicalType as C;
+    use yom_types::OsEnum;
+
+    match ty {
+        C::Primitive(_)
+        | C::Os(_)
+        | C::Arguments
+        | C::ProcessOutput
+        | C::Child
+        | C::JsonValue
+        | C::JsonError => true,
+        C::Option(inner) => matches!(
+            **inner,
+            C::Primitive(Primitive::Int | Primitive::String) | C::Child
+        ),
+        // Owner exceptions apply only to the entire signature slot. Never
+        // recurse with these privileges or grant the corresponding host op.
+        C::Result(ok, err) => match (&**ok, &**err) {
+            (C::Child, C::Os(OsEnum::ProcessError)) | (C::JsonValue, C::JsonError) => true,
+            (C::Option(inner), C::JsonError) if matches!(**inner, C::JsonValue) => true,
+            (C::Arguments, C::Os(OsEnum::EnvError))
+            | (C::ProcessOutput, C::Os(OsEnum::ProcessError)) => is_return,
+            _ => result_component(ty),
+        },
+        C::Array(..) | C::Nominal(_) => false,
+    }
+}
+
+/// Bundled modules additionally pass exact catalog validation.
 fn canonical_external_signature(
     info: &FunctionInfo,
     exporter: &TypeInfo,
     span: SourceSpan,
 ) -> Option<ExternalFunctionInfo> {
-    fn is_option_int_or_string(canonical: &CanonicalType) -> bool {
-        matches!(
-            canonical,
-            CanonicalType::Option(payload)
-                if matches!(
-                    **payload,
-                    CanonicalType::Primitive(Primitive::Int | Primitive::String)
-                )
-        )
-    }
-    fn is_json_result_shape(success: &CanonicalType, error: &CanonicalType) -> bool {
-        matches!(error, CanonicalType::JsonError)
-            && (matches!(
-                success,
-                CanonicalType::JsonValue
-                    | CanonicalType::Primitive(
-                        Primitive::String | Primitive::Int | Primitive::Bool
-                    )
-            ) || matches!(
-                success,
-                CanonicalType::Option(inner) if matches!(**inner, CanonicalType::JsonValue)
-            ))
-    }
-    fn is_allowed_param(canonical: &CanonicalType) -> bool {
-        match canonical {
-            CanonicalType::Primitive(_)
-            | CanonicalType::Os(_)
-            | CanonicalType::Arguments
-            | CanonicalType::ProcessOutput
-            | CanonicalType::Child
-            | CanonicalType::JsonValue
-            | CanonicalType::JsonError => true,
-            CanonicalType::Option(inner) => {
-                is_option_int_or_string(canonical) || matches!(**inner, CanonicalType::Child)
-            }
-            CanonicalType::Result(success, error) => {
-                (matches!(**success, CanonicalType::Primitive(Primitive::Int))
-                    && matches!(**error, CanonicalType::InputError))
-                    || is_json_result_shape(success, error)
-                    || (matches!(**success, CanonicalType::Child)
-                        && matches!(**error, CanonicalType::Os(yom_types::OsEnum::ProcessError)))
-            }
-            _ => false,
-        }
-    }
     let mut params = Vec::with_capacity(info.params.len());
     for param in &info.params {
         let canonical = exporter.canonical_type_of(*param)?;
-        if !is_allowed_param(&canonical) {
+        if !source_signature_type(&canonical, false) {
             return None;
         }
         params.push(canonical);
     }
     let return_type = exporter.canonical_type_of(info.return_type)?;
-    let return_ok = match &return_type {
-        CanonicalType::Primitive(_)
-        | CanonicalType::Os(_)
-        | CanonicalType::Arguments
-        | CanonicalType::ProcessOutput
-        | CanonicalType::Child
-        | CanonicalType::JsonValue
-        | CanonicalType::JsonError => true,
-        CanonicalType::Option(inner) => {
-            is_option_int_or_string(&return_type) || matches!(**inner, CanonicalType::Child)
-        }
-        CanonicalType::Result(success, error) => match &**error {
-            CanonicalType::InputError => matches!(**success, CanonicalType::Primitive(_)),
-            CanonicalType::Os(yom_types::OsEnum::FileError) => matches!(
-                **success,
-                CanonicalType::Primitive(Primitive::String | Primitive::Void)
-            ),
-            CanonicalType::Os(yom_types::OsEnum::EnvError) => {
-                matches!(**success, CanonicalType::Arguments)
-                    || matches!(
-                        &**success,
-                        CanonicalType::Option(inner)
-                            if matches!(**inner, CanonicalType::Primitive(Primitive::String))
-                    )
-            }
-            CanonicalType::Os(yom_types::OsEnum::ProcessError) => {
-                matches!(
-                    **success,
-                    CanonicalType::ProcessOutput
-                        | CanonicalType::Child
-                        | CanonicalType::Primitive(Primitive::Int | Primitive::Void)
-                        | CanonicalType::Os(yom_types::OsEnum::Termination)
-                )
-            }
-            CanonicalType::JsonError => is_json_result_shape(success, error),
-            _ => false,
-        },
-        _ => false,
-    };
-    if !return_ok {
+    if !source_signature_type(&return_type, true) {
         return None;
     }
     Some(ExternalFunctionInfo {
@@ -2030,23 +2483,205 @@ mod collection_project_tests {
     use super::*;
     use yom_mir::{ExecutionOutcome, Interpreter};
 
-    #[test]
-    fn non_generic_collection_exports_run_in_interpreter() {
+    fn run_project(label: &str, library: Option<&str>, source: &str, expected: &str) {
         let root = std::env::temp_dir().join(format!(
-            "yom-collection-project-interpreter-{}",
+            "yom-collection-project-{label}-{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("lists/src")).unwrap();
-        fs::create_dir_all(root.join("app/src")).unwrap();
-        fs::write(
-            root.join("lists/yom.toml"),
-            "schema_version = 1\n\n[package]\nname = \"lists\"\nversion = \"0.1.0\"\nentry = \"src/lib.yom\"\n",
-        )
-        .unwrap();
-        fs::write(
-            root.join("lists/src/lib.yom"),
+        fs::create_dir_all(&root).unwrap();
+        let main = if let Some(library) = library {
+            fs::create_dir_all(root.join("lists/src")).unwrap();
+            fs::create_dir_all(root.join("app/src")).unwrap();
+            fs::write(
+                root.join("lists/yom.toml"),
+                "schema_version = 1\n\n[package]\nname = \"lists\"\nversion = \"0.1.0\"\nentry = \"src/lib.yom\"\n",
+            )
+            .unwrap();
+            fs::write(root.join("lists/src/lib.yom"), library).unwrap();
+            fs::write(
+                root.join("app/yom.toml"),
+                "schema_version = 1\n\n[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.yom\"\n\n[dependencies]\nlists = { path = \"../lists\" }\n",
+            )
+            .unwrap();
+            root.join("app/src/main.yom")
+        } else {
+            root.join("main.yom")
+        };
+        fs::write(&main, source).unwrap();
+        let analysis = analyze_path(&main);
+        assert!(!analysis.internal, "{:?}", analysis.diagnostics);
+        assert!(
+            !has_error_diagnostics(&analysis.diagnostics),
+            "{:?}",
+            analysis.diagnostics
+        );
+        let verified = analysis.verified.expect("verified MIR");
+        let result = Interpreter::new().run_main(&verified);
+        assert_eq!(result.outcome, ExecutionOutcome::Exited { code: 0 });
+        assert_eq!(result.stdout, expected);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn direct_signature_file_error_projects() {
+        let helper = "pub fn number() -> Result[int, FileError]:\n    return Result.Ok(3)\n";
+        let main = "fn main():
+    match number():
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(error):
+            assert false
+";
+        run_project("signature-local", None, &format!("{helper}\n{main}"), "3\n");
+        let app = format!(
+            "import lists\n\n{}",
+            main.replace("number()", "lists.number()")
+        );
+        run_project("signature-separate", Some(helper), &app, "3\n");
+        let merged = format!("{helper}\npub struct Size:\n    width: int\n");
+        run_project("signature-merged", Some(&merged), &app, "3\n");
+    }
+
+    #[test]
+    fn source_result_interpreter_applications() {
+        let relay = include_str!("../tests/support/relay.yom");
+        let exercise = include_str!("../tests/support/exercise.yom").replace("relay.", "lists.");
+        for (label, library) in [
+            ("results-separate", relay.to_owned()),
+            (
+                "results-merged",
+                format!("{relay}\npub struct Size:\n    width: int\n"),
+            ),
+        ] {
+            for (helper, expected) in [
+                ("exercise_results", "no\ntrue\n3\n0\n255\n128\n1\n7\n"),
+                ("exercise_composition", "9\n5\nb\n1\n"),
+            ] {
+                let main = format!("import lists\n\n{exercise}\nfn main():\n    {helper}()\n");
+                run_project(label, Some(&library), &main, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn aggregate_identity_standalone() {
+        run_project(
+            "aggregate-standalone",
+            None,
+            "struct Holder:
+    value: int
+fn main():
+    let h = Holder { value: 7 }
+    print(h.value)
+",
+            "7\n",
+        );
+    }
+
+    #[test]
+    fn aggregate_identity_separate_dependency() {
+        run_project(
+            "aggregate-separate",
+            Some("pub fn seven() -> int:\n    return 7\n"),
+            "import lists
+struct Holder:
+    value: int
+fn main():
+    let h = Holder { value: lists.seven() }
+    print(h.value)
+",
+            "7\n",
+        );
+    }
+
+    #[test]
+    fn aggregate_identity_merged_dependency() {
+        run_project(
+            "aggregate-merged",
+            Some("pub struct Item:\n    value: int\n"),
+            "import lists
+struct Holder:
+    inner: lists.Item
+fn main():
+    let item = lists.Item { value: 7 }
+    let h = Holder { inner: item }
+    print(h.inner.value)
+",
+            "7\n",
+        );
+    }
+
+    #[test]
+    fn collection_identity_separate_dependency() {
+        // No nominal declarations, generics or public collection types:
+        // the dependency's symbols must pass through separate HIR relocation.
+        run_project(
+            "separate",
+            Some(concat!(
+                "fn helper() -> int:\n",
+                "    var xs: List[int] = List[int]()\n",
+                "    xs.push(7)\n",
+                "    match xs.pop():\n",
+                "        case Option.Some(value):\n",
+                "            return value\n",
+                "        case Option.None:\n",
+                "            return 0\n",
+                "pub fn seven() -> int:\n",
+                "    return helper()\n",
+            )),
+            "import lists\nfn main():\n    print(lists.seven())\n",
+            "7\n",
+        );
+    }
+
+    #[test]
+    fn collection_identity_merged_nominal_payload() {
+        run_project(
+            "merged",
+            Some(concat!(
+                "pub struct Item:\n",
+                "    value: int\n",
+                "pub fn seven() -> int:\n",
+                "    var xs: List[Item] = List[Item]()\n",
+                "    xs.push(Item { value: 7 })\n",
+                "    match xs.pop():\n",
+                "        case Option.Some(item):\n",
+                "            return item.value\n",
+                "        case Option.None:\n",
+                "            return 0\n",
+            )),
+            "import lists\nfn main():\n    print(lists.seven())\n",
+            "7\n",
+        );
+    }
+
+    #[test]
+    fn collection_identity_standalone_nested_payload() {
+        run_project(
+            "nested",
+            None,
             concat!(
+                "fn main():\n",
+                "    var outer: List[List[int]] = List[List[int]]()\n",
+                "    var inner: List[int] = List[int]()\n",
+                "    inner.push(7)\n",
+                "    outer.push(move inner)\n",
+                "    match outer.pop():\n",
+                "        case Option.Some(value):\n",
+                "            print(value.len())\n",
+                "        case Option.None:\n",
+                "            print(0)\n",
+            ),
+            "1\n",
+        );
+    }
+
+    #[test]
+    fn non_generic_collection_exports_run_in_interpreter() {
+        run_project(
+            "exports",
+            Some(concat!(
                 "pub fn add_one(mut xs: List[int], value: int):\n",
                 "    xs.push(value)\n",
                 "pub fn first_int(xs: List[int]) -> int:\n",
@@ -2059,17 +2694,7 @@ mod collection_project_tests {
                 "    var xs: List[int] = List[int]()\n",
                 "    xs.push(9)\n",
                 "    return xs\n",
-            ),
-        )
-        .unwrap();
-        fs::write(
-            root.join("app/yom.toml"),
-            "schema_version = 1\n\n[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.yom\"\n\n[dependencies]\nlists = { path = \"../lists\" }\n",
-        )
-        .unwrap();
-        let main = root.join("app/src/main.yom");
-        fs::write(
-            &main,
+            )),
             concat!(
                 "import lists\n",
                 "fn main():\n",
@@ -2079,21 +2704,8 @@ mod collection_project_tests {
                 "    let other: List[int] = lists.make_list()\n",
                 "    print(lists.first_int(other))\n",
             ),
-        )
-        .unwrap();
-        let analysis = analyze_path(&main);
-        assert!(!analysis.internal, "{:?}", analysis.diagnostics);
-        assert!(
-            !analysis
-                .diagnostics
-                .iter()
-                .any(|d| d.severity == Severity::Error)
+            "7\n9\n",
         );
-        let verified = analysis.verified.expect("verified MIR");
-        let result = Interpreter::new().run_main(&verified);
-        assert_eq!(result.outcome, ExecutionOutcome::Exited { code: 0 });
-        assert_eq!(result.stdout, "7\n9\n");
-        let _ = fs::remove_dir_all(root);
     }
 }
 
@@ -2326,5 +2938,631 @@ mod tests {
         assert!(result.is_none(), "distinct files are confirmed distinct");
         let _ = fs::remove_file(&source);
         let _ = fs::remove_file(&distinct);
+    }
+}
+
+/// F03-02B driver-tail controls: synthetic grant mutations and a real
+/// descriptor-backed analysis both flow through the production
+/// `finish_verified_analysis` verification path. Synthetic success is
+/// verified only and is never linked; the real control stops at
+/// `analyze_path`, before linking or executing the placeholder object.
+#[cfg(test)]
+mod driver_signed_grant_tail {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use yom_mir::BasicBlock;
+    use yom_mir::CallTarget;
+    use yom_mir::ConstValue;
+    use yom_mir::ForeignSignature;
+    use yom_mir::Instruction;
+    use yom_mir::InstructionKind;
+    use yom_mir::LocalId;
+    use yom_mir::MirEnum;
+    use yom_mir::MirEnumField;
+    use yom_mir::MirFunction;
+    use yom_mir::MirLocal;
+    use yom_mir::MirModule;
+    use yom_mir::MirVariant;
+    use yom_mir::Operand;
+    use yom_mir::ParamMode;
+    use yom_mir::Terminator;
+    use yom_mir::TerminatorKind;
+    use yom_types::Layout;
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    const RESULT_SYMBOL: usize = 77;
+
+    const APP_MANIFEST: &str = concat!(
+        "schema_version = 1\n",
+        "\n",
+        "[package]\n",
+        "name = \"bytecount_app\"\n",
+        "version = \"0.1.0\"\n",
+        "entry = \"main.yom\"\n",
+        "\n",
+        "[dependencies]\n",
+        "bytecount = { path = \"../bytecount\" }\n",
+    );
+
+    const NATIVE_MANIFEST: &str = concat!(
+        "schema_version = 1\n",
+        "\n",
+        "[package]\n",
+        "name = \"bytecount\"\n",
+        "version = \"0.1.0\"\n",
+        "\n",
+        "[native]\n",
+        "descriptor = \"native.json\"\n",
+    );
+
+    const APP_SOURCE: &str = concat!(
+        "import bytecount\n",
+        "\n",
+        "fn main():\n",
+        "    match bytecount.count(\"abc\"):\n",
+        "        case Result.Ok(n):\n",
+        "            print(n)\n",
+        "        case Result.Err(error):\n",
+        "            print(error)\n",
+    );
+
+    fn span(start: usize, end: usize) -> SourceSpan {
+        SourceSpan::from_bounds(SourceId::from_index(0), start, end).expect("valid span")
+    }
+
+    fn target_span() -> SourceSpan {
+        span(10, 32)
+    }
+
+    fn call_span() -> SourceSpan {
+        span(40, 55)
+    }
+
+    fn local_id(index: usize) -> LocalId {
+        LocalId::from_index(index)
+    }
+
+    fn mir_local(ty: Type, name: &str, mutable: bool, is_param: bool) -> MirLocal {
+        MirLocal {
+            ty,
+            name: name.to_owned(),
+            span: Some(span(0, 1)),
+            mutable,
+            is_param,
+            is_borrowed: false,
+            param_mode: ParamMode::Read,
+        }
+    }
+
+    fn instruction(kind: InstructionKind, span: SourceSpan) -> Instruction {
+        Instruction { kind, span }
+    }
+
+    /// Test-only MIR matching `valid_call_module` in
+    /// `yom-mir/tests/foreign_calls.rs`: source 0, target `10..32`,
+    /// call `40..55`, one read `string` argument, and a
+    /// `Result[int, int]` destination.
+    fn valid_call_module() -> MirModule {
+        let origin = span(0, 1);
+        MirModule {
+            structs: Vec::new(),
+            enums: vec![MirEnum {
+                symbol: SymbolId::from_index(RESULT_SYMBOL),
+                name: "Result[int, int]".to_owned(),
+                variants: vec![
+                    MirVariant {
+                        name: "Ok".to_owned(),
+                        discriminant: 0,
+                        payload: vec![MirEnumField {
+                            ty: Type::int(),
+                            offset: 8,
+                        }],
+                    },
+                    MirVariant {
+                        name: "Err".to_owned(),
+                        discriminant: 1,
+                        payload: vec![MirEnumField {
+                            ty: Type::int(),
+                            offset: 8,
+                        }],
+                    },
+                ],
+                copyable: true,
+                payload_offset: 8,
+                layout: Layout { size: 16, align: 8 },
+            }],
+            functions: vec![MirFunction {
+                symbol: Some(SymbolId::from_index(0)),
+                name: "main".to_owned(),
+                params: vec![local_id(0)],
+                locals: vec![
+                    mir_local(Type::primitive(Primitive::String), "input", false, true),
+                    mir_local(
+                        Type::Enum(SymbolId::from_index(RESULT_SYMBOL)),
+                        "result",
+                        true,
+                        false,
+                    ),
+                    mir_local(Type::int(), "n", true, false),
+                ],
+                blocks: vec![BasicBlock {
+                    instructions: vec![
+                        instruction(
+                            InstructionKind::Const {
+                                dest: local_id(2),
+                                value: ConstValue::Int(1),
+                            },
+                            origin,
+                        ),
+                        instruction(
+                            InstructionKind::Borrow {
+                                arg_index: 0,
+                                local: local_id(0),
+                            },
+                            origin,
+                        ),
+                        instruction(
+                            InstructionKind::Call {
+                                dest: Some(local_id(1)),
+                                target: CallTarget::Foreign(target_span()),
+                                args: vec![Operand::Local(local_id(0))],
+                            },
+                            call_span(),
+                        ),
+                        instruction(
+                            InstructionKind::EndBorrow {
+                                arg_index: 0,
+                                local: local_id(0),
+                            },
+                            origin,
+                        ),
+                    ],
+                    terminator: Terminator {
+                        kind: TerminatorKind::Return { value: None },
+                        span: origin,
+                    },
+                    span: origin,
+                }],
+                return_type: Type::void(),
+                span: origin,
+                destruction_hook_for: None,
+                lexical_mut_loops: Vec::new(),
+            }],
+            tests: Vec::new(),
+        }
+    }
+
+    fn synthetic_package(
+        export_span: SourceSpan,
+        signature: ForeignSignature,
+    ) -> crate::native::NativePackage {
+        crate::native::NativePackage {
+            package: "bytecount".to_owned(),
+            artifact_file: PathBuf::from("lib/x.o"),
+            artifact_sha256: crate::native::sha256_hex(b"abc"),
+            artifact_kind: crate::native::NativeArtifactKind::Object,
+            system_libraries: Vec::new(),
+            exports: vec![crate::native::NativeExport {
+                signature,
+                name: "count".to_owned(),
+                symbol_span: export_span,
+            }],
+        }
+    }
+
+    fn synthetic_prepared(package: crate::native::NativePackage) -> PreparedModule {
+        PreparedModule {
+            loaded: crate::modules::LoadedModule {
+                path: vec!["bytecount".to_owned()],
+                identity: crate::modules::ModuleIdentity::Native(crate::modules::NativeIdentity {
+                    manifest: PathBuf::from("bytecount/yom.toml"),
+                    descriptor: PathBuf::from("bytecount/native.json"),
+                }),
+                body: crate::modules::LoadedBody::Native(package.clone()),
+                source_id: SourceId::from_index(0),
+                trusted_ops: &[],
+                bundled: false,
+            },
+            body: PreparedBody::Native(package),
+        }
+    }
+
+    /// The trusted merged-graph key for the synthetic
+    /// `Result[int, int]` destination, bound to `symbol`. Callers
+    /// pass the fixed canonical symbol for success and a wrong
+    /// symbol (or no key) for the negative controls; the expected
+    /// symbol is never read back from the synthetic MIR.
+    fn trusted_result_keys(symbol: usize) -> HashMap<CanonicalType, SymbolId> {
+        HashMap::from([(
+            CanonicalType::Result(
+                Box::new(CanonicalType::Primitive(Primitive::Int)),
+                Box::new(CanonicalType::Primitive(Primitive::Int)),
+            ),
+            SymbolId::from_index(symbol),
+        )])
+    }
+
+    /// Runs the fixed synthetic MIR through the real driver tail with
+    /// a single synthetic native prepared module. No warnings enter
+    /// the analysis and the MIR itself is never mutated.
+    fn synthetic_analysis(
+        export_span: SourceSpan,
+        signature: ForeignSignature,
+        merged_keys: HashMap<CanonicalType, SymbolId>,
+    ) -> Analysis {
+        let mir = valid_call_module();
+        let prepared = vec![synthetic_prepared(synthetic_package(
+            export_span,
+            signature,
+        ))];
+        finish_verified_analysis(
+            SourceMap::new(),
+            Vec::new(),
+            Vec::new(),
+            &prepared,
+            &HashMap::new(),
+            crate::modules::MergedIdentities {
+                enum_keys: merged_keys,
+                collections: Default::default(),
+                aggregates: Default::default(),
+                signatures: Default::default(),
+            },
+            &mir,
+        )
+    }
+
+    fn assert_only_e9000(diagnostics: &[Diagnostic], needle: &str) {
+        assert!(
+            !diagnostics.is_empty(),
+            "expected rejection containing {needle:?}"
+        );
+        for diagnostic in diagnostics {
+            assert_eq!(diagnostic.code, DiagnosticCode::INVALID_MIR);
+            assert_eq!(diagnostic.code.as_str(), "E9000");
+        }
+        assert!(
+            diagnostics.iter().any(|diagnostic| {
+                diagnostic.message.contains(needle) && diagnostic.span == Some(call_span())
+            }),
+            "expected a diagnostic containing {needle:?} at the call span, got {:?}",
+            diagnostics
+                .iter()
+                .map(|diagnostic| diagnostic.message.as_str())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "yom-driver-signed-grant-tail-{label}-{}-{counter}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("temp dir creates");
+            Self { path }
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn write_fixture(path: &Path, contents: &[u8]) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("fixture parent dir creates");
+        }
+        fs::write(path, contents).expect("fixture file writes");
+    }
+
+    fn assert_rejected_through_driver_tail(
+        label: &str,
+        export_span: SourceSpan,
+        signature: ForeignSignature,
+        merged_keys: HashMap<CanonicalType, SymbolId>,
+        needle: &str,
+    ) {
+        let temp = TempDir::new(label);
+        let output = temp.path.join("app");
+        let analysis = synthetic_analysis(export_span, signature, merged_keys);
+        assert!(
+            analysis.internal,
+            "rejected analysis must be internal: {:?}",
+            analysis.diagnostics
+        );
+        assert!(
+            analysis.verified.is_none(),
+            "rejected analysis must not verify"
+        );
+        assert!(
+            analysis.native_inputs.is_empty(),
+            "rejected analysis must expose no native inputs"
+        );
+        assert_only_e9000(&analysis.diagnostics, needle);
+        let expected = analysis.diagnostics.clone();
+
+        let outcome = finish_build(analysis, &output);
+        assert!(
+            outcome.internal,
+            "rejected build must be internal: {:?}",
+            outcome.diagnostics
+        );
+        assert_eq!(outcome.artifact, None);
+        assert!(
+            !output.exists(),
+            "rejected build must not create {}",
+            output.display()
+        );
+        assert_only_e9000(&outcome.diagnostics, needle);
+        assert_eq!(outcome.diagnostics, expected);
+    }
+
+    #[test]
+    fn collection_identity_conflict_preserves_warnings_and_blocks_emission() {
+        let symbol = SymbolId::from_index(1);
+        let string = Type::Primitive(Primitive::String);
+        let options = [(symbol, Type::int()), (symbol, string)];
+        let collections = yom_mir::CollectionFacts::from_pairs(options, []);
+        assert_identity_rejection(
+            collections,
+            Default::default(),
+            Default::default(),
+            "conflicting collection identity facts",
+        );
+    }
+
+    fn check(source: &str) -> yom_types::TypeInfo {
+        let mut sources = SourceMap::new();
+        let id = sources.add_file("holder.yom", source);
+        let lexed = lex(sources.file(id).unwrap());
+        let parsed = parse(&lexed.tokens);
+        let resolved = resolve_module(&parsed.module);
+        let checked = check_module(&parsed.module, &resolved.resolution);
+        assert!(checked.diagnostics.is_empty());
+        checked.info
+    }
+
+    #[test]
+    fn direct_signature_rejection_preserves_warnings_and_blocks_emission() {
+        use yom_mir::{SignatureFacts, SignatureRow};
+
+        let info = check("fn probe(x: int):\n    print(x)\n");
+        let symbol = valid_call_module().functions[0].symbol.unwrap();
+        let mut rows = SignatureRow::from_checked(&info);
+        rows[0].remap(&|_| symbol, &|_| {});
+        assert_identity_rejection(
+            Default::default(),
+            Default::default(),
+            SignatureFacts::from_rows(rows.clone()),
+            &format!(
+                "internal compiler error: invalid MIR: function signature mismatch for symbol {symbol}"
+            ),
+        );
+        let other = check("fn probe(x: bool):\n    print(x)\n");
+        let mut conflict = SignatureRow::from_checked(&other);
+        conflict[0].remap(&|_| symbol, &|_| {});
+        rows.extend(conflict);
+        assert_identity_rejection(
+            Default::default(),
+            Default::default(),
+            SignatureFacts::from_rows(rows),
+            "conflicting function signature facts",
+        );
+    }
+
+    #[test]
+    fn aggregate_identity_rejection_preserves_warnings_and_blocks_emission() {
+        let info = check("struct Holder:\n    value: int\n");
+        let symbol = info.struct_by_name("Holder").unwrap().symbol;
+        assert_identity_rejection(
+            Default::default(),
+            yom_mir::AggregateFacts::from_checked(&info),
+            Default::default(),
+            &format!(
+                "internal compiler error: invalid MIR: aggregate identity mismatch for struct symbol {symbol} (`Holder`)"
+            ),
+        );
+        let other = check("struct Holder:\n    value: string\n");
+        let mut conflict = yom_mir::AggregateRow::from_checked(&other);
+        conflict[0].remap(&|_| symbol, &|_| {});
+        conflict.extend(yom_mir::AggregateRow::from_checked(&info));
+        assert_identity_rejection(
+            Default::default(),
+            yom_mir::AggregateFacts::from_rows(conflict),
+            Default::default(),
+            "conflicting aggregate identity facts",
+        );
+    }
+
+    fn assert_identity_rejection(
+        collections: yom_mir::CollectionFacts,
+        aggregates: yom_mir::AggregateFacts,
+        signatures: yom_mir::SignatureFacts,
+        expected: &str,
+    ) {
+        let signature = ForeignSignature::signed(&[Primitive::String]).unwrap();
+        let package = synthetic_package(target_span(), signature);
+        let warning = Diagnostic::warning(DiagnosticCode::new("W0001"), "prior warning");
+        let analysis = finish_verified_analysis(
+            SourceMap::new(),
+            Vec::new(),
+            vec![warning.clone()],
+            &[synthetic_prepared(package)],
+            &HashMap::new(),
+            crate::modules::MergedIdentities {
+                enum_keys: trusted_result_keys(RESULT_SYMBOL),
+                collections,
+                aggregates,
+                signatures,
+            },
+            &valid_call_module(),
+        );
+        assert!(analysis.internal);
+        assert!(analysis.verified.is_none());
+        assert!(analysis.native_inputs.is_empty());
+        assert_eq!(analysis.diagnostics.len(), 2);
+        assert_eq!(analysis.diagnostics[0], warning);
+        let error = &analysis.diagnostics[1];
+        assert_eq!(error.code, DiagnosticCode::INVALID_MIR);
+        assert_eq!(error.span, None);
+        assert_eq!(error.message, expected);
+        let temp = TempDir::new("identity-rejection");
+        let output = temp.path.join("app");
+        let outcome = finish_build(analysis, &output);
+        assert!(outcome.internal);
+        assert_eq!(outcome.artifact, None);
+        assert!(!output.exists());
+    }
+
+    #[test]
+    fn synthetic_signed_grant_success_is_verified_without_linking() {
+        let signature = ForeignSignature::signed(&[Primitive::String]).unwrap();
+        let analysis =
+            synthetic_analysis(target_span(), signature, trusted_result_keys(RESULT_SYMBOL));
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "synthetic success diagnostics: {:?}",
+            analysis.diagnostics
+        );
+        assert!(!analysis.internal);
+        let verified = analysis
+            .verified
+            .as_ref()
+            .expect("synthetic grant verifies");
+        assert_eq!(verified.foreign_signature(target_span()), Some(signature));
+        assert_eq!(analysis.native_inputs.len(), 1);
+        assert_eq!(analysis.native_inputs[0].package, "bytecount");
+        // Never link synthetic success: this analysis is dropped here
+        // without entering `finish_build`.
+    }
+
+    #[test]
+    fn span_mutation_f1_rejected_through_driver_tail() {
+        let signature = ForeignSignature::signed(&[Primitive::String]).unwrap();
+        assert_rejected_through_driver_tail(
+            "span",
+            span(500, 510),
+            signature,
+            trusted_result_keys(RESULT_SYMBOL),
+            "ungranted foreign",
+        );
+    }
+
+    #[test]
+    fn signature_mutation_f2_rejected_through_driver_tail() {
+        let signature = ForeignSignature::signed(&[Primitive::String, Primitive::Int]).unwrap();
+        assert_rejected_through_driver_tail(
+            "signature",
+            target_span(),
+            signature,
+            trusted_result_keys(RESULT_SYMBOL),
+            "foreign call expects",
+        );
+    }
+
+    #[test]
+    fn missing_merged_result_key_rejected_through_driver_tail() {
+        let signature = ForeignSignature::signed(&[Primitive::String]).unwrap();
+        assert_rejected_through_driver_tail(
+            "missing-result-key",
+            target_span(),
+            signature,
+            HashMap::new(),
+            "foreign call destination",
+        );
+    }
+
+    #[test]
+    fn wrong_merged_result_key_rejected_through_driver_tail() {
+        let signature = ForeignSignature::signed(&[Primitive::String]).unwrap();
+        assert_rejected_through_driver_tail(
+            "wrong-result-key",
+            target_span(),
+            signature,
+            trusted_result_keys(78),
+            "foreign call destination",
+        );
+    }
+
+    fn host_target() -> &'static str {
+        if cfg!(windows) {
+            "x86_64-pc-windows-msvc"
+        } else if cfg!(target_os = "linux") {
+            "x86_64-unknown-linux-gnu"
+        } else {
+            panic!("native package tests support only Windows MSVC and Linux GNU x86_64")
+        }
+    }
+
+    fn artifact_relative() -> &'static str {
+        if cfg!(windows) {
+            "lib/x.obj"
+        } else {
+            "lib/x.o"
+        }
+    }
+
+    /// Separate descriptor-validation control (never mixed with the
+    /// synthetic mutations above): a real schema 2 `bytecount`
+    /// package on disk flows through `analyze_path` only. The
+    /// placeholder object is not linked or executed.
+    #[test]
+    fn real_analyze_path_schema2_bytecount_success_without_linking() {
+        let root = TempDir::new("real");
+        let app_dir = root.path.join("bytecount-app");
+        let package_dir = root.path.join("bytecount");
+        let artifact_relative = artifact_relative();
+        let digest = crate::native::sha256_hex(b"abc");
+
+        write_fixture(&app_dir.join("yom.toml"), APP_MANIFEST.as_bytes());
+        write_fixture(&package_dir.join("yom.toml"), NATIVE_MANIFEST.as_bytes());
+        write_fixture(&app_dir.join("main.yom"), APP_SOURCE.as_bytes());
+        let artifact_path = package_dir.join(artifact_relative);
+        write_fixture(&artifact_path, b"abc");
+
+        let mut descriptor = String::new();
+        descriptor.push_str("{\n");
+        descriptor.push_str("  \"schema\": 2,\n");
+        descriptor.push_str("  \"package\": \"bytecount\",\n");
+        descriptor.push_str("  \"abi_major\": 1,\n");
+        descriptor.push_str(&format!("  \"target\": \"{}\",\n", host_target()));
+        descriptor.push_str("  \"artifact\": {\n");
+        descriptor.push_str(&format!("    \"path\": \"{artifact_relative}\",\n"));
+        descriptor.push_str(&format!("    \"sha256\": \"{digest}\"\n"));
+        descriptor.push_str("  },\n");
+        descriptor.push_str("  \"exports\": {\n");
+        descriptor.push_str("    \"count\": {\n");
+        descriptor.push_str("      \"symbol\": \"yni_bytecount_v1_count\",\n");
+        descriptor.push_str("      \"profile\": [\"string\"]\n");
+        descriptor.push_str("    }\n");
+        descriptor.push_str("  }\n");
+        descriptor.push_str("}\n");
+        write_fixture(&package_dir.join("native.json"), descriptor.as_bytes());
+
+        let analysis = analyze_path(&app_dir.join("main.yom"));
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "real analysis diagnostics: {:?}",
+            analysis.diagnostics
+        );
+        assert!(!analysis.internal);
+        assert!(analysis.verified.is_some(), "real analysis must verify");
+        assert_eq!(analysis.native_inputs.len(), 1);
+        let input = &analysis.native_inputs[0];
+        assert_eq!(input.package, "bytecount");
+        let expected_path = fs::canonicalize(&artifact_path).expect("path canonicalizes");
+        assert_eq!(input.path, expected_path);
+        assert_eq!(input.sha256, digest);
+        assert_eq!(input.kind, crate::native::NativeArtifactKind::Object);
+        assert!(input.system_libraries.is_empty());
+        // `root` drops here and removes the temporary fixture tree.
     }
 }

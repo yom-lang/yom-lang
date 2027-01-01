@@ -1,0 +1,16 @@
+{
+  "id":"F06-02A","phase":4,"required_phase_gate":"P3","status":"completed","owner":"Lead","review_required":true,
+  "acceptance":"Independent individual and combined ACCEPT f055a1a, no blockers. Overlap, modeled growth and scripted failure traces only, not OS qualification.",
+  "validation":"f055a1a: 25 cases and 7 controls passed on Linux; combined gates and CI in foundation/reference-wave.md.",
+  "implementation":"b608bc108f3123faa322a86394c6fc3e9474132c joined in 3bcaafdb36de88ddbc5473848b24c52b951af59b on accepted verifier 33ceeb9.",
+  "design_review":"Individual and combined ACCEPT at 38630da with append/reserve controls. P3 and dependencies confirmed.",
+  "title":"Executable overlapping byte copy and injected binary file controls (06b/c)",
+  "focused":"Clean 3bcaafd YomYNI01 --no-sync 20270101T042356Z-3a36c362a143 passed 25 reference cases and 7 mutation controls.",
+  "dependencies":["F01-01","F06-01","INT-02"],
+  "contract":"foundation/reference-wave.md is binding for base, isolation, gates, scope, validation, rollback and reporting. Parent F06.md steps 2/3 fixture portion only.",
+  "allowed_files":["native-lab/foundation/cases/F06/bulk_io.py"],
+  "growth_controls":"Append 0102 + 03 -> 010203, reserve 3 additional at length 2 accepts without changing contents. Append or reserve one at modeled maximum length fails without allocation or mutation. No growth factor or exact capacity policy.",
+  "fixtures":["Copy within 00010203 using (src,dst,count): (0,1,3)->00000102, (1,0,3)->01020303, (0,0,4) and (4,4,0) unchanged. Negative each argument separately, (2,0,3), (0,2,3), (1,1,2^63-1) reject unchanged. Model reserve growth at signed 64-bit max and max+1 with no huge allocation; no reserve on overflow.","Scripted fake binary handles: read with limit 3 for empty, 00ff80 split 1+2 then EOF, 00ff8001 over limit; negative limit before open. Write 00ff80 with progress 1+2. Inject open failure both directions, read error after one byte, write error after one byte and zero write progress. EOF is not a read error. Record exact ordered attempts, bytes, outcome and close events. One close per acquired handle, none on open failure. No published partial reads, no false write success or promise of rollback of written prefix."],
+  "acceptance_criteria":["Compare independent explicit expected bytes and event traces. Reject missing/extra/duplicate case, corrupt overlap result, false success and missing or double close. No real OS fault injection, production limit selection or public error mapping. Preserve F06-01 unchanged."],
+  "validation_commands":["rbuild python3 -O native-lab/foundation/cases/F06/bulk_io.py"]
+}

@@ -3,13 +3,14 @@
 
 mod common;
 
-use common::lower_source;
+use common::{lower_source, lower_source_with_facts};
 use yom_diagnostics::DiagnosticCode;
 use yom_hir::CallTarget;
 use yom_mir::{
     BasicBlock, BlockLexicalMutLoops, Instruction, InstructionKind, IterMode, IterSourceKind,
     LexicalMutLoopBinding, LocalId, MirEnum, MirEnumField, MirField, MirFunction, MirLocal,
     MirModule, MirStruct, MirVariant, ParamMode, Terminator, TerminatorKind, verify_module,
+    verify_module_with_facts,
 };
 use yom_resolve::SymbolId;
 use yom_source::{SourceId, SourceSpan};
@@ -253,7 +254,7 @@ fn list_module(instructions: Vec<Instruction>) -> MirModule {
 
 #[test]
 fn lowered_iteration_mir_verifies() {
-    let module = lower_source(concat!(
+    let (module, facts) = lower_source_with_facts(concat!(
         "struct Counter:\n",
         "    n: int\n",
         "impl Iterator[int] for Counter:\n",
@@ -289,7 +290,8 @@ fn lowered_iteration_mir_verifies() {
         "    for x in move c:\n",
         "        print(x)\n",
     ));
-    let verified = verify_module(&module).expect("valid lowered iteration verifies");
+    let verified = verify_module_with_facts(&module, None, &Default::default(), &facts)
+        .expect("valid lowered iteration verifies");
     let has_next = verified.module().functions.iter().any(|function| {
         function.blocks.iter().any(|block| {
             block

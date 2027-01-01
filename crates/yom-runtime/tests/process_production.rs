@@ -135,6 +135,9 @@ void *yom_arguments_new(int64_t line, int64_t column);
 void yom_arguments_append(void *arguments, char *value, int64_t line,
                           int64_t column);
 void yom_arguments_drop(void *arguments);
+void yom_string_drop(char *text);
+int32_t yom_process_run_string(const char *, const void *, void **);
+int32_t yom_process_spawn_string(const char *, const void *, void **);
 char *yom_string_new(const char *data, uint64_t len, int64_t line,
                      int64_t column);
 void *yom_buffer_new(int64_t line, int64_t column);
@@ -1617,8 +1620,22 @@ static int run_main(int argc, char **argv) {
         return 3;
     }
     if (strcmp(argv[1], "nul") == 0) {
-        (void)yom_string_new("a\0b", 3, 1, 1);
-        return 0;
+        void *arguments = yom_arguments_new(1, 1);
+        void *output = NULL;
+        yom_arguments_append(arguments, yom_string_new("a\0b", 3, 1, 1), 1, 1);
+        int32_t status = yom_process_run(self_path, arguments, &output);
+        yom_arguments_drop(arguments);
+        if (status != 1 || output != NULL) return 11;
+#if defined(_MSC_VER)
+        const char path[] = "C:\\missing-yom-probe.exe\0suffix";
+#else
+        const char path[] = "/missing-yom-probe\0suffix";
+#endif
+        char *exe = yom_string_new(path, sizeof(path) - 1, 1, 1);
+        if (yom_process_run_string(exe, NULL, &output) != 0 || output ||
+            yom_process_spawn_string(exe, NULL, &output) != 0 || output) return 12;
+        yom_string_drop(exe);
+        return yom_live_allocations() != 0;
     }
     if (strcmp(argv[1], "echo") == 0) {
         return section_echo(self_path);
@@ -1745,8 +1762,7 @@ fn process_run_inherits_cwd_and_environment() {
 #[test]
 fn native_string_boundary_rejects_embedded_nul_before_spawn() {
     let output = run_probe("nul", "nul", None, false);
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("embedded NUL"));
+    assert_probe_success("nul", &output);
 }
 
 #[test]

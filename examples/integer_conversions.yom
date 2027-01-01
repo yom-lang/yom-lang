@@ -1,0 +1,12 @@
+import std.convert
+
+fn main():
+    let byte: u8 = 255
+    let number = convert.to_int(byte)
+    print(number)
+
+    match convert.try_u8(number):
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(error):
+            print("Out of range")

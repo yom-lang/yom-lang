@@ -139,6 +139,15 @@
     },
     {
       "id": 4,
+      "parallel_workstreams": [
+        {
+          "name": "Native integration",
+          "plan": "planning/native-integration.md",
+          "suborders": ["NI-01", "NI-02", "NI-03", "NI-04"],
+          "required_phase_gate": "P3",
+          "blocks_phase_exit": false
+        }
+      ],
       "name": "Developer experience, shared memory and generics",
       "exit_gate": "Reviewed DX.01–07 with clean Windows and Linux editor installations and usability baseline. Generic collections, weak invalidation, RC overflow and race stress tests; cycles documented. Contract gate: Reject stronger preconditions and unproved weakening.",
       "tasks": [

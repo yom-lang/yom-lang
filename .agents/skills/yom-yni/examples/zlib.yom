@@ -1,0 +1,37 @@
+import zlib
+
+fn remaining(size: int) -> int:
+    requires size >= 0
+    requires size <= 65536
+    ensures result == 65536 - size
+    return 65536 - size
+
+fn round_trip():
+    let data = buffer_new()
+    buffer_push(data, 255)
+    buffer_push(data, 0)
+    buffer_push(data, 128)
+    match zlib.compress(data):
+        case Result.Ok(packed):
+            match zlib.decompress(packed):
+                case Result.Ok(decoded):
+                    assert buffer_len(decoded) == 3
+                    assert buffer_get(decoded, 0) == 255
+                    assert buffer_get(decoded, 1) == 0
+                    assert buffer_get(decoded, 2) == 128
+                    assert remaining(buffer_len(decoded)) == 65533
+                case Result.Err(code):
+                    assert false
+        case Result.Err(code):
+            assert false
+    match zlib.decompress(data):
+        case Result.Ok(decoded):
+            assert false
+        case Result.Err(code):
+            assert code == 1
+
+fn main():
+    let base = live_allocations()
+    round_trip()
+    assert live_allocations() == base
+    print("zlib passed")

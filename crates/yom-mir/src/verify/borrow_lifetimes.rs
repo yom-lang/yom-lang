@@ -241,6 +241,7 @@ fn instruction_uses(kind: &InstructionKind) -> Vec<(LocalId, &'static str)> {
         }
         InstructionKind::Clone { source, .. } => operand_uses(source, "clone source"),
         InstructionKind::Unary { operand, .. } => operand_uses(operand, "unary operand"),
+        InstructionKind::Convert { operand, .. } => vec![(*operand, "conversion operand")],
         InstructionKind::Binary { lhs, rhs, .. } => {
             let mut uses = operand_uses(lhs, "binary left operand");
             uses.extend(operand_uses(rhs, "binary right operand"));

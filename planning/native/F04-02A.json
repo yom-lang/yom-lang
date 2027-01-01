@@ -1,0 +1,15 @@
+{
+  "id":"F04-02A","phase":4,"required_phase_gate":"P3","status":"completed","owner":"Lead","review_required":true,
+  "acceptance":"Independent individual and combined ACCEPT f055a1a, no blockers. All 100 ordered pairs and decimal-only expectations. No D1-D12 adoption.",
+  "validation":"f055a1a: 3103 cases and 6 controls passed on Linux; combined gates and CI in foundation/reference-wave.md.",
+  "implementation":"06a9ba086a4e2f092546108dcc4c995268097ef0 joined in 3bcaafdb36de88ddbc5473848b24c52b951af59b on accepted verifier 33ceeb9.",
+  "design_review":"Individual and combined ACCEPT at 38630da after decimal-only expectations and five distinct byte cases clarified. P3 and dependencies confirmed.",
+  "title":"Executable integer range and boundary oracle (04a)",
+  "focused":"Clean 3bcaafd YomYNI01 20270101T042312Z-784bbe9d3fab passed 3103 vectors, 41 total/59 checked pairs, 6 mutation controls.",
+  "dependencies":["F01-01","F04-01","INT-02"],
+  "contract":"foundation/reference-wave.md is binding for base, isolation, gates, scope, validation, rollback and reporting. Parent F04.md step 1 and oracle portion of step 2 only.",
+  "allowed_files":["native-lab/foundation/cases/F04/check.py"],
+  "fixtures":["Explicit independent decimal interval table per conversions.md for i8/i16/i32/i64/int/u8/u16/u32/u64/usize on the proposed 64-bit targets. Enumerate all 100 ordered pairs including identity and distinct int/i64, usize/u64. Report 41 total and 59 checked. For each pair test sorted unique source endpoints, -1/0/1, destination min/max and each +/-1 within source; all 0..255 for every u8 source. IDs S:T:decimal. Exact outcome unchanged mathematical integer or OutOfRange, never truncate. Include 255/256/-1 int to u8 and byte sequence 00017f80ff to int."],
+  "acceptance_criteria":["Use conversions.md section 5 type order and ascending values. Decimal arbitrary-precision comparisons alone supply expected Ok(decimal string) or Err(OutOfRange). No fixed-width casts or packing. Cross-check independently with signed/width rules and integer magnitude bit lengths for representability; byte example denotes only the five u8:int values, not a PNG run. Reject missing pair, duplicate case, extra case, flipped classification and wrapped 256->0. No floats, adopted width policy, signatures or conversion implementation."],
+  "validation_commands":["rbuild python3 -O native-lab/foundation/cases/F04/check.py"]
+}

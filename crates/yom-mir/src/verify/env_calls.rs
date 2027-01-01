@@ -25,10 +25,7 @@ use std::collections::{HashMap, HashSet};
 
 use yom_resolve::SymbolId;
 use yom_source::SourceSpan;
-use yom_types::{
-    CanonicalType, EnvOp, INPUT_ERROR_VARIANTS, Layout, OsEnum, Primitive, Type, align_up,
-    slot_layout,
-};
+use yom_types::{CanonicalType, EnvOp, Layout, OsEnum, Primitive, Type, align_up, slot_layout};
 
 use crate::ir::{MirEnum, ParamMode};
 
@@ -362,7 +359,7 @@ fn materialize(canonical: &CanonicalType, grants: Option<&EnvGrants>) -> Option<
         CanonicalType::ProcessOutput => Some(Type::ProcessOutput),
         CanonicalType::Child => Some(Type::Child),
         CanonicalType::JsonValue => Some(Type::JsonValue),
-        CanonicalType::InputError
+        CanonicalType::Nominal(_)
         | CanonicalType::Os(_)
         | CanonicalType::JsonError
         | CanonicalType::Option(_)
@@ -435,7 +432,8 @@ fn expected_variants(
         })
     };
     match canonical {
-        CanonicalType::InputError => Ok(INPUT_ERROR_VARIANTS
+        CanonicalType::Nominal(kind) => Ok(kind
+            .variants()
             .iter()
             .enumerate()
             .map(|(tag, name)| ExpectedVariant {
@@ -559,7 +557,7 @@ fn canonical_copyable(canonical: &CanonicalType) -> bool {
             primitive,
             Primitive::String | Primitive::Buffer | Primitive::Void
         ),
-        CanonicalType::InputError | CanonicalType::Os(_) | CanonicalType::JsonError => true,
+        CanonicalType::Nominal(_) | CanonicalType::Os(_) | CanonicalType::JsonError => true,
         CanonicalType::Arguments
         | CanonicalType::ProcessOutput
         | CanonicalType::Child
@@ -579,7 +577,7 @@ fn canonical_copyable(canonical: &CanonicalType) -> bool {
 /// in first-mention order without duplicates.
 fn collect_enum_canonicals(canonical: &CanonicalType, into: &mut Vec<CanonicalType>) {
     match canonical {
-        CanonicalType::InputError
+        CanonicalType::Nominal(_)
         | CanonicalType::Os(_)
         | CanonicalType::JsonError
         | CanonicalType::Option(_)

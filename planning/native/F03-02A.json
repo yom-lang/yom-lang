@@ -1,0 +1,18 @@
+{
+  "id":"F03-02A","title":"Pin typed foreign grant rejection and overlapping mutable marker rejection","phase":4,"required_phase_gate":"P3","status":"completed","dependencies":["F01-01","F02-01","F02-01A"],"base":"f14aece","alpha":"68b6226","owner":"Lead","review_required":true,
+  "acceptance":"Testing passed; independent review confirmed bounded controls; Lead accepts. YomYNI01 workspace check 20261231T100043Z-05d530fc36a5 passed. 9be99957a7a2ced1aa23138490371e596d902f78 https://github.com/yom-lang/yom-lang/actions/runs/52944353318 passed Linux 163918118920 and Windows 163918119296.",
+  "handoff":"YomYNI01 foreign_calls 20261231T100010Z-7aad954fdccf passed 9, manual benchmark ignored; fmt 20261231T095936Z-a196859fa850.",
+  "review":"Independent implementation ACCEPT 9be9995. Verifier-only signed controls and structural marker rejection.",
+  "benchmark":"9be99957a7a2ced1aa23138490371e596d902f78 https://github.com/yom-lang/yom-lang/actions/runs/52944353341 collector controls Linux 163918119275 and Windows 163918119433 passed. LEGACY-VERIFIER-1 Linux 163918118894 and Windows 163918119365 completed: median paired candidate/baseline ratios for 100/1000/10000 calls 0.966/0.965/0.962 and 1.051/0.830/0.846 respectively. Descriptive only; no PAIRED21 verdict.",
+  "evidence":["Independent interface ACCEPT cd46f8d; ready then dispatched to Lead."],
+  "specifications":["planning/native/foundation/execution.md","planning/native/foundation/identity.md","planning/native/foundation/identity-alpha-delta.md","docs/ADR-036.md"],
+  "scope":["03b verifier-only controls for the current all-read foreign ABI. Exercise the actual typed grant path, isolating wrong identity, wrong signature and overlapping mutable markers."],
+  "allowed_files":["crates/yom-mir/tests/foreign_calls.rs"],
+  "out_of_scope":["No verifier or descriptor changes, new mutable ABI, driver injection, artifact or integrated G1 claims. If a mutation verifies, stop and report."],
+  "inputs":["foreign_calls.rs valid_call_module, call_module, target_span, expect_e9000 and multiple_string_borrows_end_in_reverse_order_after_a_scalar_call; verify.rs structural marker validation."],
+  "fixtures":["New test signed_grant_identity_and_arity_are_independent: valid_call_module with ForeignGrants::typed at target_span and signed([String]) verifies and returns exactly that signature. Keep MIR fixed. F1 replace only grant key with span(500,510): expect_e9000 ungranted foreign. F2 restore key and replace only signature with signed([String,Int]): expect_e9000 foreign call expects.","In existing multiple_string_borrows_end_in_reverse_order_after_a_scalar_call after successful read/read verification and before existing swap, clone valid module and change only instruction 3 to BorrowMut {arg_index:1,local:lid(0)}. Same local remains read-borrowed at position 0. Require expect_e9000 with 'borrow markers before call do not match the callee signature'. Preserve reversed EndBorrow negative control on original."],
+  "deliverables":["Tests requiring Err, all E9000 and matching message via existing helper. Distinguish structural marker rejection from exclusive alias analysis."],
+  "acceptance_criteria":["All foreign_calls tests and remote workspace gate pass. Both hosts pass ni-compiler.yml. Independent implementation review required."],
+  "validation_commands":["rbuild cargo test --locked -p yom-mir --test foreign_calls","rbuild --profile check","ni-compiler.yml Linux and Windows"],
+  "rollback":"Revert only these controls and reopen 03b signed grant and marker evidence."
+}

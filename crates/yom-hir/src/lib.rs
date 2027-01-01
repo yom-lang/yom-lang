@@ -17,7 +17,7 @@ pub use yom_ast::{AssignOp, BinaryOp, ContractKind, ParamMode, ReceiverMode, Una
 mod lower;
 mod monomorphize;
 
-pub use lower::lower_module;
+pub use lower::{lower_module, lower_module_with_foreign};
 pub use monomorphize::monomorphize;
 
 /// An import declaration preserved for later module phases.
@@ -53,6 +53,13 @@ pub struct TemplateBlock {
 /// An operand which may still depend on a formal type.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TemplateValue {
+    /// Fixed conversion and result, with a possibly substituted operand.
+    Convert(
+        SourceSpan,
+        yom_types::IntegerConversion,
+        Type,
+        Box<TemplateValue>,
+    ),
     /// Formal by declaration index, at the indicated use site.
     Parameter(usize, SourceSpan),
     /// Substitution-dependent binding by declaration index.
@@ -629,8 +636,16 @@ pub struct HirExpr {
 /// The direct call target of a HIR call expression.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallTarget {
+    /// A concrete integer pair. Lowered to a dedicated MIR instruction.
+    Convert(yom_types::IntegerConversion),
     /// A module function or flattened method by resolved symbol.
     Function(SymbolId),
+    /// A validated native-package export (ADR-034): the span is the
+    /// compiler-private virtual symbol span whose source text is the
+    /// provider's exact C symbol. Only driver-constructed grants may
+    /// let this reach verification/codegen; ordinary lowering never
+    /// produces it.
+    Foreign(SourceSpan),
     /// The `print` builtin.
     Print,
     /// Deep-copy builtin `clone(x)`.

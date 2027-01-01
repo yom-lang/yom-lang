@@ -1,22 +1,31 @@
 # Yom: start here
 
-**YNI coordination ledger:** Alpha and YNI share the separate checkout
+**Unified lead:** The owner designated the current YNI lead to coordinate
+Alpha 5 and YNI priorities, assignments, integration and owner reporting.
+Alpha confirmed the handoff (YNI-036 / A5-017 / YNI-037); future Alpha
+dispatch routes through this lead. Preserve checkout ownership and
+unrelated local edits, and never copy dirty files between workspaces.
+`447d002` is the qualified shared compiler baseline, not Alpha adoption
+by itself: adoption still requires the INT-03 candidate below to pass
+validation of its exact revision and independent review.
+
+**Coordination ledger:** Alpha and YNI share the separate checkout
 `../Yom-coordination` on `coordination/alpha5-yni` (locate with
 `git worktree list`). At session start, handoffs and milestones — before
-overlapping edits — read `README.md`, `alpha5.md` and `yni.md` there. Append
-only to `alpha5.md` with an `A5-###` entry (date, recipient, kind
-`INFO`/`HELP`/`BLOCKER`/`PIN`/`ANSWER`/`CLOSE`, affected SHA/files, evidence
-and exact next action); commit only `alpha5.md` and push that coordination
-branch. Never edit `yni.md`, reset, force-push or use the other lead's
-workspace. For `HELP`, `BLOCKER`, `PIN` and a requested `ANSWER`, send one
-queued OpenCode notice using the README command with the shared ignored
-`sessions.local.json` and the same deterministic message ID; never publish
-session IDs, poll, create sessions or notify for `ACK`/`CLOSE`/`INFO` or an
-unprompted `ANSWER`. Record delivery admission or failure in `alpha5.md`.
-Alpha owns `dx/alpha5` and its working tree; YNI owns `ni/yni`, descriptors,
-grants and an isolated disposable candidate using `YomYNI01` only. Keep
-workspaces separate and never copy dirty Alpha files. The ledger authorizes
-no merge, phase gate or release; owner approval remains explicit.
+overlapping edits — read `README.md`, `alpha5.md` and `yni.md` there.
+Append only to your own log (`alpha5.md` as `A5-###` for Alpha, `yni.md`
+for YNI) with date, recipient, kind
+`INFO`/`HELP`/`BLOCKER`/`PIN`/`ANSWER`/`CLOSE`, affected SHA/files,
+evidence and exact next action; commit and push only that log on the
+coordination branch. Never edit the other lead's log, reset, force-push
+or use the other lead's workspace. For `HELP`, `BLOCKER`, `PIN` and a
+requested `ANSWER`, send one queued OpenCode notice using the README
+command with the shared ignored `sessions.local.json` and the same
+deterministic message ID; never publish session IDs, poll, create
+sessions or notify for `ACK`/`CLOSE`/`INFO` or an unprompted `ANSWER`.
+Record delivery admission or failure in your log. The ledger is never
+merged into a development branch and authorizes no merge, phase gate or
+release; owner approval remains explicit.
 
 **Alpha 5:** Owner approved [ADR-032](../docs/ADR-032.md) at `f9a1f4c`.
 [P4.01](phase-04/P4.01.json) generic declaration parsing independently accepted
@@ -64,8 +73,9 @@ Final gate (`20261231T113848Z-ba5f1caca850`), focused release
 (`20261231T113848Z-5e4c52c6c9c8`) and
 [Windows/Linux native conformance](https://github.com/yom-lang/yom-lang/actions/runs/52957844923)
 (Linux 163963137218, Windows 163963137586, comparison 163969360473) passed.
-The joint Alpha/YNI integration proposal is agreed in `A5-004`/`YNI-007` and
-closed as `A5-005`; the protocol PIN will follow.
+The joint Alpha/YNI integration proposal was agreed in `A5-004`/`YNI-007`
+and closed as `A5-005` (protocol pin `81ebe5b`); adoption of the later
+shared baseline is the separate INT-03 order below.
 **Stage 5 collections:** [P4.14](phase-04/P4.14.json) and
 [P4.15](phase-04/P4.15.json) implementation is at `72a9c36` under
 [ADR-040](../docs/ADR-040.md): compiler-known generic `List[T]`, `Map[K, V]`
@@ -143,6 +153,37 @@ rules are covered by 44 driver trait tests and 12 project transport tests.
 Final gate and focused release passed; Windows/Linux native conformance
 passed in https://github.com/yom-lang/yom-lang/actions/runs/52919039670
 (Linux 163834455384, Windows 163834455052, comparison 163838398512).
+
+**INT-03 unification (in progress; not yet qualified or adopted):** Owner
+approved [INT-03](native/INT-03.json) before F06, with new library
+integrations paused. The candidate on `dx/alpha5-int03` has Alpha
+`82e3188` (Stage 7 `fdd4a07`, Stage 6 `cb6af3e`) as first parent and the
+qualified shared baseline `447d002` as second parent: the exact `447d002`
+tree plus the Stage 7 task-manager overlay from `82e3188`, its
+`pipeline.rs` `cfg(test)` acceptance module, and the union of
+`planning/native/**` records from `447d002` and `ni/yni` at `d9d7a4e9`
+(no deletions). [INT-01](native/INT-01.json),
+[INT-02](native/INT-02.json), [F02-03B](native/F02-03B.json) and
+[F04-04A](native/F04-04A.json) are the accepted dependencies in that
+record; the declaration-key adoption in `ed065f7` still needs its
+separate assessment (A5-012/YNI-017) in the integration review.
+[F05-04A](native/F05-04A.json) is included as isolated-acceptance
+metadata only (`2117f6f`): its compiler delta is not in this candidate
+and G1 still gates landing or shared availability. [EH-01](native/EH-01.json)
+comparison corrections accepted at `9476363` are included as
+[ERROR_HANDLING_COMPARISON.accepted.md](../docs/ERROR_HANDLING_COMPARISON.accepted.md);
+EH-02–04 remain unapproved, shorter error-handling syntax is deferred,
+and `match`/`?` are unchanged. `std.convert` (`to_int`/`try_u8`) is in
+the `447d002` baseline; broader G1/D12 coverage and the private binary
+runtime landing remain gated, and structured native returns still
+require F06/F08 and an approved wire contract. Fast-forwarding
+`dx/alpha5` still requires in-order validation of the exact candidate,
+dual-host CI and independent review; no P4 gate, release or F06
+implementation is approved by INT-03. Owner rules retained: remove
+arbitrary restrictions at their source with general type, ownership
+and capability rules (keeping safety checks and contracts), and
+deliver features end to end through imports, diagnostics, execution,
+examples and both-host qualification, reporting blocked joins explicitly.
 
 **Windows first:** use this workstation's native VS Code, ordinary PowerShell
 and per-user `%LOCALAPPDATA%\Programs\Yom\bin\yom.exe` layout as the reference

@@ -7,8 +7,8 @@ use common::lower_source;
 use yom_diagnostics::DiagnosticCode;
 use yom_mir::{
     BasicBlock, CallTarget, ConstValue, ExecutionOutcome, Instruction, InstructionKind,
-    Interpreter, LocalId, MirField, MirFunction, MirLocal, MirModule, MirStruct, Operand,
-    Terminator, TerminatorKind, verify_module,
+    Interpreter, LocalId, MirEnum, MirEnumField, MirField, MirFunction, MirLocal, MirModule,
+    MirStruct, MirVariant, Operand, Terminator, TerminatorKind, verify_module,
 };
 use yom_resolve::SymbolId;
 use yom_source::{SourceId, SourceSpan};
@@ -442,6 +442,35 @@ fn struct_field(name: &str, ty: Type, offset: usize) -> MirField {
     }
 }
 
+/// Builds an acyclic chain `S0 -> S1 -> ... -> S{count-1} -> int`.
+///
+/// Each struct has a single `next` field at offset 0 with an 8/8 layout and
+/// `copyable: true`; the final struct's field is the `int` leaf. Callers can
+/// mutate the returned module to derive cyclic variants of the same chain.
+fn nominal_chain_module(count: usize) -> MirModule {
+    assert!(count > 0, "chain needs at least the leaf struct");
+    metadata_module(
+        (0..count)
+            .map(|index| {
+                let next = if index + 1 < count {
+                    Type::Struct(SymbolId::from_index(index + 1))
+                } else {
+                    Type::int()
+                };
+                MirStruct {
+                    symbol: SymbolId::from_index(index),
+                    name: format!("S{index}"),
+                    fields: vec![struct_field("next", next, 0)],
+                    copyable: true,
+                    layout: Layout { size: 8, align: 8 },
+                    destruction_hook: None,
+                    collection: None,
+                }
+            })
+            .collect(),
+    )
+}
+
 #[test]
 fn lowering_uses_physical_handle_slot_offsets_for_struct_metadata() {
     let module = lower_source(concat!(
@@ -589,4 +618,140 @@ fn verifier_rejects_invalid_physical_struct_metadata() {
         collection: None,
     }]);
     expect_invalid(&misaligned, "is not aligned");
+}
+
+#[test]
+fn nominal_graph_deep_chain() {
+    let module = nominal_chain_module(8192);
+    verify_module(&module).expect("8192-deep nominal chain verifies");
+}
+
+#[test]
+fn nominal_graph_deep_cycle() {
+    let mut module = nominal_chain_module(8192);
+    let last = module.structs.len() - 1;
+    module.structs[last].fields[0].ty = Type::Struct(SymbolId::from_index(0));
+    for structure in &mut module.structs {
+        structure.copyable = false;
+    }
+    let diagnostics = verify_module(&module).expect_err("cyclic chain yields no VerifiedMir");
+    assert_eq!(diagnostics.len(), 1, "diagnostics: {diagnostics:?}");
+    let diagnostic = &diagnostics[0];
+    assert_eq!(diagnostic.code, DiagnosticCode::INVALID_MIR);
+    assert!(diagnostic.span.is_none(), "diagnostic: {diagnostic:?}");
+    assert!(
+        diagnostic
+            .message
+            .contains("struct `S8191` has a recursive by-value field cycle involving `S0`"),
+        "diagnostic: {diagnostic:?}"
+    );
+}
+
+/// Builds 32 levels of paired references to one shared next struct:
+/// `S0`..`S30` each hold two fields at offsets 0 and 8 naming the same
+/// next struct, and the terminal level holds an `int` pair. A naive
+/// per-path walk re-expands the shared successor at every level.
+fn nominal_shared_module() -> MirModule {
+    metadata_module(
+        (0..32)
+            .map(|level| {
+                let (left, right) = if level + 1 < 32 {
+                    let next = Type::Struct(SymbolId::from_index(level + 1));
+                    (next, next)
+                } else {
+                    (Type::int(), Type::int())
+                };
+                MirStruct {
+                    symbol: SymbolId::from_index(level),
+                    name: format!("S{level}"),
+                    fields: vec![
+                        struct_field("left", left, 0),
+                        struct_field("right", right, 8),
+                    ],
+                    copyable: true,
+                    layout: Layout { size: 16, align: 8 },
+                    destruction_hook: None,
+                    collection: None,
+                }
+            })
+            .collect(),
+    )
+}
+
+#[test]
+fn nominal_graph_shared() {
+    let module = nominal_shared_module();
+    verify_module(&module).expect("shared nominal graph verifies");
+    let mut forged = module;
+    forged.structs[0].copyable = false;
+    expect_invalid(
+        &forged,
+        "struct `S0` copyable false does not match computed copyability true",
+    );
+}
+
+/// Builds `Root -> Wrap(enum array payload) -> [Leaf; 2] -> leaf` with
+/// consistent stored copyable bits for the given leaf type.
+fn nominal_mixed_module(leaf_ty: Type, leaf_copyable: bool) -> MirModule {
+    let root = SymbolId::from_index(0);
+    let leaf = SymbolId::from_index(1);
+    let wrap = SymbolId::from_index(2);
+    MirModule {
+        structs: vec![
+            MirStruct {
+                symbol: root,
+                name: "Root".to_owned(),
+                fields: vec![struct_field("payload", Type::Enum(wrap), 0)],
+                copyable: leaf_copyable,
+                layout: Layout { size: 8, align: 8 },
+                destruction_hook: None,
+                collection: None,
+            },
+            MirStruct {
+                symbol: leaf,
+                name: "Leaf".to_owned(),
+                fields: vec![struct_field("value", leaf_ty, 0)],
+                copyable: leaf_copyable,
+                layout: Layout { size: 8, align: 8 },
+                destruction_hook: None,
+                collection: None,
+            },
+        ],
+        enums: vec![MirEnum {
+            symbol: wrap,
+            name: "Wrap".to_owned(),
+            variants: vec![MirVariant {
+                name: "Wrap".to_owned(),
+                discriminant: 0,
+                payload: vec![MirEnumField {
+                    ty: Type::Array {
+                        element: ArrayElement::Struct(leaf),
+                        length: 2,
+                    },
+                    offset: 8,
+                }],
+            }],
+            copyable: leaf_copyable,
+            payload_offset: 8,
+            layout: Layout { size: 16, align: 8 },
+        }],
+        functions: Vec::new(),
+        tests: Vec::new(),
+    }
+}
+
+#[test]
+fn nominal_graph_mixed() {
+    let copy_module = nominal_mixed_module(Type::int(), true);
+    verify_module(&copy_module).expect("Copy mixed nominal chain verifies");
+    let string_module = nominal_mixed_module(Type::primitive(Primitive::String), false);
+    verify_module(&string_module).expect("non-Copy string-leaf mixed chain verifies");
+    // Forge only the root bit of the consistent non-Copy module; the
+    // verifier recomputes copyability and reports the exact reason.
+    let mut forged = string_module;
+    forged.structs[0].copyable = true;
+    expect_invalid(
+        &forged,
+        "struct `Root` copyable true does not match computed copyability false",
+    );
 }
