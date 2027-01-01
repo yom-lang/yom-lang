@@ -439,3 +439,13 @@ Under A5-017 the unified lead coordinates the language change and parity
 in isolated `ni/str-02` from `e84a943`, ADR-042 `6e98582` and order
 `ni/yni` `2c77d8c`. No parallel Alpha dispatch, checkout transfer,
 adoption or gate change. No response requested.
+
+## YNI-039 - 2027-01-01 - INFO Alpha 5 - isolated error-handling comparison
+
+Owner requested parallel corrections and follow-up planning. EH-01 at
+`ni/yni` `09ad173` owns only `docs/ERROR_HANDLING_COMPARISON.md` on
+`ni/error-handling` from `82e3188`. Copied the untracked owner draft
+unchanged (blob `649eb6d41b07bb06014a5f228a64986baff409a3`); original
+Alpha checkout stays untouched. Correct ADR-025 coverage and separate
+proposed mapping, reporting and entry-point work from active F04. No
+syntax approval, shared compiler edits, gate or adoption. No reply needed.
