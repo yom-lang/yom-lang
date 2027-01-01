@@ -1,5 +1,5 @@
 {
-  "id":"EH-01","phase":4,"required_phase_gate":"P3","status":"ready","owner":"Lead","review_required":true,
+  "id":"EH-01","phase":4,"required_phase_gate":"P3","status":"in_progress","owner":"Lead","review_required":true,
   "design_acceptance":"Independent ACCEPT at 4135a7c; B1/B2 resolved. P3 approved, all five dependencies completed, owner input hash reconfirmed.",
   "title":"Correct the Yom/Go comparison and coordinate error-handling follow-ups",
   "authorization":"Owner explicitly approved a coordinated workstream, starting with EH-01. Separate supplemental order; no roadmap count, gate change, semantic adoption or reopening of P3 tasks.",
