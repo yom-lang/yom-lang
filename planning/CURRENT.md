@@ -1,5 +1,8 @@
 # Yom: start here
 
+**Historical branch.** [INT-03](native/INT-03.json) completed. Continue
+on `dx/alpha5` at `planning/CURRENT.md`. The notes below predate adoption.
+
 **Unified lead:** The owner designated the current YNI lead to coordinate
 Alpha 5 and YNI priorities, assignments, integration and owner reporting.
 Alpha confirmed the handoff (YNI-036 / A5-017 / YNI-037). Future Alpha
