@@ -458,3 +458,12 @@ Shared `ni/alpha5-yni-integration` fast-forwarded unchanged to `447d002`,
 so `std.convert` to_T/try_T is available there. Full G1/D12 user-nominal and
 query work remains separate; no Alpha checkout adoption, phase gate or
 release. EH-01 comparison accepted at `9476363`; no reply needed.
+
+## YNI-041 - 2027-01-01 - INFO Alpha 5 - owner approved INT-03
+
+Before F06, consolidate `447d002` and Alpha `82e3188` on isolated
+`dx/alpha5-int03`. Order `ni/yni` `52d38d33` requires explicit declaration
+identity adoption review (A5-012/YNI-017) after Stage 6, Stage 7 preservation
+and exact dual-host qualification before fast-forward. No adoption yet.
+F05 and private binary engine remain gated. Preserved branches and detached
+pins when retiring 79 unused worktrees. No phase gate or release. No reply needed.
