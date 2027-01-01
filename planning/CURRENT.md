@@ -9,6 +9,12 @@ accepted at `fdd4a07`; preserve checkout ownership and unrelated local edits.
 compiler baseline, not Alpha adoption. Review and owner gates still apply.
 
 **Native priority on `ni/yni`:** New integrations paused for foundation work.
+**Owner compiler design rule:** Remove arbitrary restrictions at their
+source. Prefer general type, ownership and capability rules over lists
+of permitted shapes, libraries or spellings. Demonstrate reuse with a
+different valid case and retain negative controls for unsafe cases.
+Keep actual safety checks and contracts; identify the invariant behind
+any remaining restriction and propose an ADR for semantic changes.
 **Owner delivery rule:** Implement features end to end. Internal orders
 are checkpoints, not delivered features. Carry each through its prerequisites,
 ordinary Yom imports, diagnostics, ownership and contract checks, execution,
@@ -21,6 +27,10 @@ Owner prioritizes integer conversions, binary I/O and byte operations,
 and structured C/Rust returns. Owner explicitly approved F04 D1-D12:
 64-bit `usize` on current x64 targets and synthesized declarations from
 one catalog. ADR-043 on `ni/integer-catalog` at `58a2315`; no float or ABI approval.
+Owner approved general source results (ADR-044 `d86a65b`, `ni/source-results`),
+superseding ADR-029/039 source result lists, not host permissions.
+[F02-05A](native/F02-05A.json) pairs application-level source package
+calls and independent MIR result verification for design review.
 [F04-03A](native/F04-03A.json) integer catalog is testing. Five debug
 tests and focused Clippy passed; `834ba38` fixed the assertion wrap
 and passed formatting and five release tests. Combined qualification pending.
