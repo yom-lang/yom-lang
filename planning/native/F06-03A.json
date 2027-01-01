@@ -1,5 +1,6 @@
 {
-  "id":"F06-03A","phase":4,"required_phase_gate":"P3","status":"review","owner":"Lead","review_required":true,
+  "id":"F06-03A","phase":4,"required_phase_gate":"P3","status":"completed","owner":"Lead","review_required":true,
+  "acceptance":"Independent individual and combined ACCEPT 0253ac3, no blockers. Confirmed bounded reads, host transfer loops, cleanup and text compatibility. Private only; isolated pending G1. Optional unreachable defensive branch tests deferred.",
   "ci":"0253ac38796e826cbeb15ee6b3c17b169629d04a https://github.com/yom-lang/yom-lang/actions/runs/53102974633 passed Linux 164439865863 Windows 164439866129 comparison 164445093049. binary_io_private confirmed debug and release on both hosts. Main-only 164439867295 skipped.",
   "implementation":"9a5a459e187e7f3abefb7ceb1796a45f8a6044a5 three authorized files, private bounded loops, host and scripted probes. Joint candidate 0253ac38796e826cbeb15ee6b3c17b169629d04a with 834ba38.",
   "design_review":"Independent ACCEPT e6fe500 and combined isolation with F04-03A d2271db, no blockers. P3 approved and five dependencies completed. Qualify together on isolated ni/g2-private, separate and combined verdicts.",

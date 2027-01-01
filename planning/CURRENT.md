@@ -30,11 +30,11 @@ one catalog. ADR-043 on `ni/integer-catalog` at `58a2315`; no float or ABI appro
 Owner approved general source results (ADR-044 `d86a65b`, `ni/source-results`),
 superseding ADR-029/039 source result lists, not host permissions.
 [F02-05A](native/F02-05A.json) pairs application-level source package
-calls and independent MIR result verification. Design findings B1-B4
-on JSON fixtures, unused exports, nested types and sealed owners clarified for re-review.
+calls and independent MIR result verification. Ready after design acceptance
+at `3940dbe` resolving B1-B4.
 [F04-03A](native/F04-03A.json) integer catalog `834ba38` and
 [F06-03A](native/F06-03A.json) private bounded binary transfers `9a5a459`
-are in joint review at `0253ac3` on `ni/g2-private`. All nine remote jobs
+were independently accepted individually and together at `0253ac3` on `ni/g2-private`. All nine remote jobs
 passed including 2,213 workspace tests. [Dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/53102974633)
 and comparison passed, both named tests confirmed in debug and release
 on both hosts. No shared landing before G1;
@@ -61,7 +61,7 @@ debug/release string parity and 3,103/25/21 new reference cases). Dual-host
 CI and comparison passed. Independent review accepted all four individually
 and together. Reference cases are not public runtime adoption.
 Owner authorized six parallel workstreams with balanced agent allocation.
-Thirty-eight bounded foundation assignments completed, not thirty-eight capabilities. STR-02 is separate.
+Forty bounded foundation assignments completed, not forty capabilities. STR-02 is separate.
 [F03-05A](native/F03-05A.json) independently accepted at `33ceeb9` on
 the `e84a943` baseline. Replaced recursive MIR metadata walks for
 Copy, resource and Child containment and cycle checks. Test-only `f1f03cb`
