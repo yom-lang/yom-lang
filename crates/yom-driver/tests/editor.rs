@@ -401,6 +401,37 @@ fn canonical(path: &Path) -> PathBuf {
 }
 
 #[test]
+fn g1_identity_workspace_imported_struct_field() {
+    let app = "import arithmetic
+fn main():
+    var size = arithmetic.make()
+    print(size.width)
+";
+    let lib = "pub struct Size:
+    width: int
+pub fn make() -> Size:
+    return Size { width: 7 }
+";
+    let fixture = write_workspace("g1-size", app, lib);
+    let documents = vec![(fixture.app_main(), app.to_owned(), 1)];
+    let roots = vec![fixture.app.clone(), fixture.lib.clone()];
+    let local = analyze_workspace(&roots, &documents, 0, cursor_after(app, "print(si"))
+        .expect("local query");
+    let field = analyze_workspace(&roots, &documents, 0, cursor_after(app, "size.wi"))
+        .expect("field query");
+    fixture.cleanup();
+    assert!(
+        local.analysis.diagnostics.is_empty(),
+        "{:?}",
+        local.analysis.diagnostics
+    );
+    // Baseline: the project checks, but query facts lack the imported type and field.
+    assert_eq!(local.analysis.hover.as_deref(), Some("size"));
+    assert_eq!(field.analysis.hover, None);
+    assert_eq!(field.definition, None);
+}
+
+#[test]
 fn workspace_exporter_overlay_attributes_definition_hover_and_signature() {
     let app_text = concat!(
         "# app \u{96ea}\n",

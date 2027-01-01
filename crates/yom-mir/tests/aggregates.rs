@@ -77,6 +77,36 @@ fn signatures(module: &MirModule, info: &TypeInfo) -> SignatureFacts {
 }
 
 #[test]
+fn g1_identity_unused_method_parameter() {
+    let (mut module, info) = lower(
+        "struct A:
+    value: int
+struct B:
+    value: int
+struct Holder:
+    value: int
+    fn inspect(self, x: A) -> int:
+        return 7
+",
+    );
+    verify_module(&module).unwrap();
+    let facts = signatures(&module, &info);
+    let a = &module.structs[0];
+    let b = &module.structs[1];
+    assert_ne!(a.symbol, b.symbol);
+    assert_eq!(a.layout, b.layout);
+    let [inspect] = module.functions.as_mut_slice() else {
+        panic!("expected only Holder.inspect");
+    };
+    assert_eq!(inspect.params.len(), 2);
+    let x = &mut inspect.locals[inspect.params[1].index()];
+    assert_eq!(x.ty, Type::Struct(a.symbol));
+    x.ty = Type::Struct(b.symbol);
+    verify_module(&module).expect("structural checks cannot distinguish the unused formal");
+    signed(&module, &facts).expect("baseline: ordinary methods lack checked signature rows");
+}
+
+#[test]
 fn direct_signature_same_layout() {
     let (original, info) = lower(
         "struct A:
