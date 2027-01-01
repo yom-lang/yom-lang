@@ -12,7 +12,8 @@ compiler baseline, not Alpha adoption. Review and owner gates still apply.
 Owner deferred shorter error-handling syntax. Keep `match` and `?` unchanged.
 Owner approved a separate [EH-01](native/EH-01.json) comparison and
 follow-up design workstream in `ni/error-handling` from Alpha `82e3188`.
-Document-only scope under design review; no overlapping compiler edits.
+Document-only scope: guarded contract fixture and reproducible checks
+clarified for re-review. No overlapping compiler edits or primary-lane delay.
 **Owner compiler design rule:** Remove arbitrary restrictions at their
 source. Prefer general type, ownership and capability rules over lists
 of permitted shapes, libraries or spellings. Demonstrate reuse with a
