@@ -390,7 +390,10 @@ fn classify_live_place(
 ) -> Option<(LiveRoot, Vec<(SymbolId, usize)>)> {
     match &expr.kind {
         HirExprKind::Local(symbol) => {
-            if let Some(index) = param_symbols.iter().position(|candidate| candidate == symbol) {
+            if let Some(index) = param_symbols
+                .iter()
+                .position(|candidate| candidate == symbol)
+            {
                 Some((LiveRoot::Param(index), Vec::new()))
             } else if result_symbol == Some(*symbol) {
                 Some((LiveRoot::Result, Vec::new()))
@@ -640,8 +643,7 @@ impl<'a> FunctionAnalysis<'a> {
             .iter()
             .enumerate()
             .filter(|(index, block)| {
-                matches!(block.terminator.kind, TerminatorKind::Return { .. })
-                    && reachable[*index]
+                matches!(block.terminator.kind, TerminatorKind::Return { .. }) && reachable[*index]
             })
             .map(|(index, _)| index)
             .collect();
@@ -908,9 +910,12 @@ fn trace_may_alias(
                             continue;
                         };
                         let mut branch_visited = visited.clone();
-                        if let Some((position, mut fields)) =
-                            follow(analysis, arg_local, (def_block, def_index), &mut branch_visited)
-                        {
+                        if let Some((position, mut fields)) = follow(
+                            analysis,
+                            arg_local,
+                            (def_block, def_index),
+                            &mut branch_visited,
+                        ) {
                             fields.extend(fields_reversed.iter().rev().copied());
                             return Some((position, fields));
                         }
@@ -927,10 +932,7 @@ fn trace_may_alias(
 
 /// Whether `traced` names the capture parameter itself or a
 /// prefix object of the trusted capture place.
-fn is_place_prefix(
-    traced: &(usize, Vec<(SymbolId, usize)>),
-    row: &CaptureRow,
-) -> bool {
+fn is_place_prefix(traced: &(usize, Vec<(SymbolId, usize)>), row: &CaptureRow) -> bool {
     traced.0 == row.param_index
         && row
             .fields
@@ -955,8 +957,7 @@ fn call_mutates_entry(
     pos: (usize, usize),
 ) -> bool {
     let aliases_prefix = |local: LocalId| {
-        trace_may_alias(analysis, local, pos)
-            .is_some_and(|traced| is_place_prefix(&traced, row))
+        trace_may_alias(analysis, local, pos).is_some_and(|traced| is_place_prefix(&traced, row))
     };
     match target {
         CallTarget::BufferLen | CallTarget::StringLen => false,
@@ -964,19 +965,12 @@ fn call_mutates_entry(
             trace_may_alias(analysis, local, pos)
                 .is_some_and(|traced| traced.0 == row.param_index && traced.1 == row.fields)
         }),
-        CallTarget::Env(op) => op
-            .modes()
-            .iter()
-            .zip(args.iter())
-            .any(|(mode, arg)| {
-                *mode != ParamMode::Read
-                    && operand_local(arg).is_some_and(|local| aliases_prefix(local))
-            }),
+        CallTarget::Env(op) => op.modes().iter().zip(args.iter()).any(|(mode, arg)| {
+            *mode != ParamMode::Read
+                && operand_local(arg).is_some_and(|local| aliases_prefix(local))
+        }),
         CallTarget::Collection {
-            op,
-            copy_a,
-            copy_b,
-            ..
+            op, copy_a, copy_b, ..
         } => op
             .modes_with(*copy_a, *copy_b)
             .iter()
@@ -1340,8 +1334,7 @@ fn verify_capture(analysis: &FunctionAnalysis<'_>, row: &CaptureRow, verifier: &
     // exit), any use keeps the obligation — the postcondition
     // never runs either way.
     let any_reachable_exit = function.blocks.iter().enumerate().any(|(index, block)| {
-        matches!(block.terminator.kind, TerminatorKind::Return { .. })
-            && analysis.reachable[index]
+        matches!(block.terminator.kind, TerminatorKind::Return { .. }) && analysis.reachable[index]
     });
     let has_live_use = uses.iter().any(|use_position| {
         analysis.reachable[use_position.0]
@@ -1434,11 +1427,7 @@ fn trace_live_place(
     }
 }
 
-fn verify_guard(
-    analysis: &FunctionAnalysis<'_>,
-    row: &GuardRow,
-    verifier: &mut Verifier,
-) {
+fn verify_guard(analysis: &FunctionAnalysis<'_>, row: &GuardRow, verifier: &mut Verifier) {
     let function = analysis.function;
     // The dispatch for this clause, exactly once at its span.
     let mut dispatches = Vec::new();
@@ -1717,15 +1706,10 @@ fn verify_guard(
         if let Some((root, fields)) = &occurrence.place {
             let place_ok = call_args.len() == 1
                 && operand_local(&call_args[0]).is_some_and(|arg_local| {
-                    trace_live_place(
-                        analysis,
-                        arg_local,
-                        (call_block, call_index),
-                        result_local,
-                    )
-                    .is_some_and(|(traced_root, traced_fields)| {
-                        traced_root == *root && traced_fields == *fields
-                    })
+                    trace_live_place(analysis, arg_local, (call_block, call_index), result_local)
+                        .is_some_and(|(traced_root, traced_fields)| {
+                            traced_root == *root && traced_fields == *fields
+                        })
                 });
             if !place_ok {
                 guard_fail(
