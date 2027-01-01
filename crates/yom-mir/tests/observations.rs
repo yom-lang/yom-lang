@@ -1642,3 +1642,202 @@ fn observation_live_index_retarget_is_rejected() {
     assert!(retargeted, "index load present");
     expect_rejected(&mir, &facts, "observation clause");
 }
+
+const MUTATED_FIELD_SOURCE: &str = concat!(
+    "struct Holder:\n",
+    "    text: string\n",
+    "    n: int\n",
+    "fn f(mut p: Holder) -> Result[int, int]:\n",
+    "    ensures Result.Ok: string_len(p.text) == 2\n",
+    "    ensures Result.Err: string_len(p.text) == 0\n",
+    "    p.text = \"ab\"\n",
+    "    return Result.Ok(0)\n",
+);
+
+#[test]
+fn observation_live_field_after_body_mutation_verifies() {
+    // The exit load reads the current field (written in the
+    // body): the chain walker must not traverse body stores
+    // into the parameter.
+    let (mir, facts) = lower_factored(MUTATED_FIELD_SOURCE);
+    verify_module(&mir).expect("structurally verifies without facts");
+    verify_facts(&mir, &facts).expect("verifies with observation facts (mutated field)");
+}
+
+const MUTATED_ARRAY_SOURCE: &str = concat!(
+    "fn f(mut arr: [string; 2]) -> Result[int, int]:\n",
+    "    ensures Result.Ok: string_len(arr[0]) == 2\n",
+    "    ensures Result.Err: string_len(arr[0]) == 0\n",
+    "    arr[0] = \"ab\"\n",
+    "    return Result.Ok(0)\n",
+);
+
+#[test]
+fn observation_live_element_after_body_mutation_verifies() {
+    let (mir, facts) = lower_factored(MUTATED_ARRAY_SOURCE);
+    verify_module(&mir).expect("structurally verifies without facts");
+    verify_facts(&mir, &facts).expect("verifies with observation facts (mutated element)");
+}
+
+const DYNARR_SOURCE: &str = concat!(
+    "fn g(i: int, mut b: buffer) -> int:\n",
+    "    ensures [old(buffer_len(b)), 0][i] == 2\n",
+    "    return 0\n",
+);
+
+#[test]
+fn observation_capture_dynamic_index_aggregate_verifies() {
+    let (mir, facts) = lower_factored(DYNARR_SOURCE);
+    verify_module(&mir).expect("structurally verifies without facts");
+    verify_facts(&mir, &facts).expect("verifies with observation facts (dynamic index)");
+}
+
+#[test]
+fn observation_capture_fresh_struct_overwrite_is_rejected() {
+    let (mut mir, facts) = lower_factored(ROUNDTRIP_SOURCE);
+    let function = function_mut(&mut mir, "g");
+    // Find the fresh struct temp and its initializing store,
+    // then overwrite its captured field with a constant before
+    // the predicate load.
+    let mut found: Option<(usize, usize, LocalId, yom_resolve::SymbolId)> = None;
+    'scan: for (bi, block) in function.blocks.iter().enumerate() {
+        for (ii, instruction) in block.instructions.iter().enumerate() {
+            if let InstructionKind::StructAlloc { dest, .. } = &instruction.kind {
+                for (jj, later) in block.instructions.iter().enumerate().skip(ii + 1) {
+                    if let InstructionKind::FieldStore {
+                        object,
+                        struct_symbol,
+                        ..
+                    } = &later.kind
+                        && *object == *dest
+                    {
+                        found = Some((bi, jj, *dest, *struct_symbol));
+                        break 'scan;
+                    }
+                }
+            }
+        }
+    }
+    let (block_index, store_index, alloc, symbol) = found.expect("fresh struct store present");
+    let span = function.blocks[block_index].instructions[store_index].span;
+    function.blocks[block_index].instructions.insert(
+        store_index + 1,
+        Instruction {
+            kind: InstructionKind::FieldStore {
+                object: alloc,
+                struct_symbol: symbol,
+                field_index: 0,
+                value: Operand::Const(yom_types::ConstValue::Int(7)),
+            },
+            span,
+        },
+    );
+    expect_rejected(&mir, &facts, "observation capture");
+}
+
+const LIVE_AGG_SOURCE: &str = concat!(
+    "struct Holder:\n",
+    "    text: string\n",
+    "fn f() -> Result[int, int]:\n",
+    "    ensures Result.Ok: string_len(Holder { text: \"ab\" }.text) == 2\n",
+    "    ensures Result.Err: string_len(\"x\") == 1\n",
+    "    return Result.Ok(0)\n",
+);
+
+#[test]
+fn observation_live_aggregate_overwrite_is_rejected() {
+    let (valid_mir, valid_facts) = lower_factored(LIVE_AGG_SOURCE);
+    verify_facts(&valid_mir, &valid_facts).expect("valid aggregate control verifies");
+
+    let (mut mir, facts) = lower_factored(LIVE_AGG_SOURCE);
+    let function = function_mut(&mut mir, "f");
+    // Overwrite the fresh Holder's text field with the "x"
+    // string temp (from the Err clause) before the load.
+    let mut x_temp = None;
+    for block in &function.blocks {
+        for instruction in &block.instructions {
+            if let InstructionKind::MakeString { dest, value } = &instruction.kind
+                && value == "x"
+            {
+                x_temp = Some(*dest);
+            }
+        }
+    }
+    let x_temp = x_temp.expect("x string temp present");
+    let mut found: Option<(usize, usize, LocalId, yom_resolve::SymbolId)> = None;
+    'scan: for (bi, block) in function.blocks.iter().enumerate() {
+        for (ii, instruction) in block.instructions.iter().enumerate() {
+            if let InstructionKind::StructAlloc { dest, .. } = &instruction.kind {
+                for (jj, later) in block.instructions.iter().enumerate().skip(ii + 1) {
+                    if let InstructionKind::FieldStore {
+                        object,
+                        struct_symbol,
+                        ..
+                    } = &later.kind
+                        && *object == *dest
+                    {
+                        found = Some((bi, jj, *dest, *struct_symbol));
+                        break 'scan;
+                    }
+                }
+            }
+        }
+    }
+    let (block_index, store_index, alloc, symbol) = found.expect("fresh struct store present");
+    let span = function.blocks[block_index].instructions[store_index].span;
+    function.blocks[block_index].instructions.insert(
+        store_index + 1,
+        Instruction {
+            kind: InstructionKind::FieldStore {
+                object: alloc,
+                struct_symbol: symbol,
+                field_index: 0,
+                value: Operand::Local(x_temp),
+            },
+            span,
+        },
+    );
+    expect_rejected(&mir, &facts, "observation clause");
+}
+
+#[test]
+fn observation_capture_fresh_array_overwrite_is_rejected() {
+    let (mut mir, facts) = lower_factored(DYNARR_SOURCE);
+    let function = function_mut(&mut mir, "g");
+    // Overwrite element 0 (the capture) of the fresh array
+    // with a constant before the dynamic-index load.
+    let mut found: Option<(usize, usize, LocalId)> = None;
+    'scan: for (bi, block) in function.blocks.iter().enumerate() {
+        for (ii, instruction) in block.instructions.iter().enumerate() {
+            if let InstructionKind::ArrayAlloc { dest, .. } = &instruction.kind {
+                for (jj, later) in block.instructions.iter().enumerate().skip(ii + 1) {
+                    if let InstructionKind::IndexStore {
+                        object,
+                        index: Operand::Const(yom_types::ConstValue::Int(0)),
+                        ..
+                    } = &later.kind
+                        && *object == *dest
+                    {
+                        found = Some((bi, jj, *dest));
+                        break 'scan;
+                    }
+                }
+            }
+        }
+    }
+    let (block_index, store_index, alloc) = found.expect("fresh array store present");
+    let span = function.blocks[block_index].instructions[store_index].span;
+    function.blocks[block_index].instructions.insert(
+        store_index + 1,
+        Instruction {
+            kind: InstructionKind::IndexStore {
+                object: alloc,
+                index: Operand::Const(yom_types::ConstValue::Int(0)),
+                length: 2,
+                value: Operand::Const(yom_types::ConstValue::Int(7)),
+            },
+            span,
+        },
+    );
+    expect_rejected(&mir, &facts, "observation capture");
+}

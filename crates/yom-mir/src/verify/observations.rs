@@ -1125,6 +1125,114 @@ fn is_proven_fresh_object(
     }
 }
 
+/// Position key of one store into a fresh allocation.
+#[derive(Clone, Debug, PartialEq)]
+enum FreshStoreKey {
+    Field(SymbolId, usize),
+    EnumField(usize),
+    IndexConst(i128),
+    IndexDyn(Operand),
+}
+
+/// One proven-fresh store into an allocation.
+#[derive(Clone, Debug)]
+struct FreshStore<'a> {
+    pos: (usize, usize),
+    kind: &'a InstructionKind,
+    key: FreshStoreKey,
+}
+
+/// Whether a later store at `later` definitely overwrites an
+/// earlier store at `earlier` (same field/position, or the
+/// same dynamic index operand).
+fn store_key_overwrites(later: &FreshStoreKey, earlier: &FreshStoreKey) -> bool {
+    match (later, earlier) {
+        (FreshStoreKey::Field(symbol, field), FreshStoreKey::Field(other, other_field)) => {
+            symbol == other && field == other_field
+        }
+        (FreshStoreKey::EnumField(field), FreshStoreKey::EnumField(other)) => field == other,
+        (FreshStoreKey::IndexConst(index), FreshStoreKey::IndexConst(other)) => index == other,
+        (FreshStoreKey::IndexDyn(operand), FreshStoreKey::IndexDyn(other)) => operand == other,
+        _ => false,
+    }
+}
+
+/// All stores into proven-fresh allocation `alloc_local`
+/// preceding `bound`, including constant-valued stores. This
+/// is the one shared fresh-initialization inventory used by
+/// trap-dependency memory following and aggregate provenance:
+/// unknown or parameter objects contribute nothing.
+fn fresh_store_candidates<'a>(
+    analysis: &FunctionAnalysis<'a>,
+    alloc_local: LocalId,
+    bound: (usize, usize),
+) -> Vec<FreshStore<'a>> {
+    let function: &'a MirFunction = analysis.function;
+    let mut candidates = Vec::new();
+    for (block_index, block) in function.blocks.iter().enumerate() {
+        for (instruction_index, instruction) in block.instructions.iter().enumerate() {
+            let store_pos = (block_index, instruction_index);
+            if !analysis.precedes(store_pos, bound)
+                || !is_proven_fresh_object(analysis, alloc_local, store_pos)
+            {
+                continue;
+            }
+            let key = match &instruction.kind {
+                InstructionKind::FieldStore {
+                    object,
+                    struct_symbol,
+                    field_index,
+                    ..
+                } if *object == alloc_local => FreshStoreKey::Field(*struct_symbol, *field_index),
+                InstructionKind::EnumFieldStore {
+                    object,
+                    field_index,
+                    ..
+                } if *object == alloc_local => FreshStoreKey::EnumField(*field_index),
+                InstructionKind::IndexStore { object, index, .. } if *object == alloc_local => {
+                    match resolve_int_operand(analysis, index, store_pos) {
+                        Some(value) => FreshStoreKey::IndexConst(value),
+                        None => FreshStoreKey::IndexDyn(index.clone()),
+                    }
+                }
+                _ => continue,
+            };
+            candidates.push(FreshStore {
+                pos: store_pos,
+                kind: &instruction.kind,
+                key,
+            });
+        }
+    }
+    candidates
+}
+
+/// The effective (not definitely overwritten) subset of
+/// [`fresh_store_candidates`]: a store is effective unless a
+/// later definite-overwrite store to the same position
+/// precedes `bound`. Constant-valued stores count as
+/// overwrites, so a capture store overwritten by a constant
+/// before the load does not reach it.
+fn effective_fresh_stores<'a>(
+    analysis: &FunctionAnalysis<'a>,
+    alloc_local: LocalId,
+    bound: (usize, usize),
+) -> Vec<FreshStore<'a>> {
+    let candidates = fresh_store_candidates(analysis, alloc_local, bound);
+    candidates
+        .iter()
+        .filter(|candidate| {
+            !candidates.iter().any(|other| {
+                other.pos != candidate.pos
+                    && store_key_overwrites(&other.key, &candidate.key)
+                    && analysis.precedes(candidate.pos, other.pos)
+                    && analysis.precedes(other.pos, bound)
+            })
+        })
+        .cloned()
+        .collect()
+}
+
 /// Whether the instruction at `pos` may execute before the
 /// capture at `capture_pos` on some reachable path: same block
 /// earlier, or a reachable block that can reach the capture
@@ -1309,43 +1417,16 @@ fn value_feeds_trap(
                     field_index,
                     ..
                 } if *dest == local => {
-                    let mut candidates: Vec<((usize, usize), LocalId)> = Vec::new();
-                    for (block_index, block) in function.blocks.iter().enumerate() {
-                        for (instruction_index, instruction) in
-                            block.instructions.iter().enumerate()
+                    // Only the effective (reaching, not
+                    // overwritten — constants included) store into
+                    // this proven-fresh field feeds the load.
+                    for store in effective_fresh_stores(analysis, *object, def_pos) {
+                        if store.key == FreshStoreKey::Field(*struct_symbol, *field_index)
+                            && let InstructionKind::FieldStore { value, .. } = store.kind
+                            && let Some(store_local) = operand_local(value)
                         {
-                            let store_pos = (block_index, instruction_index);
-                            let InstructionKind::FieldStore {
-                                object: store_object,
-                                struct_symbol: store_symbol,
-                                field_index: store_field,
-                                value: store_value,
-                            } = &instruction.kind
-                            else {
-                                continue;
-                            };
-                            if *store_object == *object
-                                && *store_symbol == *struct_symbol
-                                && *store_field == *field_index
-                                && analysis.precedes(store_pos, def_pos)
-                                && is_proven_fresh_object(analysis, *object, store_pos)
-                                && let Some(store_local) = operand_local(store_value)
-                            {
-                                candidates.push((store_pos, store_local));
-                            }
+                            stack.push((store_local, store.pos));
                         }
-                    }
-                    for candidate_index in 0..candidates.len() {
-                        let (store_pos, store_local) = candidates[candidate_index];
-                        let overwritten = candidates.iter().any(|(other_pos, _)| {
-                            *other_pos != store_pos
-                                && analysis.precedes(store_pos, *other_pos)
-                                && analysis.precedes(*other_pos, def_pos)
-                        });
-                        if overwritten {
-                            continue;
-                        }
-                        stack.push((store_local, store_pos));
                     }
                 }
                 InstructionKind::IndexLoad {
@@ -1354,48 +1435,26 @@ fn value_feeds_trap(
                     index: load_index,
                     ..
                 } if *dest == local => {
-                    let mut candidates: Vec<((usize, usize), LocalId)> = Vec::new();
-                    for (block_index, block) in function.blocks.iter().enumerate() {
-                        for (instruction_index, instruction) in
-                            block.instructions.iter().enumerate()
+                    // Effective stores only. A constant load
+                    // index reads exactly its effective store; a
+                    // dynamic index may read any effective const
+                    // element (or the effective store at the same
+                    // dynamic operand), so all possible elements
+                    // are dependencies.
+                    let load_const = resolve_int_operand(analysis, load_index, def_pos);
+                    for store in effective_fresh_stores(analysis, *object, def_pos) {
+                        let key_matches = match (&store.key, load_const) {
+                            (FreshStoreKey::IndexConst(index), Some(load)) => *index == load,
+                            (FreshStoreKey::IndexConst(_), None) => true,
+                            (FreshStoreKey::IndexDyn(operand), _) => operand == load_index,
+                            _ => false,
+                        };
+                        if key_matches
+                            && let InstructionKind::IndexStore { value, .. } = store.kind
+                            && let Some(store_local) = operand_local(value)
                         {
-                            let store_pos = (block_index, instruction_index);
-                            let InstructionKind::IndexStore {
-                                object: store_object,
-                                index: store_index,
-                                value: store_value,
-                                ..
-                            } = &instruction.kind
-                            else {
-                                continue;
-                            };
-                            if *store_object == *object
-                                && analysis.precedes(store_pos, def_pos)
-                                && is_proven_fresh_object(analysis, *object, store_pos)
-                                && index_operands_match(
-                                    analysis,
-                                    store_index,
-                                    load_index,
-                                    store_pos,
-                                    def_pos,
-                                )
-                                && let Some(store_local) = operand_local(store_value)
-                            {
-                                candidates.push((store_pos, store_local));
-                            }
+                            stack.push((store_local, store.pos));
                         }
-                    }
-                    for candidate_index in 0..candidates.len() {
-                        let (store_pos, store_local) = candidates[candidate_index];
-                        let overwritten = candidates.iter().any(|(other_pos, _)| {
-                            *other_pos != store_pos
-                                && analysis.precedes(store_pos, *other_pos)
-                                && analysis.precedes(*other_pos, def_pos)
-                        });
-                        if overwritten {
-                            continue;
-                        }
-                        stack.push((store_local, store_pos));
                     }
                 }
                 _ => {}
@@ -1576,6 +1635,7 @@ fn operand_chain_in_region(
                             && *store_symbol == *struct_symbol
                             && *store_field == *field_index
                             && analysis.precedes((bi, ii), def_pos)
+                            && is_proven_fresh_object(analysis, *object, (bi, ii))
                         {
                             if !analysis.dominates(region_root, bi) {
                                 return false;
@@ -1601,7 +1661,10 @@ fn operand_chain_in_region(
                         else {
                             continue;
                         };
-                        if *store_object == *object && analysis.precedes((bi, ii), def_pos) {
+                        if *store_object == *object
+                            && analysis.precedes((bi, ii), def_pos)
+                            && is_proven_fresh_object(analysis, *object, (bi, ii))
+                        {
                             if !analysis.dominates(region_root, bi) {
                                 return false;
                             }
@@ -1832,39 +1895,26 @@ fn operand_matches(
             if *actual_symbol != *symbol {
                 return false;
             }
+            // Unambiguous single initialization per field (as
+            // lowering guarantees): exactly one proven-fresh
+            // store per expected field, with a matching value.
+            // A merely existential earlier store overwritten by
+            // a later one does not match.
+            let candidates = fresh_store_candidates(analysis, alloc_local, bound);
             fields.iter().all(|(field_index, expected)| {
-                analysis
-                    .function
-                    .blocks
+                let mut matching = candidates
                     .iter()
-                    .enumerate()
-                    .any(|(bi, block)| {
-                        block
-                            .instructions
-                            .iter()
-                            .enumerate()
-                            .any(|(ii, instruction)| {
-                                analysis.precedes((bi, ii), bound)
-                                    && matches!(
-                                        &instruction.kind,
-                                        InstructionKind::FieldStore {
-                                            object,
-                                            struct_symbol: store_symbol,
-                                            field_index: store_field,
-                                            value,
-                                        } if *object == alloc_local
-                                            && *store_symbol == *symbol
-                                            && *store_field == *field_index
-                                            && operand_matches(
-                                                analysis,
-                                                value,
-                                                expected,
-                                                (bi, ii),
-                                                result_local,
-                                            )
-                                    )
-                            })
-                    })
+                    .filter(|store| store.key == FreshStoreKey::Field(*symbol, *field_index));
+                let Some(store) = matching.next() else {
+                    return false;
+                };
+                if matching.next().is_some() {
+                    return false;
+                }
+                let InstructionKind::FieldStore { value, .. } = store.kind else {
+                    return false;
+                };
+                operand_matches(analysis, value, expected, store.pos, result_local)
             })
         }
         LiveOperand::EnumLit(symbol, variant_index, args) => {
@@ -1885,38 +1935,23 @@ fn operand_matches(
             if *actual_symbol != *symbol || *actual_variant != *variant_index {
                 return false;
             }
+            // Unambiguous single initialization per payload
+            // position, as for struct fields above.
+            let candidates = fresh_store_candidates(analysis, alloc_local, bound);
             args.iter().enumerate().all(|(position, expected)| {
-                analysis
-                    .function
-                    .blocks
+                let mut matching = candidates
                     .iter()
-                    .enumerate()
-                    .any(|(bi, block)| {
-                        block
-                            .instructions
-                            .iter()
-                            .enumerate()
-                            .any(|(ii, instruction)| {
-                                analysis.precedes((bi, ii), bound)
-                                    && matches!(
-                                        &instruction.kind,
-                                        InstructionKind::EnumFieldStore {
-                                            object,
-                                            field_index,
-                                            value,
-                                            ..
-                                        } if *object == alloc_local
-                                            && *field_index == position
-                                            && operand_matches(
-                                                analysis,
-                                                value,
-                                                expected,
-                                                (bi, ii),
-                                                result_local,
-                                            )
-                                    )
-                            })
-                    })
+                    .filter(|store| store.key == FreshStoreKey::EnumField(position));
+                let Some(store) = matching.next() else {
+                    return false;
+                };
+                if matching.next().is_some() {
+                    return false;
+                }
+                let InstructionKind::EnumFieldStore { value, .. } = store.kind else {
+                    return false;
+                };
+                operand_matches(analysis, value, expected, store.pos, result_local)
             })
         }
         LiveOperand::ArrayLit(elements) => {
