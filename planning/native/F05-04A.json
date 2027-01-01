@@ -1,5 +1,6 @@
 {
-  "id":"F05-04A","phase":4,"required_phase_gate":"P3","status":"testing","owner":"Lead","review_required":true,
+  "id":"F05-04A","phase":4,"required_phase_gate":"P3","status":"review","owner":"Lead","review_required":true,
+  "alias_candidate":"Clean 2b24451b7864c120b7c51972ee56cdfe620a910a pushed. Only IndexStoresByIndex alias and two uses since 7a3baaa. Server cargo fmt --all -- --check, cargo clippy --workspace --all-targets --locked -- -D warnings and cargo test --locked -p yom-mir --test observations passed (49). Remaining validation sh_2d322ecc3001ltntrEk541rgiM.",
   "third_gate":"Clean 7a3baaac24cf69ce002d927b3ad2067384736f20 pushed. Server sh_2d32131740017FAGCXIdzR9Tdj: cargo check --workspace --all-targets --locked passed; cargo clippy --workspace --all-targets --locked -- -D warnings failed type_complexity in verify/observations.rs:1938,1996. Build/workspace/release not started. Original builder assigned shared type alias and focused recheck. Review pinned to 7a3baaa. GitHub CLI unavailable on server; CI not dispatched.",
   "third_focused":"Clean 7a3baaac24cf69ce002d927b3ad2067384736f20 atop 200efe6b. Bare metal Yom-observe: cargo fmt --all; cargo fmt --all -- --check passed; cargo test --locked -p yom-types -p yom-mir -p yom-driver observation passed 77 (5+10 driver, 49 MIR, 13 types). Correction review against ef564ba and remaining validation pending.",
   "third_correction_cycle":"B2 returned together to original builder. Exclusive focused validation in Yom-observe on server; full checks and delta review follow focused pass.",
