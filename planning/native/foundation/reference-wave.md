@@ -52,3 +52,26 @@ reference commits and STR-02 `3354fa9` (test-only correction to `9f3803c`).
 Clean checkout-index on YomYNI01, only dedicated config substituted.
 [Dual-host run](https://github.com/yom-lang/yom-lang/actions/runs/53088536711)
 dispatched; acceptance pending.
+
+## Remote evidence
+
+All 14 jobs passed on clean `f055a1aded41574859a685b0eddc72e29c4ee63e`
+in YomYNI01. Commands below follow `rbuild` (add `--no-sync` after the
+first). Counts overlap. Python references ran on Linux only.
+
+| Arguments | Job | Result |
+|---|---|---|
+| default | 20270101T042837Z-ef3212f635c4 | workspace check |
+| `--profile fmt` | 20270101T042932Z-17a5668f2da6 | formatting |
+| `cargo test --locked -p yom-types --test checking string_ordering_concrete -- --exact` | 20270101T042939Z-cda83d851707 | 1, formerly four E2007 |
+| `cargo test --locked -p yom-types` | 20270101T042946Z-75c816311e74 | 268 incl. corrected negative spans |
+| `cargo test --locked -p yom-driver --test protocols` | 20270101T043009Z-7a6c6c851f71 | 23 incl. direct and counted parity |
+| `cargo test --locked --release -p yom-driver --test protocols` | 20270101T043019Z-bd4aa94b4b2b | 23 incl. both parity tests |
+| `cargo test --locked -p yom-mir -p yom-codegen` | 20270101T043133Z-0a71d9e29790 | 543 |
+| `python3 -O native-lab/foundation/cases/F04/check.py` | 20270101T043206Z-bb9c9df1eda6 | 3103 cases, 6 controls |
+| `python3 -O native-lab/foundation/cases/F06/bulk_io.py` | 20270101T043211Z-0a65ea6fa662 | 25 cases, 7 controls |
+| `python3 -B -O native-lab/foundation/cases/F09/check.py` | 20270101T043216Z-7a9baf80338f | 21 cases, 9 controls |
+| `python3 -O native-lab/foundation/cases/F06/check.py` | 20270101T043220Z-224bcd126415 | 80 cases, 4 controls |
+| `cargo build --locked -p yom-cli` | 20270101T043225Z-681f304f6f91 | CLI |
+| `python3 native-lab/sdk/yni/check.py` | 20270101T043231Z-4cdb7389061b | SDK |
+| `--profile check` | 20270101T043300Z-18fefe863c58 | fmt, Clippy, build, 2193 workspace tests |

@@ -16,8 +16,9 @@ is testing jointly at `f055a1a` with the
 [parallel references](native/foundation/reference-wave.md) for integer
 ranges, byte/file controls and structured results on `ni/ref-wave`
 from `3bcaafd` after individual and combined design ACCEPT `38630da`.
-All three focused reference commands passed (3,103/25/21 cases), pending
-combined qualification and review. These are separate from public runtime adoption.
+All 14 combined remote jobs passed on `f055a1a` (2,193 workspace tests,
+debug/release string parity and 3,103/25/21 new reference cases). Dual-host
+confirmation and independent review pending. Reference cases are not public runtime adoption.
 Owner authorized six parallel workstreams with balanced agent allocation.
 Thirty-four bounded foundation assignments completed, not thirty-four capabilities.
 [F03-05A](native/F03-05A.json) independently accepted at `33ceeb9` on
