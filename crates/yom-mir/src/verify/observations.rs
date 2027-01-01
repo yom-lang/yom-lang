@@ -1492,7 +1492,7 @@ fn operand_matches(
             };
             match const_value {
                 Some(yom_types::ConstValue::Float32(value)) => {
-                    (*value as f64).to_bits() == *expected_bits
+                    (value as f64).to_bits() == *expected_bits
                 }
                 Some(yom_types::ConstValue::Float64(value)) => value.to_bits() == *expected_bits,
                 _ => false,
