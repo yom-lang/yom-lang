@@ -290,15 +290,20 @@ fn show(take outcome: Result[u8, ConversionError]):
                     print("OutOfRange")
 
 fn main():
-    show(checked(true, 255))
-    show(checked(1, 256))
-    show(checked(true, -1))
+    let first = checked(true, 255)
+    show(move first)
+    let second = checked(1, 256)
+    show(move second)
+    let third = checked(true, -1)
+    show(move third)
     print(describe(true, 255))
     print(describe(1, 256))
     let ok = checked(true, 7)
-    show(nested(true, move ok))
+    let nested_ok = nested(true, move ok)
+    show(move nested_ok)
     let bad = checked(1, 256)
-    show(nested(true, move bad))
+    let nested_bad = nested(true, move bad)
+    show(move nested_bad)
 "#,
     );
     run(
