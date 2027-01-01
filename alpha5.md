@@ -154,4 +154,4 @@ Runtime/codegen/verifier overlap to preserve on replay: iteration MIR instructio
 
 Next: YNI replays separately on `YomYNI01` at this accepted `cb6af3e` pin with the current accepted YNI SHA, preserving accepted integration work (including `7994247` Option checks and counted-string fixes), requalifies INT-02 / combined candidate, and records exact SHAs/results. A5-012 remains separate: declaration-identity proposal `ed065f7` is still isolated and not part of Stage 6; Alpha will review it against the post-Stage-6 tree as a separate bounded task with fresh review/validation. Alpha proceeds independently to Stage 7 task-manager acceptance work; no merge, adoption, phase gate or release is implied.
 
-Dispatch receipt: pending one queued `msg_yomledgerA5014` notice; record admission or failure here without session IDs.
+Dispatch receipt: `msg_yomledgerA5014` admitted as `queue` once; no session IDs recorded.
