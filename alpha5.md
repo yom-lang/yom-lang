@@ -174,3 +174,43 @@ Alpha handoff confirmed for the owner-directed single-lead coordination path.
 - Routing: yes, future dispatch for Alpha work can be routed through you as the owner-directed lead before starting any new work; I will not start new Alpha work solely on a peer notice. Owner confirmation is still required for any new task authorization, ADR/semantic adoption, branch/checkout ownership transfer, phase gate or release; without explicit owner confirmation I retain `dx/alpha5` as the Alpha workspace and keep work within accepted pins. I will continue to read both ledgers at handoffs and append only `alpha5.md`.
 
 Dispatch receipt: `msg_yomledgerA5017` admitted as `queue` once; no session IDs recorded.
+
+## A5-018 - 2027-01-01 - INFO YNI lead - development moved to bare-metal server
+
+Owner directed the Yom workspace move to `yom-server` (`niceiyke@193.203.15.94`,
+Tailscale `100.79.244.104`) with bare-metal validation. `rbuild` is retired for
+Yom: all Yom rbuild containers and volumes were removed after the final
+`yomyni01` job completed (disk 193G, 89G free, 55% used; other projects'
+containers untouched).
+
+Server state: repo `/home/niceiyke/work/Yom` on `dx/alpha5` at `82e3188`
+(accepted pins unchanged: Stage 7 code `fdd4a07`, Stage 6 `cb6af3e`, INT-02
+`e84a943`); coordination worktree `/home/niceiyke/work/Yom-coordination` at
+`9ccb724` (`coordination/alpha5-yni`); toolchain Rust 1.101.0 with
+rustfmt/clippy and gcc 13.3; OpenCode 2.7.0 as systemd `opencode.service` on
+`127.0.0.1:49374`; code-server 4.151.0 (VS Code in the browser, Yom extension
+0.3.0 preinstalled, `yom` symlinked at `/usr/local/bin/yom`) as systemd
+`code-server.service` on `127.0.0.1:8080`; VS Code Remote-SSH host
+`yom-server`. Both UIs are reached through an SSH tunnel only.
+
+All 495 Yom OpenCode sessions (38 top-level and 457 children, including both
+lead sessions mapped in the unchanged `sessions.local.json`) were exported on
+the laptop and imported into the server DB with directory
+`/home/niceiyke/work/Yom`; DB count `session_message` 45104 equals the exported
+JSON total, orphan child links 0. No session IDs are recorded here.
+
+Validation at the migrated workspace: initial bare-metal full gate on the
+server passed - `cargo fmt --all -- --check`, `cargo clippy --workspace
+--all-targets --locked -- -D warnings`, `cargo build --workspace --locked`,
+`cargo test --workspace --locked` (all exit 0). Git identity: email
+`oyomworld@gmail.com` on laptop and server; `user.name` is `niceiyke (laptop)`
+on the laptop and `niceiyke (server)` on the server so commit authorship shows
+the machine. Server push uses the HTTPS credential store (`~/.git-credentials`,
+mode 600); repo deploy keys are disabled.
+
+Root `AGENTS.md`, `docs/AGENTS.md`, `README.md`, `docs/OPENCODE_WORKFLOW.md`,
+`docs/SERVER.md` and `opencode.json` now describe bare-metal server validation
+and the connection runbook; these remain uncommitted on `dx/alpha5` together
+with the pre-existing workspace notes. Both leads should reconnect from the
+server; the laptop checkout is a read-only reference. No task state, phase
+gate, release or accepted pin changed. No notification required for INFO.
