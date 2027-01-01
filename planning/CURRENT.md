@@ -16,8 +16,8 @@ one catalog. ADR-043 on `ni/integer-catalog` at `58a2315`; no float or ABI appro
 [F04-03A](native/F04-03A.json) integer catalog is testing. Five debug
 tests and focused Clippy passed; `834ba38` fixed the assertion wrap
 and passed formatting and five release tests. Combined qualification pending.
-[F06-03A](native/F06-03A.json) private bounded binary transfers are in progress
-in isolation after combined design acceptance. No shared landing before G1;
+[F06-03A](native/F06-03A.json) private bounded binary transfers `9a5a459`
+are testing jointly at `0253ac3` on `ni/g2-private`. No shared landing before G1;
 public I/O waits for F04/F05. Structured native returns still need G4.
 [F03-06A](native/F03-06A.json) pairs the F02 checker projection with
 production MIR admission for ordinary fields and variants. Design accepted
