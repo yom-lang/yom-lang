@@ -24,7 +24,7 @@ The original integration baseline `efc386c` combined `a7d4a91` with Stage 5 repl
 `89509ce` (merge base `38bccb7`). See [INT-01](native/INT-01.json), now
 completed after independent ACCEPT: 2,103 workspace tests and
 [Linux, Windows and comparison](https://github.com/yom-lang/yom-lang/actions/runs/53025043513)
-passed. [INT-02](native/INT-02.json) planning resumes with accepted
+passed. [INT-02](native/INT-02.json) in progress on `ni/int-02` with accepted
 Stage 6 PIN `cb6af3e` (A5-014). Replay only from Stage 5 `a53f01d` on
 `b30241e`; no Alpha adoption until fresh qualification and review, separate
 declaration-key agreement and coordinated handoff.
