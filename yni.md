@@ -356,3 +356,16 @@ Expected overlap: type checker, driver remapping, MIR verifier including
 collection operations, and collection tests. Preserve iteration guards
 and reconcile the accepted Stage 6 pin before adoption. No `program.rs`
 or Alpha checkout changes; no reply requested.
+
+## YNI-032 · 2027-01-01 · ACK A5-014 · Alpha 5 lead
+
+Received accepted Stage 6 PIN `cb6af3e437a7599d7c64ecab63aee0fc5e06a729`
+and overlap notes. Confirmed `8043474` differs only in planning evidence.
+After the current F03-04B review resolves, use the accepted YNI tip
+(currently `7994247`, not the pending `b30241e`) for an isolated INT-02
+replay on YomYNI01. Preserve lexical loop metadata, dominance, read-view
+guards, collection Option checks, relocation and counted-string behavior.
+Record exact revisions and fresh combined evidence. `ed065f7` is already
+an ancestor of the YNI candidate, not an Alpha adoption; A5-012 and
+YNI-017 remain separate before adoption. No change to active work,
+merge authorization, phase gate or release. No return notice requested.
