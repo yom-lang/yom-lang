@@ -10,9 +10,10 @@ use yom_diagnostics::Diagnostic;
 use yom_hir::CallTarget;
 use yom_lexer::lex;
 use yom_mir::{
-    AggregateFacts, BasicBlock, BinaryOp, BlockId, CollectionFacts, Instruction, InstructionKind,
-    LocalId, MirFunction, MirModule, ObservationFacts, Operand, ParamMode, SignatureFacts,
-    Terminator, TerminatorKind, TrapKind, verify_module, verify_module_with_observation_facts,
+    AggregateFacts, BasicBlock, BinaryOp, BlockId, CollectionFacts, ContractTrapInput, Instruction,
+    InstructionKind, LocalId, MirFunction, MirModule, ObservationFacts, Operand, ParamMode,
+    SignatureFacts, Terminator, TerminatorKind, TrapKind, verify_module,
+    verify_module_with_observation_facts,
 };
 use yom_parser::parse;
 use yom_resolve::resolve_module;
@@ -1029,6 +1030,155 @@ fn observation_live_literal_retarget_to_parameter_is_rejected() {
     // Same span and target, but the operand is now the `s`
     // parameter (index 1) instead of the literal `"ab"`.
     args[0] = Operand::Local(function.params[1]);
+    expect_rejected(&mir, &facts, "observation clause");
+}
+
+#[test]
+fn observation_capture_body_branch_decoy_is_rejected() {
+    let (mut mir, facts) = lower_factored(CAPTURE_SOURCE);
+    let function = function_mut(&mut mir, "g");
+    let (call_block, _call_index, _copy_index, capture) = capture_call_and_copy(function);
+    // Predicate rewired to a constant...
+    rewire_local_uses_to_const(function, capture, 2);
+    // ...with only a reconverging body branch observing the
+    // capture: it reaches the trap through the exit but is not
+    // part of the predicate evaluation region.
+    let bool_local = LocalId::from_index(function.locals.len());
+    function.locals.push(yom_mir::MirLocal {
+        ty: yom_types::Type::bool(),
+        name: "decoy".to_owned(),
+        span: None,
+        mutable: false,
+        is_param: false,
+        is_borrowed: false,
+        param_mode: ParamMode::Read,
+    });
+    let span = function.span;
+    let original_target = match &function.blocks[call_block].terminator.kind {
+        TerminatorKind::Goto { target } => *target,
+        other => panic!("expected goto terminator in capture block, got {other:?}"),
+    };
+    function.blocks[call_block].instructions.push(Instruction {
+        kind: InstructionKind::Binary {
+            dest: bool_local,
+            op: BinaryOp::Eq,
+            operand_ty: yom_types::Type::int(),
+            lhs: Operand::Local(capture),
+            rhs: Operand::Const(yom_types::ConstValue::Int(2)),
+        },
+        span,
+    });
+    let then_block = BlockId::from_index(function.blocks.len());
+    let else_block = BlockId::from_index(function.blocks.len() + 1);
+    for _ in 0..2 {
+        function.blocks.push(BasicBlock {
+            instructions: Vec::new(),
+            terminator: Terminator {
+                kind: TerminatorKind::Goto {
+                    target: original_target,
+                },
+                span,
+            },
+            span,
+        });
+    }
+    function.blocks[call_block].terminator.kind = TerminatorKind::Branch {
+        condition: Operand::Local(bool_local),
+        then_block,
+        else_block,
+    };
+    expect_rejected(&mir, &facts, "observation capture");
+}
+
+#[test]
+fn observation_capture_detail_input_decoy_is_rejected() {
+    let (mut mir, facts) = lower_factored(CAPTURE_SOURCE);
+    let function = function_mut(&mut mir, "g");
+    let (_call_block, _call_index, _copy_index, capture) = capture_call_and_copy(function);
+    rewire_local_uses_to_const(function, capture, 2);
+    // Forge a contract-detail input snapshot of the capture:
+    // diagnostic details are not predicate uses.
+    let mut forged = false;
+    for block in &mut function.blocks {
+        if let TerminatorKind::ContractTrap { inputs, .. } = &mut block.terminator.kind {
+            inputs.push(ContractTrapInput {
+                label: "old(b)".to_owned(),
+                operand: Operand::Local(capture),
+                ty: yom_types::Type::int(),
+            });
+            forged = true;
+            break;
+        }
+    }
+    assert!(forged, "detail contract trap present");
+    expect_rejected(&mir, &facts, "observation capture");
+}
+
+const COMPUTED_INDEX_SOURCE: &str = concat!(
+    "fn f(buffers: [buffer; 2], i: int) -> Result[int, int]:\n",
+    "    ensures Result.Ok: buffer_len(buffers[i + 1]) == 2\n",
+    "    ensures Result.Err: buffer_len(buffers[i]) == 2\n",
+    "    return Result.Ok(0)\n",
+);
+
+#[test]
+fn observation_live_computed_index_verifies() {
+    let (mir, facts) = lower_factored(COMPUTED_INDEX_SOURCE);
+    verify_module(&mir).expect("structurally verifies without facts");
+    verify_facts(&mir, &facts).expect("verifies with observation facts (computed index)");
+}
+
+#[test]
+fn observation_live_computed_index_retarget_is_rejected() {
+    let (mut mir, facts) = lower_factored(COMPUTED_INDEX_SOURCE);
+    let function = function_mut(&mut mir, "f");
+    let index_param = function.params[1];
+    // The Ok clause's live BufferLen is the first BufferLen
+    // call; retarget its index load from `i + 1` to plain `i`
+    // at unchanged span and target.
+    let (call_block, call_index) = {
+        let mut found = None;
+        for (bi, block) in function.blocks.iter().enumerate() {
+            for (ii, instruction) in block.instructions.iter().enumerate() {
+                if matches!(
+                    &instruction.kind,
+                    InstructionKind::Call {
+                        target: CallTarget::BufferLen,
+                        ..
+                    }
+                ) {
+                    found = Some((bi, ii));
+                    break;
+                }
+            }
+            if found.is_some() {
+                break;
+            }
+        }
+        found.expect("live buffer_len call present")
+    };
+    let InstructionKind::Call { args, .. } =
+        &function.blocks[call_block].instructions[call_index].kind
+    else {
+        panic!("live call");
+    };
+    let Operand::Local(index_temp) = args[0] else {
+        panic!("index load temp operand");
+    };
+    let mut retargeted = false;
+    for block in &mut function.blocks {
+        for instruction in &mut block.instructions {
+            if let InstructionKind::IndexLoad {
+                dest, index, ..
+            } = &mut instruction.kind
+                && *dest == index_temp
+            {
+                *index = Operand::Local(index_param);
+                retargeted = true;
+            }
+        }
+    }
+    assert!(retargeted, "index load present");
     expect_rejected(&mir, &facts, "observation clause");
 }
 

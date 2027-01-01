@@ -105,8 +105,21 @@ enum LiveOperand {
     Place(LiveRoot, Vec<(SymbolId, usize)>),
     Literal(Vec<u8>),
     Int(i128),
+    Bool(bool),
+    Float(u64),
     Index(Box<LiveOperand>, Box<LiveOperand>),
-    Computed,
+    Binary(yom_hir::BinaryOp, Box<LiveOperand>, Box<LiveOperand>),
+    Unary(yom_hir::UnaryOp, Box<LiveOperand>),
+    Call(CallTarget, Vec<LiveOperand>),
+    Member(Box<LiveOperand>, SymbolId, usize),
+    StructLit(SymbolId, Vec<(usize, LiveOperand)>),
+    EnumLit(SymbolId, usize, Vec<LiveOperand>),
+    ArrayLit(Vec<LiveOperand>),
+    ArrayRepeat(Box<LiveOperand>, usize),
+    /// Shapes that cannot occur in a checked live operand
+    /// position (`old(...)`, `?`, function references, float
+    /// array repeats): never accepted as a match.
+    Opaque,
 }
 
 /// One trusted live (post-state) length observation in a
@@ -345,7 +358,7 @@ fn collect_live_observations(
                 let operand = if args.len() == 1 {
                     classify_live_operand(&args[0], param_symbols, result_symbol)
                 } else {
-                    LiveOperand::Computed
+                    LiveOperand::Opaque
                 };
                 out.push(LiveOccurrence {
                     call_span: expr.span,
@@ -420,7 +433,7 @@ fn classify_live_operand(
             } else if result_symbol == Some(*symbol) {
                 LiveOperand::Place(LiveRoot::Result, Vec::new())
             } else {
-                LiveOperand::Computed
+                LiveOperand::Opaque
             }
         }
         HirExprKind::Member {
@@ -433,28 +446,87 @@ fn classify_live_operand(
                 fields.push((*struct_symbol, *field_index));
                 LiveOperand::Place(root, fields)
             }
-            _ => LiveOperand::Computed,
+            other => LiveOperand::Member(Box::new(other), *struct_symbol, *field_index),
         },
         HirExprKind::Literal(yom_types::ConstValue::String(value)) => {
             LiveOperand::Literal(value.as_bytes().to_vec())
         }
         HirExprKind::Literal(yom_types::ConstValue::Int(value)) => LiveOperand::Int(*value as i128),
         HirExprKind::Literal(yom_types::ConstValue::Uint(value)) => {
-            i128::try_from(*value).map_or(LiveOperand::Computed, LiveOperand::Int)
+            i128::try_from(*value).map_or(LiveOperand::Opaque, LiveOperand::Int)
+        }
+        HirExprKind::Literal(yom_types::ConstValue::Bool(value)) => LiveOperand::Bool(*value),
+        HirExprKind::Literal(yom_types::ConstValue::Float32(value)) => {
+            LiveOperand::Float((*value as f64).to_bits())
+        }
+        HirExprKind::Literal(yom_types::ConstValue::Float64(value)) => {
+            LiveOperand::Float(value.to_bits())
         }
         HirExprKind::Unary { op, operand } => {
-            match classify_live_operand(operand, param_symbols, result_symbol) {
+            let inner = classify_live_operand(operand, param_symbols, result_symbol);
+            match inner {
                 LiveOperand::Int(value) if *op == yom_hir::UnaryOp::Neg => {
                     LiveOperand::Int(-value)
                 }
-                _ => LiveOperand::Computed,
+                other => LiveOperand::Unary(*op, Box::new(other)),
             }
         }
+        HirExprKind::Binary { op, left, right } => LiveOperand::Binary(
+            *op,
+            Box::new(classify_live_operand(left, param_symbols, result_symbol)),
+            Box::new(classify_live_operand(right, param_symbols, result_symbol)),
+        ),
+        HirExprKind::Call { target, args } => LiveOperand::Call(
+            *target,
+            args.iter()
+                .map(|arg| classify_live_operand(arg, param_symbols, result_symbol))
+                .collect(),
+        ),
         HirExprKind::Index { object, index } => LiveOperand::Index(
             Box::new(classify_live_operand(object, param_symbols, result_symbol)),
             Box::new(classify_live_operand(index, param_symbols, result_symbol)),
         ),
-        _ => LiveOperand::Computed,
+        HirExprKind::StructLit {
+            struct_symbol,
+            fields,
+            ..
+        } => LiveOperand::StructLit(
+            *struct_symbol,
+            fields
+                .iter()
+                .map(|(index, value)| {
+                    (
+                        *index,
+                        classify_live_operand(value, param_symbols, result_symbol),
+                    )
+                })
+                .collect(),
+        ),
+        HirExprKind::EnumLit {
+            enum_symbol,
+            variant_index,
+            args,
+        } => LiveOperand::EnumLit(
+            *enum_symbol,
+            *variant_index,
+            args.iter()
+                .map(|arg| classify_live_operand(arg, param_symbols, result_symbol))
+                .collect(),
+        ),
+        HirExprKind::ArrayLit(elements) => LiveOperand::ArrayLit(
+            elements
+                .iter()
+                .map(|element| classify_live_operand(element, param_symbols, result_symbol))
+                .collect(),
+        ),
+        HirExprKind::ArrayRepeat { value, count } => LiveOperand::ArrayRepeat(
+            Box::new(classify_live_operand(value, param_symbols, result_symbol)),
+            *count,
+        ),
+        HirExprKind::MutArg(inner) | HirExprKind::MoveArg(inner) => {
+            classify_live_operand(inner, param_symbols, result_symbol)
+        }
+        _ => LiveOperand::Opaque,
     }
 }
 
@@ -751,6 +823,18 @@ impl<'a> FunctionAnalysis<'a> {
             .iter()
             .any(|successor| *successor < ancestors.len() && ancestors[*successor])
     }
+
+    /// The immediate dominator of `block`: the strict
+    /// dominator dominated by every other strict dominator.
+    fn immediate_dominator(&self, block: usize) -> Option<usize> {
+        let strict: Vec<usize> = (0..self.function.blocks.len())
+            .filter(|candidate| *candidate != block && self.dominates(*candidate, block))
+            .collect();
+        strict
+            .iter()
+            .copied()
+            .find(|candidate| strict.iter().all(|other| other == candidate || self.dominates(*other, *candidate)))
+    }
 }
 
 /// Reverse reachability from `seeds` over predecessor lists:
@@ -1023,13 +1107,18 @@ fn trap_blocks_for(function: &MirFunction, clause_span: SourceSpan) -> HashSet<u
 }
 
 /// Whether `value` actually feeds the trap predicate: a
-/// backward slice from the trap's condition (the preceding
-/// branch condition, plus contract-detail operands) following
-/// only definitions that may reach each use — dominating
-/// definitions when they exist, otherwise may-reach
-/// definitions at control joins (short-circuit predicates) —
-/// through operand uses and field/index store-load roundtrips.
-/// A merely reachable use elsewhere (a decoy copy in the body
+/// backward slice from the branch conditions of the trap's
+/// predicate region — blocks dominated by the immediate
+/// dominator of the final branch block that targets the trap,
+/// so true short-circuit predicate branches (matching,
+/// rhs/short-circuit and join blocks) seed the slice, while
+/// contract-detail operands (diagnostic snapshots, not
+/// predicate uses) and arbitrary body branches that merely
+/// reach the trap never do — following only definitions that
+/// may reach each use (dominating definitions when they exist,
+/// otherwise may-reach definitions at control joins) through
+/// operand uses and field/index store-load roundtrips. A
+/// merely reachable use elsewhere (a decoy copy in the body
 /// or the shared exit) never enters this slice.
 fn value_feeds_trap(
     analysis: &FunctionAnalysis<'_>,
@@ -1039,34 +1128,38 @@ fn value_feeds_trap(
     let function = analysis.function;
     let mut stack: Vec<(LocalId, (usize, usize))> = Vec::new();
     for trap_block in trap_blocks {
-        let block = &function.blocks[*trap_block];
-        if let TerminatorKind::ContractTrap {
-            left,
-            right,
-            inputs,
-            ..
-        } = &block.terminator.kind
-        {
-            for operand in std::iter::once(left)
-                .chain(std::iter::once(right))
-                .chain(inputs.iter().map(|input| &input.operand))
-            {
-                if let Some(local) = operand_local(operand) {
-                    stack.push((local, (*trap_block, block.instructions.len())));
-                }
-            }
-        }
-        // Control dependence: every branch condition on a path
-        // to the trap seeds the slice, so short-circuit logical
-        // predicates (whose left operand steers the join that
-        // defines the final condition) are handled.
+        // Predicate region: root at the immediate dominator of
+        // the final branch block targeting this trap. Its
+        // dominated blocks that can reach the trap are exactly
+        // the predicate evaluation blocks (matching, logical
+        // rhs/short-circuit and join blocks); contract-detail
+        // operands and body branches that merely reach the
+        // trap are not seeds.
         let can_reach_trap = analysis.blocks_that_can_reach(*trap_block);
-        for (block_index, block) in function.blocks.iter().enumerate() {
-            if can_reach_trap[block_index]
-                && let TerminatorKind::Branch { condition, .. } = &block.terminator.kind
-                && let Some(local) = operand_local(condition)
-            {
-                stack.push((local, (block_index, block.instructions.len())));
+        let finals: Vec<usize> = analysis.predecessors[*trap_block]
+            .iter()
+            .copied()
+            .filter(|predecessor| {
+                matches!(
+                    &function.blocks[*predecessor].terminator.kind,
+                    TerminatorKind::Branch {
+                        then_block,
+                        else_block,
+                        ..
+                    } if then_block.index() == *trap_block || else_block.index() == *trap_block
+                )
+            })
+            .collect();
+        for final_block in finals {
+            let region_root = analysis.immediate_dominator(final_block).unwrap_or(final_block);
+            for (block_index, block) in function.blocks.iter().enumerate() {
+                if can_reach_trap[block_index]
+                    && analysis.dominates(region_root, block_index)
+                    && let TerminatorKind::Branch { condition, .. } = &block.terminator.kind
+                    && let Some(local) = operand_local(condition)
+                {
+                    stack.push((local, (block_index, block.instructions.len())));
+                }
             }
         }
     }
@@ -1157,6 +1250,7 @@ fn value_feeds_trap(
                                 object: store_object,
                                 index: store_index,
                                 value: store_value,
+                                ..
                             } = &instruction.kind
                             else {
                                 continue;
@@ -1225,13 +1319,11 @@ fn resolve_int_operand(
                     value: yom_types::ConstValue::Uint(value),
                     ..
                 } => i128::try_from(*value).ok(),
-                InstructionKind::Copy { source, .. } | InstructionKind::Move { .. } => {
-                    let source_operand = match kind {
-                        InstructionKind::Copy { source, .. } => source.clone(),
-                        InstructionKind::Move { source, .. } => Operand::Local(*source),
-                        _ => unreachable!("copy/move arms"),
-                    };
-                    resolve_int_operand(analysis, &source_operand, def_pos)
+                InstructionKind::Copy { source, .. } => {
+                    resolve_int_operand(analysis, source, def_pos)
+                }
+                InstructionKind::Move { source, .. } => {
+                    resolve_int_operand(analysis, &Operand::Local(*source), def_pos)
                 }
                 InstructionKind::Unary {
                     op: crate::ir::UnaryOp::Neg,
@@ -1245,13 +1337,40 @@ fn resolve_int_operand(
     }
 }
 
+/// Follows a unique dominating copy/move chain from `local`
+/// to the terminal defining instruction, returning that local,
+/// its definition position, and the defining instruction.
+fn follow_copy_chain<'a>(
+    analysis: &FunctionAnalysis<'a>,
+    local: LocalId,
+    bound: (usize, usize),
+) -> Option<(LocalId, (usize, usize), &'a InstructionKind)> {
+    let mut current = local;
+    let mut bound = bound;
+    loop {
+        let (def_pos, kind) = single_preceding_def(analysis, current, bound)?;
+        match kind {
+            InstructionKind::Copy { source, .. } => {
+                current = operand_local(source)?;
+                bound = def_pos;
+            }
+            InstructionKind::Move { source, .. } => {
+                current = *source;
+                bound = def_pos;
+            }
+            _ => return Some((current, def_pos, kind)),
+        }
+    }
+}
+
 /// Whether a candidate operand matches trusted live-operand
-/// provenance: places trace to their root, literals trace
-/// through copies/moves to their `MakeString` bytes, integer
-/// constants resolve, indexing traces to its load and recurses
-/// on both operands, and computed operands bind by occurrence
-/// identity alone (span, target, exactly-once and trap
-/// dependency are checked by the caller).
+/// provenance for every operand shape: places trace to their
+/// root, literals trace through copies/moves to their
+/// `MakeString` bytes, constants resolve, and indexing,
+/// arithmetic, negation, calls, member loads and aggregate
+/// constructions trace to their defining instructions and
+/// recurse on every sub-operand. There is no wildcard
+/// acceptance: opaque shapes never match.
 fn operand_matches(
     analysis: &FunctionAnalysis<'_>,
     operand: &Operand,
@@ -1260,7 +1379,7 @@ fn operand_matches(
     result_local: LocalId,
 ) -> bool {
     match expected {
-        LiveOperand::Computed => true,
+        LiveOperand::Opaque => false,
         LiveOperand::Place(root, fields) => operand_local(operand).is_some_and(|local| {
             trace_live_place(analysis, local, bound, result_local)
                 .is_some_and(|(traced_root, traced_fields)| {
@@ -1268,75 +1387,315 @@ fn operand_matches(
                 })
         }),
         LiveOperand::Literal(bytes) => {
-            let Some(mut local) = operand_local(operand) else {
+            let Some(local) = operand_local(operand) else {
                 return false;
             };
-            let mut bound = bound;
-            loop {
-                let Some((def_pos, kind)) = single_preceding_def(analysis, local, bound) else {
-                    return false;
-                };
-                match kind {
-                    InstructionKind::MakeString { value, .. } => {
-                        return value.as_bytes() == bytes.as_slice();
+            let Some((_, _, kind)) = follow_copy_chain(analysis, local, bound) else {
+                return false;
+            };
+            matches!(kind, InstructionKind::MakeString { value, .. } if value.as_bytes() == bytes.as_slice())
+        }
+        LiveOperand::Bool(expected_value) => {
+            let const_value = match operand {
+                Operand::Const(value) => Some(value.clone()),
+                Operand::Local(local) => {
+                    let Some((_, _, kind)) = follow_copy_chain(analysis, *local, bound) else {
+                        return false;
+                    };
+                    match kind {
+                        InstructionKind::Const { value, .. } => Some(value.clone()),
+                        _ => None,
                     }
-                    InstructionKind::Copy { source, .. } => {
-                        let Some(next) = operand_local(source) else {
-                            return false;
-                        };
-                        local = next;
-                        bound = def_pos;
-                    }
-                    InstructionKind::Move { source, .. } => {
-                        local = *source;
-                        bound = def_pos;
-                    }
-                    _ => return false,
                 }
+            };
+            matches!(const_value, Some(yom_types::ConstValue::Bool(value)) if value == *expected_value)
+        }
+        LiveOperand::Float(expected_bits) => {
+            let const_value = match operand {
+                Operand::Const(value) => Some(value.clone()),
+                Operand::Local(local) => {
+                    let Some((_, _, kind)) = follow_copy_chain(analysis, *local, bound) else {
+                        return false;
+                    };
+                    match kind {
+                        InstructionKind::Const { value, .. } => Some(value.clone()),
+                        _ => None,
+                    }
+                }
+            };
+            match const_value {
+                Some(yom_types::ConstValue::Float32(value)) => {
+                    (*value as f64).to_bits() == *expected_bits
+                }
+                Some(yom_types::ConstValue::Float64(value)) => value.to_bits() == *expected_bits,
+                _ => false,
             }
         }
         LiveOperand::Int(value) => resolve_int_operand(analysis, operand, bound) == Some(*value),
         LiveOperand::Index(object_expected, index_expected) => {
-            let Some(mut local) = operand_local(operand) else {
+            let Some(local) = operand_local(operand) else {
                 return false;
             };
-            let mut bound = bound;
-            loop {
-                let Some((def_pos, kind)) = single_preceding_def(analysis, local, bound) else {
-                    return false;
-                };
-                match kind {
-                    InstructionKind::IndexLoad {
-                        object, index, ..
-                    } => {
-                        return operand_matches(
+            let Some((_, def_pos, kind)) = follow_copy_chain(analysis, local, bound) else {
+                return false;
+            };
+            let InstructionKind::IndexLoad {
+                object, index, ..
+            } = kind
+            else {
+                return false;
+            };
+            operand_matches(analysis, object, object_expected, def_pos, result_local)
+                && operand_matches(analysis, index, index_expected, def_pos, result_local)
+        }
+        LiveOperand::Binary(op, left, right) => {
+            let mir_op = match op {
+                yom_hir::BinaryOp::Add => crate::ir::BinaryOp::Add,
+                yom_hir::BinaryOp::Sub => crate::ir::BinaryOp::Sub,
+                yom_hir::BinaryOp::Mul => crate::ir::BinaryOp::Mul,
+                yom_hir::BinaryOp::Div => crate::ir::BinaryOp::Div,
+                yom_hir::BinaryOp::Rem => crate::ir::BinaryOp::Rem,
+                yom_hir::BinaryOp::Eq => crate::ir::BinaryOp::Eq,
+                yom_hir::BinaryOp::Ne => crate::ir::BinaryOp::Ne,
+                yom_hir::BinaryOp::Lt => crate::ir::BinaryOp::Lt,
+                yom_hir::BinaryOp::Le => crate::ir::BinaryOp::Le,
+                yom_hir::BinaryOp::Gt => crate::ir::BinaryOp::Gt,
+                yom_hir::BinaryOp::Ge => crate::ir::BinaryOp::Ge,
+                // Logical operands lower to branches, never to a
+                // single binary instruction; they cannot occur in
+                // a checked length/index operand position.
+                yom_hir::BinaryOp::And | yom_hir::BinaryOp::Or => return false,
+            };
+            let Some(local) = operand_local(operand) else {
+                return false;
+            };
+            let Some((_, def_pos, kind)) = follow_copy_chain(analysis, local, bound) else {
+                return false;
+            };
+            let InstructionKind::Binary {
+                op: actual_op,
+                lhs,
+                rhs,
+                ..
+            } = kind
+            else {
+                return false;
+            };
+            *actual_op == mir_op
+                && operand_matches(analysis, lhs, left, def_pos, result_local)
+                && operand_matches(analysis, rhs, right, def_pos, result_local)
+        }
+        LiveOperand::Unary(op, inner) => {
+            let Some(local) = operand_local(operand) else {
+                return false;
+            };
+            let Some((_, def_pos, kind)) = follow_copy_chain(analysis, local, bound) else {
+                return false;
+            };
+            let InstructionKind::Unary {
+                op: actual_op,
+                operand,
+                ..
+            } = kind
+            else {
+                return false;
+            };
+            *actual_op == *op
+                && operand_matches(analysis, operand, inner, def_pos, result_local)
+        }
+        LiveOperand::Call(target, args) => {
+            let Some(local) = operand_local(operand) else {
+                return false;
+            };
+            let Some((_, def_pos, kind)) = follow_copy_chain(analysis, local, bound) else {
+                return false;
+            };
+            let InstructionKind::Call {
+                target: actual_target,
+                args: actual_args,
+                ..
+            } = kind
+            else {
+                return false;
+            };
+            *actual_target == *target
+                && actual_args.len() == args.len()
+                && actual_args.iter().zip(args.iter()).all(|(actual, expected)| {
+                    operand_matches(analysis, actual, expected, def_pos, result_local)
+                })
+        }
+        LiveOperand::Member(object_expected, struct_symbol, field_index) => {
+            let Some(local) = operand_local(operand) else {
+                return false;
+            };
+            let Some((_, def_pos, kind)) = follow_copy_chain(analysis, local, bound) else {
+                return false;
+            };
+            let InstructionKind::FieldLoad {
+                object,
+                struct_symbol: actual_symbol,
+                field_index: actual_field,
+                ..
+            } = kind
+            else {
+                return false;
+            };
+            *actual_symbol == *struct_symbol
+                && *actual_field == *field_index
+                && operand_matches(analysis, object, object_expected, def_pos, result_local)
+        }
+        LiveOperand::StructLit(symbol, fields) => {
+            let Some(local) = operand_local(operand) else {
+                return false;
+            };
+            let Some((alloc_local, _, kind)) = follow_copy_chain(analysis, local, bound) else {
+                return false;
+            };
+            let InstructionKind::StructAlloc {
+                struct_symbol: actual_symbol,
+                ..
+            } = kind
+            else {
+                return false;
+            };
+            if *actual_symbol != *symbol {
+                return false;
+            }
+            fields.iter().all(|(field_index, expected)| {
+                analysis.function.blocks.iter().enumerate().any(|(bi, block)| {
+                    block.instructions.iter().enumerate().any(|(ii, instruction)| {
+                        analysis.precedes((bi, ii), bound)
+                            && matches!(
+                                &instruction.kind,
+                                InstructionKind::FieldStore {
+                                    object,
+                                    struct_symbol: store_symbol,
+                                    field_index: store_field,
+                                    value,
+                                } if *object == alloc_local
+                                    && *store_symbol == *symbol
+                                    && *store_field == *field_index
+                                    && operand_matches(
+                                        analysis,
+                                        value,
+                                        expected,
+                                        (bi, ii),
+                                        result_local,
+                                    )
+                            )
+                    })
+                })
+            })
+        }
+        LiveOperand::EnumLit(symbol, variant_index, args) => {
+            let Some(local) = operand_local(operand) else {
+                return false;
+            };
+            let Some((alloc_local, _, kind)) = follow_copy_chain(analysis, local, bound) else {
+                return false;
+            };
+            let InstructionKind::EnumAlloc {
+                enum_symbol: actual_symbol,
+                variant_index: actual_variant,
+                ..
+            } = kind
+            else {
+                return false;
+            };
+            if *actual_symbol != *symbol || *actual_variant != *variant_index {
+                return false;
+            }
+            args.iter().enumerate().all(|(position, expected)| {
+                analysis.function.blocks.iter().enumerate().any(|(bi, block)| {
+                    block.instructions.iter().enumerate().any(|(ii, instruction)| {
+                        analysis.precedes((bi, ii), bound)
+                            && matches!(
+                                &instruction.kind,
+                                InstructionKind::EnumFieldStore {
+                                    object,
+                                    field_index,
+                                    value,
+                                    ..
+                                } if *object == alloc_local
+                                    && *field_index == position
+                                    && operand_matches(
+                                        analysis,
+                                        value,
+                                        expected,
+                                        (bi, ii),
+                                        result_local,
+                                    )
+                            )
+                    })
+                })
+            })
+        }
+        LiveOperand::ArrayLit(elements) => {
+            let Some(local) = operand_local(operand) else {
+                return false;
+            };
+            let Some((alloc_local, _, kind)) = follow_copy_chain(analysis, local, bound) else {
+                return false;
+            };
+            if !matches!(kind, InstructionKind::ArrayAlloc { .. }) {
+                return false;
+            }
+            !elements.is_empty()
+                && elements.iter().all(|expected| {
+                    analysis.function.blocks.iter().enumerate().any(|(bi, block)| {
+                        block.instructions.iter().enumerate().any(|(ii, instruction)| {
+                            analysis.precedes((bi, ii), bound)
+                                && matches!(
+                                    &instruction.kind,
+                                    InstructionKind::IndexStore {
+                                        object,
+                                        value,
+                                        ..
+                                    } if *object == alloc_local
+                                        && operand_matches(
+                                            analysis,
+                                            value,
+                                            expected,
+                                            (bi, ii),
+                                            result_local,
+                                        )
+                                )
+                        })
+                    })
+                })
+        }
+        LiveOperand::ArrayRepeat(value_expected, count) => {
+            let Some(local) = operand_local(operand) else {
+                return false;
+            };
+            let Some((alloc_local, _, kind)) = follow_copy_chain(analysis, local, bound) else {
+                return false;
+            };
+            if !matches!(kind, InstructionKind::ArrayAlloc { .. }) {
+                return false;
+            }
+            let mut stores = 0usize;
+            let mut all_match = true;
+            for (bi, block) in analysis.function.blocks.iter().enumerate() {
+                for (ii, instruction) in block.instructions.iter().enumerate() {
+                    if let InstructionKind::IndexStore { object, value, .. } = &instruction.kind
+                        && *object == alloc_local
+                        && analysis.precedes((bi, ii), bound)
+                    {
+                        stores += 1;
+                        if !operand_matches(
                             analysis,
-                            object,
-                            object_expected,
-                            def_pos,
+                            value,
+                            value_expected,
+                            (bi, ii),
                             result_local,
-                        ) && operand_matches(
-                            analysis,
-                            index,
-                            index_expected,
-                            def_pos,
-                            result_local,
-                        );
+                        ) {
+                            all_match = false;
+                        }
                     }
-                    InstructionKind::Copy { source, .. } => {
-                        let Some(next) = operand_local(source) else {
-                            return false;
-                        };
-                        local = next;
-                        bound = def_pos;
-                    }
-                    InstructionKind::Move { source, .. } => {
-                        local = *source;
-                        bound = def_pos;
-                    }
-                    _ => return false,
                 }
             }
+            all_match && stores == *count
         }
     }
 }
