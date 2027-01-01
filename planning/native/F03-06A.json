@@ -1,6 +1,7 @@
 {
   "id":"F03-06A","phase":4,"required_phase_gate":"P3","status":"in_progress","owner":"Lead","review_required":true,
-  "dispatch":"Sole verifier-builder on ni/aggregate-facts, checkpoint only until Lead confirms both substitutions remotely.",
+  "dispatch":"Sole verifier-builder on ni/aggregate-facts resumed full implementation after checkpoint confirmation.",
+  "checkpoint":"Clean test-only 90130f62ef4e92453a7e668f4ef4b6c4603eaa71 atop f055a1a, dedicated config only. YomYNI01 job 20270101T045815Z-aee2a3fd50ee: rbuild cargo test --locked -p yom-mir --test aggregates aggregate_identity_same_layout -- --exact passed 1/1. Legacy verify_module accepted original and independently altered Holder.inner and Choice.Item payload from A to distinct equal-layout B. Characterization only, not fix evidence.",
   "title":"Checker-bound ordinary aggregate declarations in production MIR admission",
   "design_review":"850abeb F02 feasible; F03 and combined CHANGES_REQUESTED. Independent re-review at 8f8b2d9 ACCEPT F02, F03 and combined; B1-B5 resolved. No interface delta at 4f6d381. P3 approved and five dependencies completed.",
   "authority":"B1: Facts are authoritative, not MIR. Index raw MIR structs and enums together by symbol, counting occurrences across kinds. Each bound symbol must occur exactly once with the expected kind and metadata. No occurrence (including removing an unused bound MIR declaration), wrong kind, multiple occurrences even if identical, or wrong metadata all mismatch. Unbound symbols undergo structural checks only. Test unused removal, duplicates, and unbound resource, collection, specialization and builtin rows.",
