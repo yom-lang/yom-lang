@@ -23,9 +23,10 @@ accepted cycles and forwarding. B2 correction `7a3baaa` passed formatting
 and 77 focused tests. Type alias correction `2b24451` passed formatting,
 Clippy and 49 MIR tests. Correction review requested fixes for current
 parameter reads after mutation, fresh aggregate overwrites and dynamic indices.
-`2117f6f` passed formatting, Clippy and 83 focused tests. Same reviewer
-accepted all corrections. Awaiting server results and blocked on required
-Windows/Linux Actions dispatch for this SHA. Shared compiler unchanged.
+`2117f6f` passed formatting, check, Clippy, build, 83 focused tests,
+2,335 workspace tests and 50 release tests. Same reviewer accepted all
+corrections. Isolated acceptance awaits Windows/Linux Actions evidence
+for this SHA. Shared compiler unchanged.
 Base `447d002` with ADR-045 `dc16798`; G1 still gates landing.
 Owner deferred shorter error-handling syntax. Keep `match` and `?` unchanged.
 Owner approved a separate [EH-01](native/EH-01.json) comparison and
