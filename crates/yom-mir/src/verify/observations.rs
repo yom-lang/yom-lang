@@ -880,42 +880,42 @@ fn is_proven_fresh_object(
     let mut current = local;
     let mut bound = bound;
     let mut visited: HashSet<LocalId> = HashSet::new();
-        loop {
-            if !visited.insert(current) {
-                return false;
-            }
-            let mut definitions = Vec::new();
-            for (block_index, block) in function.blocks.iter().enumerate() {
-                for (instruction_index, instruction) in block.instructions.iter().enumerate() {
-                    if instruction_defines(&instruction.kind, current)
-                        && analysis.precedes((block_index, instruction_index), bound)
-                    {
-                        definitions.push((block_index, instruction_index, &instruction.kind));
-                    }
-                }
-            }
-            if definitions.len() != 1 {
-                return false;
-            }
-            let (def_block, def_index, kind) = definitions[0];
-            match kind {
-                InstructionKind::Copy { source, .. } => {
-                    let Some(next) = operand_local(source) else {
-                        return false;
-                    };
-                    current = next;
-                }
-                InstructionKind::Move { source, .. } => {
-                    current = *source;
-                }
-                InstructionKind::StructAlloc { .. }
-                | InstructionKind::EnumAlloc { .. }
-                | InstructionKind::ArrayAlloc { .. } => return true,
-                _ => return false,
-            }
-            bound = (def_block, def_index);
+    loop {
+        if !visited.insert(current) {
+            return false;
         }
+        let mut definitions = Vec::new();
+        for (block_index, block) in function.blocks.iter().enumerate() {
+            for (instruction_index, instruction) in block.instructions.iter().enumerate() {
+                if instruction_defines(&instruction.kind, current)
+                    && analysis.precedes((block_index, instruction_index), bound)
+                {
+                    definitions.push((block_index, instruction_index, &instruction.kind));
+                }
+            }
+        }
+        if definitions.len() != 1 {
+            return false;
+        }
+        let (def_block, def_index, kind) = definitions[0];
+        match kind {
+            InstructionKind::Copy { source, .. } => {
+                let Some(next) = operand_local(source) else {
+                    return false;
+                };
+                current = next;
+            }
+            InstructionKind::Move { source, .. } => {
+                current = *source;
+            }
+            InstructionKind::StructAlloc { .. }
+            | InstructionKind::EnumAlloc { .. }
+            | InstructionKind::ArrayAlloc { .. } => return true,
+            _ => return false,
+        }
+        bound = (def_block, def_index);
     }
+}
 
 /// Whether the instruction at `pos` may execute before the
 /// capture at `capture_pos` on some reachable path: same block
