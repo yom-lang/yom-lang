@@ -1,5 +1,6 @@
 {
-  "id":"F04-04A","phase":4,"required_phase_gate":"P3","status":"changes_requested","owner":"Lead","review_required":true,
+  "id":"F04-04A","phase":4,"required_phase_gate":"P3","status":"testing","owner":"Lead","review_required":true,
+  "B1_correction":"21c2e2eb61b99794f09b289d15969e4cb84f022e atop fcb79d9. Generic traversal, checked matching, bool and int parity and exact diagnostics. Full rerun pending.",
   "implementation_review":"fcb79d9 CHANGES_REQUESTED B1 only. Generic template checker handles direct conversions but misses nested expressions and member expression statements. Support concrete fixed-source calls in arithmetic, comparisons, conditions, print, locals, total statements and matched checked results. Require bool/int specialization parity; single exact E2005/E2007/E2010, E2032 at nonconcrete argument and E2025 for discarded checked result. B2-B5 and combined interaction otherwise passed inspection. Fresh qualification and review required.",
   "ci":"fcb79d9e568bcc71700ce2c372ca6a5680463def https://github.com/yom-lang/yom-lang/actions/runs/53134172115 passed Windows 164537187868, Linux 164537188147, comparison 164542622330. Main-only 164537189348 skipped by design. Logs confirm convert_integer_matrix and convert_public_example debug and release on both hosts.",
   "implementation":"6f277377f73f296abae205636e0cec2a34994958 atop d120f1a. 32 authorized files, including four new modules/tests, owner example unchanged.",
