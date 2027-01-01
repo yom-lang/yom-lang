@@ -1,6 +1,7 @@
 {
   "id":"F03-07A","phase":4,"required_phase_gate":"P3","status":"in_progress","owner":"Lead","review_required":true,
-  "dispatch":"Sole verifier-builder on ../Yom-signature-facts 8f7f7d4; checkpoint only before Lead remote confirmation.",
+  "dispatch":"Sole verifier-builder on ../Yom-signature-facts resumed implementation after remote confirmation.",
+  "checkpoint":"Clean 27a363c8f23931c2c997dd825aa73a7cce8b1504 test-only atop 8f7f7d4. YomYNI01 config only, rbuild cargo test --locked -p yom-mir --test aggregates direct_signature_same_layout -- --exact passed 1/1 job 20270101T081124Z-7417294af32b: legacy verification accepts inspect(x:A) replaced by equal-layout B. Characterization, not fix.",
   "design_review":"Independent 54fea88 found F03-07A dispatchable after F02-05A acceptance, now confirmed along with P3 and all four dependencies. No F03 interface changes. Combined CHANGES_REQUESTED concerns downstream F04-04A only: no activation until B1-B5 re-reviewed. Include receiver-bearing generic instance control.",
   "title":"Checker-bound direct signatures for source result calls through both production routes",
   "dependencies":["F02-05A","F03-06A","F03-04B","INT-02"],

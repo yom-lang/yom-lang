@@ -40,7 +40,8 @@ acceptance at `3940dbe` resolving B1-B4. Candidate `206a5b1` now prints
 and comparison passed, including the positive FileError and negative JSON
 cases in debug and release on both hosts. Independent F02, F03 and combined
 review accepted without blockers. Integrated unchanged.
-[F03-07A](native/F03-07A.json) direct signature regression underway at `8f7f7d4`.
+[F03-07A](native/F03-07A.json) checkpoint `27a363c` confirmed legacy
+acceptance of a substituted parameter type. Production fix in progress.
 [F04-04A](native/F04-04A.json) through both backends and the owner's
 `255` application: B1-B5 clarified for design re-review before activation.
 Public binary file and byte operations follow F04/F05;
