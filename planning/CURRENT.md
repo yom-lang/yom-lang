@@ -43,7 +43,8 @@ review accepted without blockers. Integrated unchanged.
 [F03-07A](native/F03-07A.json) checkpoint `27a363c` confirmed legacy
 acceptance of a substituted parameter type. Production fix in progress.
 [F04-04A](native/F04-04A.json) through both backends and the owner's
-`255` application: B1-B5 clarified for design re-review before activation.
+`255` application: design accepted at `d01c003` after B1-B5. Isolated
+catalog join `55251ad` awaits F03-07A acceptance before implementation.
 Public binary file and byte operations follow F04/F05;
 structured native returns require F06/F08 and an approved wire contract.
 [F04-03A](native/F04-03A.json) integer catalog `834ba38` and
