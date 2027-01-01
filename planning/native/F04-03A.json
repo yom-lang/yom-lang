@@ -1,6 +1,7 @@
 {
   "id":"F04-03A","phase":4,"required_phase_gate":"P3","status":"testing","owner":"Lead","review_required":true,
   "implementation":"f71bd5ce9eb764e4679cb46fd1c09f661f378d24 on 58a2315, three allowed files only. Compiler classifier, not callable Yom conversions.",
+  "first_attempt":"Clean f71bd5ce9eb764e4679cb46fd1c09f661f378d24 YomYNI01 config only: rbuild --profile fmt 20270101T063321Z-ee7ccf309306 failed single assertion wrap, returned to builder. rbuild --no-sync cargo test --locked -p yom-types --test conversion 20270101T063418Z-794347cb5189 passed all 5 including integer_catalog_matrix. rbuild --no-sync cargo clippy --locked -p yom-types --test conversion -- -D warnings 20270101T063436Z-9fabb7ca050b passed.",
   "title":"Compiler integer conversion range catalog, without language activation",
   "design_review":"Independent ACCEPT d2271db and ADR-043 58a2315, no blockers. P3 approved and four dependencies completed. Check source min-1/max+1 and i128 extrema on every ordered row, including widening Total rows. Include crate docs in test. Combined isolation ACCEPT with F06-03A at e6fe500. Qualify together on isolated ni/g2-private, separate and combined verdicts.",
   "dependencies":["F01-01","F04-01","F04-02A","F03-06A"],

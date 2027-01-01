@@ -14,6 +14,7 @@ and structured C/Rust returns. Owner explicitly approved F04 D1-D12:
 64-bit `usize` on current x64 targets and synthesized declarations from
 one catalog. ADR-043 on `ni/integer-catalog` at `58a2315`; no float or ABI approval.
 [F04-03A](native/F04-03A.json) integer catalog `f71bd5c` is testing.
+Five focused tests and Clippy passed. One assertion needs wrapping.
 [F06-03A](native/F06-03A.json) private bounded binary transfers are in progress
 in isolation after combined design acceptance. No shared landing before G1;
 public I/O waits for F04/F05. Structured native returns still need G4.
