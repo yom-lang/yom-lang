@@ -16,15 +16,23 @@
 //! * a capture must be present exactly once as a call to the
 //!   expected length target whose single argument traces, through
 //!   dominating `Copy`/`Move`/`FieldLoad` definitions only, to the
-//!   expected parameter and field path, followed by a copy of the
-//!   call result into the capture local at the `old(...)` span;
-//!   that local must be initialized before every use, dominate
-//!   every use, and be used at least once;
-//! * a guard must be present exactly once as an `EnumDispatch` at
-//!   the clause span on the function's actual result local (the
-//!   local every `Return` returns), over the expected `Result`
-//!   specialization, whose selected-variant edge reaches the
-//!   clause's postcondition trap while the other edge cannot.
+//!   expected parameter and field path, followed immediately by
+//!   a copy of the call result into the capture local at the
+//!   `old(...)` span, before any other effect; both locals are
+//!   written exactly once and are non-mutable temporaries, the
+//!   capture local dominates every reachable use, and it is
+//!   used at least once;
+//! * a guard must be present exactly once as a reachable
+//!   `EnumDispatch` at the clause span on the function's actual
+//!   result local (the local every `Return` returns), over the
+//!   expected `Result` specialization, dominating every
+//!   reachable normal exit; its selected-variant edge must
+//!   dominate the clause's postcondition trap and every live
+//!   (non-`old`) length observation in the predicate, the other
+//!   edge must never reach the trap, and the result local may
+//!   not be replaced after the dispatch. Dominance is answered
+//!   by linear-space block-removal reachability, shared per
+//!   function, never by quadratic dominator sets.
 //!
 //! Removing or bypassing a capture, substituting its source,
 //! bypassing or inverting a guard, or retagging its edges is
@@ -185,9 +193,18 @@ impl ObservationFacts {
                     .or_insert(Some(function));
             }
         }
+        // One linear-space reachability analysis per function,
+        // shared by every capture and guard row for it (never a
+        // quadratic dominator-set computation per capture).
+        let mut analyses: HashMap<SymbolId, FunctionAnalysis<'_>> = HashMap::new();
+        for (symbol, definition) in &definitions {
+            if let Some(function) = definition {
+                analyses.insert(*symbol, FunctionAnalysis::new(function));
+            }
+        }
         for row in &self.captures {
-            match definitions.get(&row.function) {
-                Some(Some(function)) => verify_capture(function, row, verifier),
+            match analyses.get(&row.function) {
+                Some(analysis) => verify_capture(analysis, row, verifier),
                 _ => verifier.error(
                     row.old_span,
                     format!(
@@ -199,8 +216,16 @@ impl ObservationFacts {
             }
         }
         for row in &self.guards {
-            match definitions.get(&row.function) {
-                Some(Some(function)) => verify_guard(function, row, verifier),
+            match analyses.get(&row.function) {
+                Some(analysis) => {
+                    let capture_spans: Vec<SourceSpan> = self
+                        .captures
+                        .iter()
+                        .filter(|capture| capture.function == row.function)
+                        .map(|capture| capture.call_span)
+                        .collect();
+                    verify_guard(analysis, row, &capture_spans, verifier);
+                }
                 _ => verifier.error(
                     row.clause_span,
                     format!(
@@ -362,84 +387,105 @@ fn guard_fail(verifier: &mut Verifier, row: &GuardRow, message: impl Into<String
     );
 }
 
-/// Dominators (including each reachable block itself) plus the
-/// reachable set, computed over the raw terminator successors so
-/// a forged branch edge cannot manufacture dominance.
-fn dominators(function: &MirFunction) -> (Vec<HashSet<usize>>, Vec<bool>) {
+/// Linear-space reachability for one function, shared across
+/// every capture and guard row that names it.
+///
+/// Dominance is answered by block removal, never by materialized
+/// dominator sets: a reachable block `a` dominates a reachable
+/// block `b` exactly when `b` becomes unreachable from the entry
+/// when `a` is removed. Each query costs one `O(blocks)` visited
+/// vector — linear space, computed over the raw terminator
+/// successors so a forged branch edge cannot manufacture
+/// dominance — instead of quadratic dominator memory recomputed
+/// per capture.
+struct FunctionAnalysis<'a> {
+    function: &'a MirFunction,
+    reachable: Vec<bool>,
+}
+
+impl<'a> FunctionAnalysis<'a> {
+    fn new(function: &'a MirFunction) -> Self {
+        let reachable = reachability(function, None);
+        Self {
+            function,
+            reachable,
+        }
+    }
+
+    /// Whether block `a` dominates block `b`: every entry path
+    /// to `b` passes through `a`. Unreachable blocks are
+    /// dominated by nothing (they never execute).
+    fn dominates(&self, a: usize, b: usize) -> bool {
+        if a >= self.function.blocks.len() || b >= self.function.blocks.len() {
+            return false;
+        }
+        if a == b {
+            return self.reachable[b];
+        }
+        if !self.reachable[b] {
+            return false;
+        }
+        !reachability(self.function, Some(a))[b]
+    }
+
+    /// Whether `earlier` strictly precedes `later` on every
+    /// path: same block in instruction order, or an earlier
+    /// block that dominates the later block.
+    fn precedes(&self, earlier: (usize, usize), later: (usize, usize)) -> bool {
+        if earlier.0 == later.0 {
+            earlier.1 < later.1
+        } else {
+            self.dominates(earlier.0, later.0)
+        }
+    }
+}
+
+/// Entry reachability with one block removed (`None` removes
+/// nothing), over the raw terminator successors.
+fn reachability(function: &MirFunction, removed: Option<usize>) -> Vec<bool> {
     let count = function.blocks.len();
-    let mut predecessors: Vec<Vec<usize>> = vec![Vec::new(); count];
-    let mut reachable = vec![false; count];
-    if count > 0 {
-        let mut pending = vec![0usize];
-        reachable[0] = true;
-        while let Some(block) = pending.pop() {
-            for successor in terminator_successors(&function.blocks[block].terminator) {
-                if successor < count && !reachable[successor] {
-                    reachable[successor] = true;
-                    pending.push(successor);
-                }
+    let mut seen = vec![false; count];
+    if count == 0 || removed == Some(0) {
+        return seen;
+    }
+    let mut pending = vec![0usize];
+    seen[0] = true;
+    while let Some(block) = pending.pop() {
+        for successor in terminator_successors(&function.blocks[block].terminator) {
+            if successor < count
+                && Some(successor) != removed
+                && !seen[successor]
+            {
+                seen[successor] = true;
+                pending.push(successor);
             }
         }
     }
-    for (index, block) in function.blocks.iter().enumerate() {
-        for successor in terminator_successors(&block.terminator) {
-            if successor < count && !predecessors[successor].contains(&index) {
-                predecessors[successor].push(index);
-            }
-        }
-    }
-    let all: HashSet<usize> = (0..count).filter(|index| reachable[*index]).collect();
-    let mut dom: Vec<HashSet<usize>> = (0..count)
-        .map(|index| if reachable[index] { all.clone() } else { HashSet::new() })
-        .collect();
-    if count > 0 && reachable[0] {
-        dom[0] = HashSet::from([0]);
-    }
-    loop {
-        let mut changed = false;
-        for index in 1..count {
-            if !reachable[index] {
-                continue;
-            }
-            let mut next: Option<HashSet<usize>> = None;
-            for predecessor in &predecessors[index] {
-                if !reachable[*predecessor] {
-                    continue;
-                }
-                next = Some(match next {
-                    None => dom[*predecessor].clone(),
-                    Some(current) => current.intersection(&dom[*predecessor]).copied().collect(),
-                });
-            }
-            let Some(mut next) = next else {
-                continue;
-            };
-            next.insert(index);
-            if next != dom[index] {
-                dom[index] = next;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    (dom, reachable)
+    seen
 }
 
-fn dominates(dom: &[HashSet<usize>], a: usize, b: usize) -> bool {
-    a == b || dom.get(b).is_some_and(|set| set.contains(&a))
+/// Whether `kind` defines `local` anywhere it can be written:
+/// its destination, an `EnumUnpack` destination, or an
+/// `IterNext` dest/slot/found output.
+fn instruction_defines(kind: &InstructionKind, local: LocalId) -> bool {
+    match kind {
+        InstructionKind::EnumUnpack { dests, .. } => dests.contains(&local),
+        InstructionKind::IterNext {
+            dest, slot, found, ..
+        } => *dest == local || *slot == local || *found == local,
+        _ => instruction_dest(kind) == Some(local),
+    }
 }
 
-/// Whether `earlier` strictly precedes `later` on every path:
-/// same block in instruction order, or an earlier block that
-/// dominates the later block.
-fn precedes(dom: &[HashSet<usize>], earlier: (usize, usize), later: (usize, usize)) -> bool {
-    if earlier.0 == later.0 {
-        earlier.1 < later.1
-    } else {
-        dominates(dom, earlier.0, later.0)
-    }
+/// How many instructions in `function` define `local` (see
+/// [`instruction_defines`]).
+fn definition_count(function: &MirFunction, local: LocalId) -> usize {
+    function
+        .blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
+        .filter(|instruction| instruction_defines(&instruction.kind, local))
+        .count()
 }
 
 fn instruction_dest(kind: &InstructionKind) -> Option<LocalId> {
@@ -485,11 +531,11 @@ fn operand_local(operand: &Operand) -> Option<LocalId> {
 /// constant, an unpack, an index load, a missing or ambiguous
 /// definition) is not a plain entry place.
 fn trace_source(
-    function: &MirFunction,
-    dom: &[HashSet<usize>],
+    analysis: &FunctionAnalysis<'_>,
     source: LocalId,
     bound: (usize, usize),
 ) -> Option<(usize, Vec<(SymbolId, usize)>)> {
+    let function = analysis.function;
     let mut fields_reversed = Vec::new();
     let mut current = source;
     let mut bound = bound;
@@ -510,8 +556,8 @@ fn trace_source(
         let mut definitions = Vec::new();
         for (block_index, block) in function.blocks.iter().enumerate() {
             for (instruction_index, instruction) in block.instructions.iter().enumerate() {
-                if instruction_dest(&instruction.kind) == Some(current)
-                    && precedes(dom, (block_index, instruction_index), bound)
+                if instruction_defines(&instruction.kind, current)
+                    && analysis.precedes((block_index, instruction_index), bound)
                 {
                     definitions.push((block_index, instruction_index, &instruction.kind));
                 }
@@ -543,8 +589,8 @@ fn trace_source(
     }
 }
 
-fn verify_capture(function: &MirFunction, row: &CaptureRow, verifier: &mut Verifier) {
-    let (dom, reachable) = dominators(function);
+fn verify_capture(analysis: &FunctionAnalysis<'_>, row: &CaptureRow, verifier: &mut Verifier) {
+    let function = analysis.function;
 
     // The expected length call, exactly once at its trusted span.
     let mut calls = Vec::new();
@@ -581,6 +627,24 @@ fn verify_capture(function: &MirFunction, row: &CaptureRow, verifier: &mut Verif
     }
     let (call_block, call_index, call_dest, call_args) =
         calls.into_iter().next().expect("one call");
+    // The call result local is written exactly once — by this
+    // call — and is a plain non-mutable temporary. Any second
+    // definition (or a forged mutable temporary) could overwrite
+    // the observed entry length before the capture copy reads it.
+    if definition_count(function, call_dest) != 1
+        || function
+            .locals
+            .get(call_dest.index())
+            .is_none_or(|local| local.mutable)
+    {
+        capture_fail(
+            verifier,
+            row,
+            "the capture call result local is redefined or mutable; the entry \
+             observation can be overwritten before it is captured",
+        );
+        return;
+    }
     if call_args.len() != 1 {
         capture_fail(verifier, row, "the capture call must take exactly one argument");
         return;
@@ -594,7 +658,7 @@ fn verify_capture(function: &MirFunction, row: &CaptureRow, verifier: &mut Verif
         return;
     };
     let Some((param_index, fields)) =
-        trace_source(function, &dom, source_local, (call_block, call_index))
+        trace_source(analysis, source_local, (call_block, call_index))
     else {
         capture_fail(
             verifier,
@@ -614,15 +678,18 @@ fn verify_capture(function: &MirFunction, row: &CaptureRow, verifier: &mut Verif
     }
 
     // The entry copy of the call result into the capture local,
-    // exactly once at the trusted `old(...)` span, after the call.
-    let call_position = (call_block, call_index);
+    // exactly once at the trusted `old(...)` span, immediately
+    // after the call in the same entry block: no intervening
+    // instruction may run an effect (or overwrite anything)
+    // between observing the entry length and snapshotting it.
     let mut copies = Vec::new();
     for (block_index, block) in function.blocks.iter().enumerate() {
         for (instruction_index, instruction) in block.instructions.iter().enumerate() {
             if let InstructionKind::Copy { dest, source } = &instruction.kind
                 && operand_local(source) == Some(call_dest)
                 && instruction.span == row.old_span
-                && precedes(&dom, call_position, (block_index, instruction_index))
+                && block_index == call_block
+                && instruction_index == call_index + 1
             {
                 copies.push((block_index, instruction_index, *dest));
             }
@@ -633,19 +700,36 @@ fn verify_capture(function: &MirFunction, row: &CaptureRow, verifier: &mut Verif
             verifier,
             row,
             "expected exactly one entry copy of the capture call result at the \
-             `old(...)` span after the call",
+             `old(...)` span immediately after the call, before any other effect",
         );
         return;
     }
     let (copy_block, copy_index, capture_local) = copies[0];
-    if !reachable[copy_block] {
+    if !analysis.reachable[copy_block] {
         capture_fail(verifier, row, "the capture copy is in an unreachable block");
         return;
     }
+    // The capture local likewise is written exactly once — by
+    // that entry copy — and is a plain non-mutable temporary, so
+    // no later body effect can rewrite the entry value the
+    // postcondition observes.
+    if definition_count(function, capture_local) != 1 {
+        capture_fail(
+            verifier,
+            row,
+            "the capture local is redefined after its entry copy; the captured \
+             entry value can be overwritten before the postcondition reads it",
+        );
+        return;
+    }
     match function.locals.get(capture_local.index()) {
-        Some(local) if local.ty == Type::int() => {}
+        Some(local) if local.ty == Type::int() && !local.mutable => {}
         _ => {
-            capture_fail(verifier, row, "the capture local must have type `int`");
+            capture_fail(
+                verifier,
+                row,
+                "the capture local must be a non-mutable `int` temporary",
+            );
             return;
         }
     }
@@ -683,7 +767,8 @@ fn verify_capture(function: &MirFunction, row: &CaptureRow, verifier: &mut Verif
     // return can reach) never execute and keep only the
     // structural checks, exactly as elsewhere in the verifier.
     if uses.iter().any(|use_position| {
-        reachable[use_position.0] && !precedes(&dom, (copy_block, copy_index), *use_position)
+        analysis.reachable[use_position.0]
+            && !analysis.precedes((copy_block, copy_index), *use_position)
     }) {
         capture_fail(
             verifier,
@@ -693,10 +778,16 @@ fn verify_capture(function: &MirFunction, row: &CaptureRow, verifier: &mut Verif
     }
 }
 
-fn verify_guard(function: &MirFunction, row: &GuardRow, verifier: &mut Verifier) {
+fn verify_guard(
+    analysis: &FunctionAnalysis<'_>,
+    row: &GuardRow,
+    capture_call_spans: &[SourceSpan],
+    verifier: &mut Verifier,
+) {
+    let function = analysis.function;
     // The dispatch for this clause, exactly once at its span.
     let mut dispatches = Vec::new();
-    for block in &function.blocks {
+    for (block_index, block) in function.blocks.iter().enumerate() {
         if let TerminatorKind::EnumDispatch {
             object,
             enum_symbol,
@@ -704,7 +795,7 @@ fn verify_guard(function: &MirFunction, row: &GuardRow, verifier: &mut Verifier)
         } = &block.terminator.kind
             && block.terminator.span == row.clause_span
         {
-            dispatches.push((object.clone(), *enum_symbol, edges.clone()));
+            dispatches.push((block_index, object.clone(), *enum_symbol, edges.clone()));
         }
     }
     if dispatches.len() != 1 {
@@ -720,7 +811,19 @@ fn verify_guard(function: &MirFunction, row: &GuardRow, verifier: &mut Verifier)
         );
         return;
     }
-    let (object, enum_symbol, edges) = dispatches.into_iter().next().expect("one dispatch");
+    let (dispatch_block, object, enum_symbol, edges) =
+        dispatches.into_iter().next().expect("one dispatch");
+    // A kept-but-unreachable dispatch guards nothing: it must
+    // lie on every normal exit path (checked below), starting
+    // with being reachable at all.
+    if !analysis.reachable[dispatch_block] {
+        guard_fail(
+            verifier,
+            row,
+            "the outcome dispatch is unreachable; every normal exit bypasses the guard",
+        );
+        return;
+    }
     if enum_symbol != row.enum_symbol {
         guard_fail(
             verifier,
@@ -769,6 +872,29 @@ fn verify_guard(function: &MirFunction, row: &GuardRow, verifier: &mut Verifier)
         }
     }
 
+    // The dispatch must dominate every reachable normal exit:
+    // no return may be reached without passing through it, so
+    // detaching the dispatch block while keeping the predicate
+    // (a kept-but-bypassed guard) cannot satisfy this row.
+    let exits_bypass_dispatch = function
+        .blocks
+        .iter()
+        .enumerate()
+        .any(|(block_index, block)| {
+            matches!(block.terminator.kind, TerminatorKind::Return { .. })
+                && analysis.reachable[block_index]
+                && !analysis.dominates(dispatch_block, block_index)
+        });
+    if exits_bypass_dispatch {
+        guard_fail(
+            verifier,
+            row,
+            "a reachable normal exit is not dominated by the outcome dispatch; \
+             the guard is bypassed on that exit",
+        );
+        return;
+    }
+
     // Exactly the two trusted variant edges, with the selected
     // tag reaching the clause trap and the other edge never
     // reaching it.
@@ -808,16 +934,15 @@ fn verify_guard(function: &MirFunction, row: &GuardRow, verifier: &mut Verifier)
         .enumerate()
         .filter(|(_, block)| {
             block.terminator.span == row.clause_span
-                && match &block.terminator.kind {
+                && matches!(
+                    &block.terminator.kind,
                     TerminatorKind::Trap {
                         kind: TrapKind::PostconditionFailed,
-                    }
-                    | TerminatorKind::ContractTrap {
+                    } | TerminatorKind::ContractTrap {
                         kind: TrapKind::PostconditionFailed,
                         ..
-                    } => true,
-                    _ => false,
-                }
+                    }
+                )
         })
         .map(|(index, _)| index)
         .collect();
@@ -852,6 +977,95 @@ fn verify_guard(function: &MirFunction, row: &GuardRow, verifier: &mut Verifier)
             row,
             "the non-selected edge reaches the guarded predicate trap; \
              the inactive clause would be evaluated",
+        );
+        return;
+    }
+
+    // The selected edge must dominate the guarded check itself:
+    // every path to the trap (and to each live, post-state
+    // length observation in this predicate) must enter through
+    // the selected target block. Eager `old(...)` captures are
+    // excluded — they are evaluated at entry, before the guard,
+    // by design — but no other entry into the predicate may
+    // bypass the selected edge.
+    if trap_blocks
+        .iter()
+        .any(|trap_block| !analysis.dominates(selected_target, *trap_block))
+    {
+        guard_fail(
+            verifier,
+            row,
+            "the selected-variant edge does not dominate the guarded predicate trap; \
+             the predicate can be entered without the selected edge",
+        );
+        return;
+    }
+    let live_observation_bypasses = function
+        .blocks
+        .iter()
+        .enumerate()
+        .any(|(block_index, block)| {
+            analysis.reachable[block_index]
+                && !analysis.dominates(selected_target, block_index)
+                && block.instructions.iter().any(|instruction| {
+                    instruction.span.file() == row.clause_span.file()
+                        && instruction.span.start() >= row.clause_span.start()
+                        && instruction.span.end() <= row.clause_span.end()
+                        && !capture_call_spans.contains(&instruction.span)
+                        && matches!(
+                            &instruction.kind,
+                            InstructionKind::Call {
+                                target: CallTarget::BufferLen | CallTarget::StringLen,
+                                ..
+                            }
+                        )
+                })
+        });
+    if live_observation_bypasses {
+        guard_fail(
+            verifier,
+            row,
+            "a live length observation in the guarded predicate is not dominated \
+             by the selected-variant edge; the predicate can be entered without it",
+        );
+        return;
+    }
+
+    // The dispatched-on result may not be replaced after the
+    // dispatch: on every path leaving the dispatch block (other
+    // than instructions before its terminator in that block),
+    // no definition, store, unpack or drop may rewrite the
+    // actual result local whose tag was just guarded.
+    let after_dispatch = reachable_from(function, dispatch_block);
+    let result_replaced = function
+        .blocks
+        .iter()
+        .enumerate()
+        .any(|(block_index, block)| {
+            block_index != dispatch_block
+                && after_dispatch.contains(&block_index)
+                && block.instructions.iter().any(|instruction| {
+                    instruction_defines(&instruction.kind, result_local)
+                        || matches!(
+                            &instruction.kind,
+                            InstructionKind::FieldStore { object, .. }
+                            | InstructionKind::EnumFieldStore { object, .. }
+                            | InstructionKind::IndexStore { object, .. }
+                            | InstructionKind::EnumUnpack { object, .. }
+                                if *object == result_local
+                        )
+                        || matches!(
+                            &instruction.kind,
+                            InstructionKind::Drop { local } if *local == result_local
+                        )
+                })
+        });
+    if result_replaced {
+        guard_fail(
+            verifier,
+            row,
+            "the actual result local is replaced after the outcome dispatch; \
+             the returned tag can differ from the guarded tag",
         );
     }
 }

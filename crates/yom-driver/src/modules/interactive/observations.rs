@@ -85,7 +85,10 @@ fn observation_two_module_wrong_result_traps_at_defining_clause() {
             assert_eq!(kind, yom_mir::TrapKind::PostconditionFailed);
             let span = span.expect("trap span");
             let file = sources.file(span.file()).expect("span file");
-            assert_eq!(file.line_column(span.start()), (line, 5));
+            assert_eq!(
+                file.line_column(span.start()),
+                yom_source::LineColumn::new(line, 5)
+            );
         }
         other => panic!("expected postcondition trap, got {other:?}"),
     }

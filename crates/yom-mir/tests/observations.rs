@@ -10,12 +10,13 @@ use yom_diagnostics::Diagnostic;
 use yom_hir::CallTarget;
 use yom_lexer::lex;
 use yom_mir::{
-    AggregateFacts, CollectionFacts, InstructionKind, MirFunction, MirModule, ObservationFacts,
-    Operand, SignatureFacts, TerminatorKind, verify_module, verify_module_with_observation_facts,
+    AggregateFacts, BlockId, CollectionFacts, Instruction, InstructionKind, MirFunction, MirModule,
+    ObservationFacts, Operand, SignatureFacts, TerminatorKind, verify_module,
+    verify_module_with_observation_facts,
 };
 use yom_parser::parse;
 use yom_resolve::resolve_module;
-use yom_source::{SourceFile, SourceId};
+use yom_source::{SourceFile, SourceId, SourceSpan};
 use yom_types::check_module;
 
 fn lower_factored(source: &str) -> (MirModule, ObservationFacts) {
@@ -245,5 +246,192 @@ fn observation_guard_wrong_result_object_is_rejected() {
             break;
         }
     }
+    expect_rejected(&mir, &facts, "observation clause");
+}
+
+/// Locates the entry capture call and the copy snapshotting it.
+fn capture_call_and_copy(function: &MirFunction) -> (usize, usize, usize, yom_mir::LocalId) {
+    let (call_block, call_index) = first_length_call(function);
+    let InstructionKind::Call { dest, .. } =
+        function.blocks[call_block].instructions[call_index].kind
+    else {
+        panic!("length call");
+    };
+    let call_dest = dest.expect("capture call destination");
+    for (block_index, block) in function.blocks.iter().enumerate() {
+        for (instruction_index, instruction) in block.instructions.iter().enumerate() {
+            if let InstructionKind::Copy { dest, source } = &instruction.kind
+                && matches!(source, Operand::Local(local) if *local == call_dest)
+            {
+                return (call_block, call_index, instruction_index, *dest);
+            }
+        }
+    }
+    panic!("capture copy present");
+}
+
+#[test]
+fn observation_capture_call_dest_overwrite_is_rejected() {
+    let (mut mir, facts) = lower_factored(CAPTURE_SOURCE);
+    let function = function_mut(&mut mir, "g");
+    let (call_block, call_index, _copy_index, _capture) = capture_call_and_copy(function);
+    let call_instruction = &function.blocks[call_block].instructions[call_index];
+    let InstructionKind::Call { dest, .. } = call_instruction.kind else {
+        panic!("length call");
+    };
+    let call_dest = dest.expect("capture call destination");
+    let span: SourceSpan = call_instruction.span;
+    // Forge an intervening effect that overwrites the observed
+    // entry length between the call and its capture copy.
+    function.blocks[call_block].instructions.insert(
+        call_index + 1,
+        Instruction {
+            kind: InstructionKind::Const {
+                dest: call_dest,
+                value: yom_types::ConstValue::Int(99),
+            },
+            span,
+        },
+    );
+    expect_rejected(&mir, &facts, "observation capture");
+}
+
+#[test]
+fn observation_capture_local_overwrite_is_rejected() {
+    let (mut mir, facts) = lower_factored(CAPTURE_SOURCE);
+    let function = function_mut(&mut mir, "g");
+    let (_call_block, _call_index, copy_index, capture_local) =
+        capture_call_and_copy(function);
+    let (copy_block, span) = {
+        let mut found = None;
+        for (block_index, block) in function.blocks.iter().enumerate() {
+            for (instruction_index, instruction) in block.instructions.iter().enumerate() {
+                if instruction_index == copy_index
+                    && matches!(
+                        &instruction.kind,
+                        InstructionKind::Copy { dest, .. } if *dest == capture_local
+                    )
+                {
+                    found = Some((block_index, instruction.span));
+                }
+            }
+        }
+        found.expect("capture copy present")
+    };
+    // Rewrite the captured entry value after its entry copy but
+    // before the postcondition reads it.
+    function.blocks[copy_block].instructions.insert(
+        copy_index + 1,
+        Instruction {
+            kind: InstructionKind::Const {
+                dest: capture_local,
+                value: yom_types::ConstValue::Int(99),
+            },
+            span,
+        },
+    );
+    expect_rejected(&mir, &facts, "observation capture");
+}
+
+#[test]
+fn observation_guard_kept_dispatch_bypass_is_rejected() {
+    let (mut mir, facts) = lower_factored(GUARD_SOURCE);
+    let function = function_mut(&mut mir, "f");
+    // Locate the first dispatch and its selected (`Ok`, variant
+    // 0) target, then retarget every predecessor edge to that
+    // target: the dispatch and its trap stay perfectly intact,
+    // but no path reaches the dispatch any more.
+    let mut dispatch_block = None;
+    let mut selected_target: Option<BlockId> = None;
+    for (block_index, block) in function.blocks.iter().enumerate() {
+        if let TerminatorKind::EnumDispatch { edges, .. } = &block.terminator.kind {
+            dispatch_block = Some(block_index);
+            selected_target = edges
+                .iter()
+                .find(|edge| edge.variant_index == 0)
+                .map(|edge| edge.target);
+            break;
+        }
+    }
+    let dispatch_block = dispatch_block.expect("dispatch present");
+    let selected_target = selected_target.expect("selected edge present");
+    let mut retargeted = 0usize;
+    for block in &mut function.blocks {
+        match &mut block.terminator.kind {
+            TerminatorKind::Goto { target } if target.index() == dispatch_block => {
+                *target = selected_target;
+                retargeted += 1;
+            }
+            TerminatorKind::Branch {
+                then_block,
+                else_block,
+                ..
+            } => {
+                if then_block.index() == dispatch_block {
+                    *then_block = selected_target;
+                    retargeted += 1;
+                }
+                if else_block.index() == dispatch_block {
+                    *else_block = selected_target;
+                    retargeted += 1;
+                }
+            }
+            TerminatorKind::EnumDispatch { edges, .. } => {
+                for edge in edges.iter_mut() {
+                    if edge.target.index() == dispatch_block {
+                        edge.target = selected_target;
+                        retargeted += 1;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(retargeted > 0, "dispatch predecessors present");
+    expect_rejected(&mir, &facts, "observation clause");
+}
+
+#[test]
+fn observation_guard_result_replacement_is_rejected() {
+    let (mut mir, facts) = lower_factored(GUARD_SOURCE);
+    let function = function_mut(&mut mir, "f");
+    let input = function.params[0];
+    // The actual result local (every `Return` returns it).
+    let mut result_local = None;
+    for block in &function.blocks {
+        if let TerminatorKind::Return {
+            value: Some(Operand::Local(local)),
+        } = &block.terminator.kind
+        {
+            result_local = Some(*local);
+        }
+    }
+    let result_local = result_local.expect("result local present");
+    // After the dispatch, in its selected block, replace the
+    // guarded result with the (unrelated) input result before
+    // the predicate and return continue.
+    let mut dispatch_span = None;
+    let mut selected_block = None;
+    for block in &function.blocks {
+        if let TerminatorKind::EnumDispatch { edges, .. } = &block.terminator.kind {
+            dispatch_span = Some(block.terminator.span);
+            selected_block = edges
+                .iter()
+                .find(|edge| edge.variant_index == 0)
+                .map(|edge| edge.target.index());
+            break;
+        }
+    }
+    let selected_block = selected_block.expect("selected block present");
+    function.blocks[selected_block].instructions.insert(
+        0,
+        Instruction {
+            kind: InstructionKind::Copy {
+                dest: result_local,
+                source: Operand::Local(input),
+            },
+            span: dispatch_span.expect("dispatch span present"),
+        },
+    );
     expect_rejected(&mir, &facts, "observation clause");
 }
