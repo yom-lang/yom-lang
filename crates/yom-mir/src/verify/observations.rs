@@ -20,8 +20,11 @@
 //!   a copy of the call result into the capture local at the
 //!   `old(...)` span, before any other effect; both locals are
 //!   written exactly once and are non-mutable temporaries, the
-//!   capture local dominates every reachable use, and it is
-//!   used at least once;
+//!   capture precedes every reachable body effect (by the
+//!   trusted HIR body boundary, entry invariants and
+//!   preconditions legitimately excepted) and dominates every
+//!   reachable normal exit, the capture local dominates every
+//!   reachable use, and it is used at least once;
 //! * a guard must be present exactly once as a reachable
 //!   `EnumDispatch` at the clause span on the function's actual
 //!   result local (the local every `Return` returns), over the
@@ -43,7 +46,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use yom_hir::{CallTarget, ContractKind, HirExpr, HirExprKind, HirModule, HirResultTag};
+use yom_hir::{
+    CallTarget, ContractKind, HirBlock, HirExpr, HirExprKind, HirModule, HirResultTag, HirStmtKind,
+};
 use yom_resolve::SymbolId;
 use yom_source::SourceSpan;
 use yom_types::Type;
@@ -63,6 +68,11 @@ struct CaptureRow {
     target: CallTarget,
     param_index: usize,
     fields: Vec<(SymbolId, usize)>,
+    /// Trusted spans of the owning function's body statements
+    /// (the HIR body boundary): entry invariants and
+    /// preconditions live outside these intervals, body effects
+    /// inside them.
+    body_spans: Vec<SourceSpan>,
 }
 
 /// One trusted guarded-clause obligation for a clause whose
@@ -105,9 +115,16 @@ impl ObservationFacts {
         for function in &module.functions {
             let param_symbols: Vec<SymbolId> =
                 function.params.iter().map(|param| param.symbol).collect();
+            let body_spans = body_statement_spans(&function.body);
             for clause in &function.contracts {
                 if clause.kind == ContractKind::Ensures {
-                    collect_captures(&clause.expr, function.symbol, &param_symbols, &mut facts);
+                    collect_captures(
+                        &clause.expr,
+                        function.symbol,
+                        &param_symbols,
+                        &body_spans,
+                        &mut facts,
+                    );
                 }
                 if let Some(selector) = clause.selector
                     && clause.kind == ContractKind::Ensures
@@ -267,6 +284,7 @@ fn collect_captures(
     expr: &HirExpr,
     function: SymbolId,
     param_symbols: &[SymbolId],
+    body_spans: &[SourceSpan],
     facts: &mut ObservationFacts,
 ) {
     match &expr.kind {
@@ -289,55 +307,120 @@ fn collect_captures(
                     target: *target,
                     param_index,
                     fields,
+                    body_spans: body_spans.to_vec(),
                 }),
                 None => facts.invalid = true,
             }
         }
         HirExprKind::Unary { operand, .. } => {
-            collect_captures(operand, function, param_symbols, facts)
+            collect_captures(operand, function, param_symbols, body_spans, facts)
         }
         HirExprKind::Binary { left, right, .. } => {
-            collect_captures(left, function, param_symbols, facts);
-            collect_captures(right, function, param_symbols, facts);
+            collect_captures(left, function, param_symbols, body_spans, facts);
+            collect_captures(right, function, param_symbols, body_spans, facts);
         }
         HirExprKind::Call { args, .. } => {
             for arg in args {
-                collect_captures(arg, function, param_symbols, facts);
+                collect_captures(arg, function, param_symbols, body_spans, facts);
             }
         }
         HirExprKind::Member { object, .. } => {
-            collect_captures(object, function, param_symbols, facts)
+            collect_captures(object, function, param_symbols, body_spans, facts)
         }
         HirExprKind::Index { object, index } => {
-            collect_captures(object, function, param_symbols, facts);
-            collect_captures(index, function, param_symbols, facts);
+            collect_captures(object, function, param_symbols, body_spans, facts);
+            collect_captures(index, function, param_symbols, body_spans, facts);
         }
         HirExprKind::StructLit { fields, .. } => {
             for (_, value) in fields {
-                collect_captures(value, function, param_symbols, facts);
+                collect_captures(value, function, param_symbols, body_spans, facts);
             }
         }
         HirExprKind::EnumLit { args, .. } => {
             for arg in args {
-                collect_captures(arg, function, param_symbols, facts);
+                collect_captures(arg, function, param_symbols, body_spans, facts);
             }
         }
         HirExprKind::ArrayLit(elements) => {
             for element in elements {
-                collect_captures(element, function, param_symbols, facts);
+                collect_captures(element, function, param_symbols, body_spans, facts);
             }
         }
         HirExprKind::ArrayRepeat { value, .. } => {
-            collect_captures(value, function, param_symbols, facts)
+            collect_captures(value, function, param_symbols, body_spans, facts)
         }
         HirExprKind::MutArg(inner) | HirExprKind::MoveArg(inner) => {
-            collect_captures(inner, function, param_symbols, facts)
+            collect_captures(inner, function, param_symbols, body_spans, facts)
         }
         HirExprKind::Propagate { operand, .. } => {
-            collect_captures(operand, function, param_symbols, facts)
+            collect_captures(operand, function, param_symbols, body_spans, facts)
         }
         HirExprKind::Literal(_) | HirExprKind::Local(_) | HirExprKind::FunctionRef(_) => {}
     }
+}
+
+/// Trusted body-boundary spans for one function: every
+/// statement span in its HIR body, recursively through nested
+/// blocks. Entry invariants and preconditions are evaluated
+/// from spans outside these intervals (struct declarations and
+/// the contract prefix), so an instruction whose span lies
+/// inside a body interval is a body instruction by construction,
+/// in defining, imported, inherited and specialized alike.
+fn body_statement_spans(block: &HirBlock) -> Vec<SourceSpan> {
+    fn collect_block(block: &HirBlock, out: &mut Vec<SourceSpan>) {
+        for statement in &block.statements {
+            out.push(statement.span);
+            match &statement.kind {
+                HirStmtKind::If {
+                    then_block,
+                    else_block,
+                    ..
+                } => {
+                    collect_block(then_block, out);
+                    if let Some(else_block) = else_block {
+                        collect_block(else_block, out);
+                    }
+                }
+                HirStmtKind::While { body, .. } | HirStmtKind::For { body, .. } => {
+                    collect_block(body, out)
+                }
+                HirStmtKind::Match { arms, .. } => {
+                    for arm in arms {
+                        collect_block(&arm.body, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut spans = Vec::new();
+    collect_block(block, &mut spans);
+    spans
+}
+
+/// Whether `kind` is an observable body effect (a call, store,
+/// transfer, allocation or drop) rather than a pure temporary
+/// computation (loads, arithmetic, conversions, borrow markers).
+fn is_body_effect(kind: &InstructionKind) -> bool {
+    matches!(
+        kind,
+        InstructionKind::Call { .. }
+            | InstructionKind::Copy { .. }
+            | InstructionKind::Move { .. }
+            | InstructionKind::Const { .. }
+            | InstructionKind::MakeString { .. }
+            | InstructionKind::Drop { .. }
+            | InstructionKind::StructAlloc { .. }
+            | InstructionKind::FieldStore { .. }
+            | InstructionKind::EnumAlloc { .. }
+            | InstructionKind::EnumFieldStore { .. }
+            | InstructionKind::EnumUnpack { .. }
+            | InstructionKind::ArrayAlloc { .. }
+            | InstructionKind::IndexStore { .. }
+            | InstructionKind::Clone { .. }
+            | InstructionKind::IterNext { .. }
+            | InstructionKind::IterWriteBack { .. }
+    )
 }
 
 /// Resolves a capture place to its parameter position and
@@ -732,6 +815,64 @@ fn verify_capture(analysis: &FunctionAnalysis<'_>, row: &CaptureRow, verifier: &
             );
             return;
         }
+    }
+
+    // The capture is an entry capture: adjacency alone would
+    // still accept the intact call+copy pair moved after a body
+    // effect in the same block, observing post-effect state.
+    // The trusted HIR body boundary separates the legitimate
+    // entry region (receiver/parameter invariants and
+    // preconditions, whose spans lie outside every body
+    // statement) from body effects inside it: the capture must
+    // strictly precede every reachable body effect, and its
+    // block must dominate every reachable normal exit, so no
+    // exit — including a guarded clause's eager capture — can
+    // bypass it.
+    let exits_bypass_capture = function
+        .blocks
+        .iter()
+        .enumerate()
+        .any(|(block_index, block)| {
+            matches!(block.terminator.kind, TerminatorKind::Return { .. })
+                && analysis.reachable[block_index]
+                && !analysis.dominates(call_block, block_index)
+        });
+    if exits_bypass_capture {
+        capture_fail(
+            verifier,
+            row,
+            "a reachable normal exit is not dominated by the entry capture; \
+             the capture can be bypassed on that exit",
+        );
+        return;
+    }
+    let body_effect_before_capture = function
+        .blocks
+        .iter()
+        .enumerate()
+        .any(|(block_index, block)| {
+            analysis.reachable[block_index]
+                && block.instructions.iter().enumerate().any(|(instruction_index, instruction)| {
+                    is_body_effect(&instruction.kind)
+                        && row.body_spans.iter().any(|body_span| {
+                            instruction.span.file() == body_span.file()
+                                && instruction.span.start() >= body_span.start()
+                                && instruction.span.end() <= body_span.end()
+                        })
+                        && !analysis.precedes(
+                            (call_block, call_index),
+                            (block_index, instruction_index),
+                        )
+                })
+        });
+    if body_effect_before_capture {
+        capture_fail(
+            verifier,
+            row,
+            "a body effect executes before the entry capture; the captured length \
+             is not the entry length",
+        );
+        return;
     }
 
     // The capture local must be used, and every use must be

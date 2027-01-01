@@ -328,6 +328,39 @@ fn observation_capture_local_overwrite_is_rejected() {
 }
 
 #[test]
+fn observation_capture_moved_after_body_push_is_rejected() {
+    let (mut mir, facts) = lower_factored(CAPTURE_SOURCE);
+    let function = function_mut(&mut mir, "g");
+    let (call_block, call_index, copy_index, _capture) = capture_call_and_copy(function);
+    // Move the intact, still-adjacent call+copy pair to just
+    // after the body's `buffer_push` in the same block: the
+    // capture would then observe the post-push length (3)
+    // instead of the entry length (2).
+    let copy_instruction = function.blocks[call_block].instructions.remove(copy_index);
+    let call_instruction = function.blocks[call_block].instructions.remove(call_index);
+    let push_index = function.blocks[call_block]
+        .instructions
+        .iter()
+        .position(|instruction| {
+            matches!(
+                &instruction.kind,
+                InstructionKind::Call {
+                    target: CallTarget::BufferPush,
+                    ..
+                }
+            )
+        })
+        .expect("body buffer_push in the capture block");
+    function.blocks[call_block]
+        .instructions
+        .insert(push_index + 1, call_instruction);
+    function.blocks[call_block]
+        .instructions
+        .insert(push_index + 2, copy_instruction);
+    expect_rejected(&mir, &facts, "observation capture");
+}
+
+#[test]
 fn observation_guard_kept_dispatch_bypass_is_rejected() {
     let (mut mir, facts) = lower_factored(GUARD_SOURCE);
     let function = function_mut(&mut mir, "f");
