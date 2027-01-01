@@ -442,6 +442,35 @@ fn struct_field(name: &str, ty: Type, offset: usize) -> MirField {
     }
 }
 
+/// Builds an acyclic chain `S0 -> S1 -> ... -> S{count-1} -> int`.
+///
+/// Each struct has a single `next` field at offset 0 with an 8/8 layout and
+/// `copyable: true`; the final struct's field is the `int` leaf. Callers can
+/// mutate the returned module to derive cyclic variants of the same chain.
+fn nominal_chain_module(count: usize) -> MirModule {
+    assert!(count > 0, "chain needs at least the leaf struct");
+    metadata_module(
+        (0..count)
+            .map(|index| {
+                let next = if index + 1 < count {
+                    Type::Struct(SymbolId::from_index(index + 1))
+                } else {
+                    Type::int()
+                };
+                MirStruct {
+                    symbol: SymbolId::from_index(index),
+                    name: format!("S{index}"),
+                    fields: vec![struct_field("next", next, 0)],
+                    copyable: true,
+                    layout: Layout { size: 8, align: 8 },
+                    destruction_hook: None,
+                    collection: None,
+                }
+            })
+            .collect(),
+    )
+}
+
 #[test]
 fn lowering_uses_physical_handle_slot_offsets_for_struct_metadata() {
     let module = lower_source(concat!(
@@ -589,4 +618,10 @@ fn verifier_rejects_invalid_physical_struct_metadata() {
         collection: None,
     }]);
     expect_invalid(&misaligned, "is not aligned");
+}
+
+#[test]
+fn nominal_graph_deep_chain() {
+    let module = nominal_chain_module(8192);
+    verify_module(&module).expect("8192-deep nominal chain verifies");
 }
