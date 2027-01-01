@@ -53,7 +53,8 @@ owner example. Recovered `6f27737` printed `255` twice natively; the Linux
 interpreter/native matrix and focused suites passed. Corrected `fcb79d9`
 passed ten remote jobs including 2,249 workspace tests and 66 release
 driver tests. [Dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/53134172115)
-and independent review pending. Still isolated until G1 and D12 are satisfied.
+and comparison passed. Both hosts ran the matrix and owner example in debug
+and release. Independent review pending. Still isolated until G1 and D12 are satisfied.
 Public binary file and byte operations follow F04/F05;
 structured native returns require F06/F08 and an approved wire contract.
 [F04-03A](native/F04-03A.json) integer catalog `834ba38` and
