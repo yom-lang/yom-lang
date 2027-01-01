@@ -1,7 +1,8 @@
 {
   "id":"F03-05A",
   "title":"Stack-independent MIR aggregate verification and shared ownership facts",
-  "phase":4,"required_phase_gate":"P3","status":"pending","owner":"Lead","review_required":true,
+  "phase":4,"required_phase_gate":"P3","status":"ready","owner":"Lead","review_required":true,
+  "design_review":"Independent ACCEPT 4ca5ab4. P3 approved, five dependencies complete. Use sparse-safe graph keys, never allocate by raw symbol index. Record observed checkpoint outcome.",
   "parent":"foundation/F03.md step 2, 03a and nested-resource portion of 03d. Existing structural checks only, not new nominal authority or G1 closure.",
   "base":"e84a943efb87e8d3a4d10f89cce4055c4c9ce2f8 (Alpha cb6af3e replay), ni/f03-layout in ../Yom-f03-layout. YomYNI01 exclusively Lead.",
   "dependencies":["F01-01","F02-01","F02-04A","F03-04B","INT-02"],

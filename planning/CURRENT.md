@@ -3,6 +3,12 @@
 **Native priority on `ni/yni`:** New integrations paused for foundation work.
 Owner authorized six parallel workstreams with balanced agent allocation.
 Thirty-three bounded foundation assignments completed, not thirty-three capabilities.
+[F03-05A](native/F03-05A.json) is ready after independent design ACCEPT on
+the accepted `e84a943` baseline. Replace recursive MIR metadata walks for
+Copy, resource and Child containment and cycle checks. First measure the
+unchanged verifier with an 8,192-declaration chain on YomYNI01.
+Alpha acknowledged the integration pin (A5-015); A5-016 reports Stage 7
+application acceptance without a production compiler delta.
 [Parallel preparation](native/foundation/value-wave.md) accepted from
 INT-01 after combined design ACCEPT `dcd9c8c`: F04-01 proposal corrections,
 F06-01 binary reference corpus, F08-02B schema 3 tests and F09-01 logical
