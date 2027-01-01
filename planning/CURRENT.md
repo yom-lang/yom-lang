@@ -40,10 +40,10 @@ acceptance at `3940dbe` resolving B1-B4. Candidate `206a5b1` now prints
 and comparison passed, including the positive FileError and negative JSON
 cases in debug and release on both hosts. Independent F02, F03 and combined
 review accepted without blockers. Integrated unchanged.
-Next combined design: [F03-07A](native/F03-07A.json) checker-bound
-signatures then [F04-04A](native/F04-04A.json) through both backends
-and the owner's `255` application. No implementation dispatch until
-dependencies clear. Public binary file and byte operations follow F04/F05;
+[F03-07A](native/F03-07A.json) checker-bound signatures ready at `8f7f7d4`.
+[F04-04A](native/F04-04A.json) through both backends and the owner's
+`255` application requires B1-B5 design corrections before activation.
+Public binary file and byte operations follow F04/F05;
 structured native returns require F06/F08 and an approved wire contract.
 [F04-03A](native/F04-03A.json) integer catalog `834ba38` and
 [F06-03A](native/F06-03A.json) private bounded binary transfers `9a5a459`

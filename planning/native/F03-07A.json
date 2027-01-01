@@ -1,5 +1,6 @@
 {
-  "id":"F03-07A","phase":4,"required_phase_gate":"P3","status":"pending","owner":"Lead","review_required":true,
+  "id":"F03-07A","phase":4,"required_phase_gate":"P3","status":"ready","owner":"Lead","review_required":true,
+  "design_review":"Independent 54fea88 found F03-07A dispatchable after F02-05A acceptance, now confirmed along with P3 and all four dependencies. No F03 interface changes. Combined CHANGES_REQUESTED concerns downstream F04-04A only: no activation until B1-B5 re-reviewed. Include receiver-bearing generic instance control.",
   "title":"Checker-bound direct signatures for source result calls through both production routes",
   "dependencies":["F02-05A","F03-06A","F03-04B","INT-02"],
   "base":"Design against 8f7f7d4140a8606c08df214559b7e377b2fae169; no dispatch until independent F02-05A acceptance. Sole verifier-builder isolated ni/signature-facts, then Lead integration. Sequential before F04-04A due to shared verification and driver files.",
