@@ -1,5 +1,6 @@
 {
-  "id":"F06-03A","phase":4,"required_phase_gate":"P3","status":"pending","owner":"Lead","review_required":true,
+  "id":"F06-03A","phase":4,"required_phase_gate":"P3","status":"ready","owner":"Lead","review_required":true,
+  "design_review":"Independent ACCEPT e6fe500 and combined isolation with F04-03A d2271db, no blockers. P3 approved and five dependencies completed. Qualify together on isolated ni/g2-private, separate and combined verdicts.",
   "title":"Private bounded binary file engine on Windows and Linux",
   "dependencies":["F01-01","INT-02","F06-01","F06-02A","F03-06A"],
   "base":"7fea8e9fdd5cd7ac27a124d936b54508c45be7eb isolated ni/binary-runtime ../Yom-binary-runtime. Sole reliability-builder as runtime integrator. No shared files or interfaces with ni/integer-catalog (Rust yom-types only). Lead serializes remote work.",

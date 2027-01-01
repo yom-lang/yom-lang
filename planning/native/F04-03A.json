@@ -1,7 +1,7 @@
 {
-  "id":"F04-03A","phase":4,"required_phase_gate":"P3","status":"pending","owner":"Lead","review_required":true,
+  "id":"F04-03A","phase":4,"required_phase_gate":"P3","status":"ready","owner":"Lead","review_required":true,
   "title":"Compiler integer conversion range catalog, without language activation",
-  "design_review":"Independent ACCEPT d2271db and ADR-043 58a2315, no blockers. P3 approved and four dependencies completed. Check source min-1/max+1 and i128 extrema on every ordered row, including widening Total rows. Include crate docs in test. Combined isolation review pending.",
+  "design_review":"Independent ACCEPT d2271db and ADR-043 58a2315, no blockers. P3 approved and four dependencies completed. Check source min-1/max+1 and i128 extrema on every ordered row, including widening Total rows. Include crate docs in test. Combined isolation ACCEPT with F06-03A at e6fe500. Qualify together on isolated ni/g2-private, separate and combined verdicts.",
   "dependencies":["F01-01","F04-01","F04-02A","F03-06A"],
   "base":"7fea8e9fdd5cd7ac27a124d936b54508c45be7eb shared; Lead ADR-043 at 58a2315a35c61e871411af3e68ddddeda1ea46ec. Sole compiler-builder in ../Yom-integer-catalog ni/integer-catalog.",
   "specifications":["docs/ADR-043.md owner D1-D12","planning/native/foundation/F04.md steps 1-2 integer table only","planning/native/foundation/conversions.md sections 2,5,6","planning/native/foundation/dispatch.md G2","native-lab/foundation/cases/F04/check.py"],
