@@ -16,7 +16,7 @@ legacy verifier accepts both same-layout field and payload substitutions.
 Corrected `7fea8e9` rejected both substitutions under checker facts.
 All 11 remote checks passed including 2,207 workspace and 155 release
 driver tests. [Dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/53094067852)
-and independent review pending.
+and cross-platform comparison passed. Independent implementation review pending.
 Owner approved [STR-02](native/STR-02.json) direct counted string ordering;
 ADR-042 is on `ni/str-02` at `6e98582`. Design accepted; `a8cbf2e` reproduced
 four E2007 rejections. `3354fa9` preserves contextual diagnostic spans and
