@@ -111,7 +111,22 @@ runtime 1/1), and native CI
 https://github.com/yom-lang/yom-lang/actions/runs/53057139744 (Linux
 `164293045276`, Windows `164293045632`, comparison `164296904965`).
 P4.16 is completed in the task ledger; no phase gate or release is implied.
-Next is Stage 7, the Alpha 5 task-manager acceptance application.
+**Stage 7 task-manager acceptance application:** The Alpha 5 task-management
+application under [examples/task_manager](../examples/task_manager/) is
+implemented at `fdd4a07` with independent review ACCEPT. The local `task_core`
+package provides `Task` invariants, contracts, `Display`, a custom
+`Prioritized` trait and a bounded generic helper; the CLI uses `List[Task]`,
+read and `for mut` iteration, `Map[int,int]`, `Set[string]`, `List` removal,
+text search, CSV persistence with duplicate/ID-limit validation,
+environment/default paths, and recoverable input/file errors. Two native
+builds, cross-build persistence and interpreter parity cover the full
+command/error/corruption scenario. Validation at `fdd4a07`: full debug gate
+`20270101T020935Z-0b8b9f955afa`, release-focused task-manager job
+`20270101T021407Z-cede9b944cbc`, and native CI
+https://github.com/yom-lang/yom-lang/actions/runs/53074365680 (Linux
+`164349093465`, Windows `164349093110`, comparison `164354239675`).
+Pinned Git dependencies and lockfiles (P5.19-P5.20) remain separate pending
+tracks; no phase gate or release is implied.
 [P4.05](phase-04/P4.05.json) trait declarations, concrete/generic trait
 implementations, primitive and user-enum receivers, and module-qualified
 cross-package project types/traits/bounds are implemented at `859ec98`, with
