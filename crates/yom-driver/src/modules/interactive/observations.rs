@@ -99,24 +99,19 @@ fn observation_two_module_wrong_result_traps_at_defining_clause() {
         output.status.code() != Some(0),
         "native should abort: {output:?}"
     );
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
-        "",
-        "native stdout"
-    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "", "native stdout");
     let stderr = String::from_utf8_lossy(&output.stderr);
     let first = stderr.lines().next().unwrap_or("");
     assert!(
-        first.contains("postcondition failed")
-            && first.contains(&format!("line {line}, column 5")),
+        first.contains("postcondition failed") && first.contains(&format!("line {line}, column 5")),
         "native fatal line {first:?} should name the defining clause at line {line}"
     );
 }
 
 #[test]
 fn observation_public_example_both_backends() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples/contract_lengths.yom");
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/contract_lengths.yom");
     let (_, verified) = analyze_ok(&path);
     let native = build_native_program("observation-example", &path);
     assert_both_backends(

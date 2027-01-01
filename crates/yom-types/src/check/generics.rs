@@ -1172,8 +1172,8 @@ impl<'m> TypeChecker<'_, 'm> {
                 // the byte count never depends on the substitution.
                 // Outside contracts this widening does not apply, and
                 // checked-helper eligibility is unchanged.
-                let length_observation = contract.is_some()
-                    && self.length_observation_primitive(callee).is_some();
+                let length_observation =
+                    contract.is_some() && self.length_observation_primitive(callee).is_some();
                 let allowed = if contract.is_some() {
                     self.is_checked_predicate_helper_call(callee) || length_observation
                 } else {

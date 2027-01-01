@@ -174,7 +174,10 @@ fn first_line(bytes: &[u8]) -> String {
 
 fn assert_stdout(label: &str, source: &str, expected: &str) {
     let native = build_and_run(source, label);
-    assert!(native.status.success(), "{label}: native failed: {native:?}");
+    assert!(
+        native.status.success(),
+        "{label}: native failed: {native:?}"
+    );
     assert_eq!(
         String::from_utf8_lossy(&native.stdout),
         expected,
@@ -224,10 +227,7 @@ fn assert_contract_trap(
         "{label}: interpreter stdout"
     );
     match interpreted.outcome {
-        ExecutionOutcome::Trapped {
-            kind: actual,
-            span,
-        } => {
+        ExecutionOutcome::Trapped { kind: actual, span } => {
             assert_eq!(actual, kind, "{label}: interpreter trap kind");
             assert!(span.is_some(), "{label}: interpreter trap span");
             assert_eq!(position, Some((line, 5)), "{label}: interpreter trap span");
@@ -240,7 +240,10 @@ fn assert_single_error_span(source: &str, label: &str, code: &str, slice: &str) 
     let temp = TempDir::new(label);
     let path = temp.write("program.yom", source);
     let outcome = check_file(&path);
-    assert!(!outcome.internal, "{label}: diagnostic must not be internal");
+    assert!(
+        !outcome.internal,
+        "{label}: diagnostic must not be internal"
+    );
     let errors: Vec<_> = outcome
         .diagnostics
         .iter()
@@ -293,11 +296,7 @@ fn observation_lengths_append_old_and_marker_once_both_backends() {
     // Lengths 0 and 2 for empty and 00 ff; append sees old=2 and
     // final=3, its return marker prints exactly once, and the
     // counted string "é\0" is 3 bytes (2 for é, 1 for NUL).
-    assert_stdout(
-        "lengths-append",
-        source,
-        "0\n2\nmarker\n3\n3\n3\n3\n",
-    );
+    assert_stdout("lengths-append", source, "0\n2\nmarker\n3\n3\n3\n3\n");
 }
 
 #[test]
@@ -416,9 +415,7 @@ fn observation_loop_invariant_both_backends_and_failure() {
     assert!(!native.status.success(), "native should abort");
     assert_eq!(
         first_line(&native.stderr),
-        format!(
-            "fatal error: invariant failed in function `fill` at line {line}, column 9"
-        ),
+        format!("fatal error: invariant failed in function `fill` at line {line}, column 9"),
         "native fatal line"
     );
     let (interpreted, position) = interpret(&failing);
@@ -463,11 +460,7 @@ fn observation_inherited_renamed_parameter_both_backends_and_trap() {
     let line = line_of(&wrong, "ensures result == 2");
     let native = build_and_run(&wrong, "inherited-trap");
     assert!(!native.status.success(), "native should abort");
-    assert_eq!(
-        String::from_utf8_lossy(&native.stdout),
-        "",
-        "native stdout"
-    );
+    assert_eq!(String::from_utf8_lossy(&native.stdout), "", "native stdout");
     let fatal = first_line(&native.stderr);
     assert!(
         fatal.contains("postcondition failed") && fatal.contains(&format!("line {line}, column 9")),
@@ -581,9 +574,7 @@ fn observation_guarded_ok_err_and_propagated_both_backends() {
     assert_eq!(String::from_utf8_lossy(&native.stdout), "", "native stdout");
     assert_eq!(
         first_line(&native.stderr),
-        format!(
-            "fatal error: postcondition failed in function `check` at line {line}, column 5"
-        ),
+        format!("fatal error: postcondition failed in function `check` at line {line}, column 5"),
         "native fatal line"
     );
     let (interpreted, position) = interpret(&wrong);
@@ -635,8 +626,8 @@ fn observation_take_old_only_valid_and_post_move_live_read_is_e2001() {
 
 #[test]
 fn observation_public_example_both_backends() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples/contract_lengths.yom");
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/contract_lengths.yom");
     let source = fs::read_to_string(&path).expect("example readable");
     assert_stdout("public-example", &source, "0\n2\n3\n3\n3\n3\n");
     // The checked-in example also builds from its real path.

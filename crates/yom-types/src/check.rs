@@ -8246,7 +8246,11 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 );
                 None
             }
-            ExprKind::Call { callee, args, type_args } => {
+            ExprKind::Call {
+                callee,
+                args,
+                type_args,
+            } => {
                 // ADR-045: `old(buffer_len(b))` and
                 // `old(string_len(p.text))` capture only the entry
                 // `int` byte count, evaluated once after the

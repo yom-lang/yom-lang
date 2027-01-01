@@ -161,13 +161,9 @@ impl ObservationFacts {
     }
 
     fn push_guard(&mut self, row: GuardRow) {
-        if let Some(existing) = self
-            .guards
-            .iter()
-            .find(|existing| {
-                existing.function == row.function && existing.clause_span == row.clause_span
-            })
-        {
+        if let Some(existing) = self.guards.iter().find(|existing| {
+            existing.function == row.function && existing.clause_span == row.clause_span
+        }) {
             self.invalid |= *existing != row;
             return;
         }
@@ -373,7 +369,10 @@ fn capture_place(
 fn capture_fail(verifier: &mut Verifier, row: &CaptureRow, message: impl Into<String>) {
     verifier.error(
         row.old_span,
-        format!("length observation capture obligation is not satisfied: {}", message.into()),
+        format!(
+            "length observation capture obligation is not satisfied: {}",
+            message.into()
+        ),
     );
 }
 
@@ -452,10 +451,7 @@ fn reachability(function: &MirFunction, removed: Option<usize>) -> Vec<bool> {
     seen[0] = true;
     while let Some(block) = pending.pop() {
         for successor in terminator_successors(&function.blocks[block].terminator) {
-            if successor < count
-                && Some(successor) != removed
-                && !seen[successor]
-            {
+            if successor < count && Some(successor) != removed && !seen[successor] {
                 seen[successor] = true;
                 pending.push(successor);
             }
@@ -646,7 +642,11 @@ fn verify_capture(analysis: &FunctionAnalysis<'_>, row: &CaptureRow, verifier: &
         return;
     }
     if call_args.len() != 1 {
-        capture_fail(verifier, row, "the capture call must take exactly one argument");
+        capture_fail(
+            verifier,
+            row,
+            "the capture call must take exactly one argument",
+        );
         return;
     }
     let Some(source_local) = operand_local(&call_args[0]) else {
@@ -845,9 +845,7 @@ fn verify_guard(
             result_locals.push(*local);
         }
     }
-    if result_locals.is_empty()
-        || result_locals.iter().any(|local| *local != result_locals[0])
-    {
+    if result_locals.is_empty() || result_locals.iter().any(|local| *local != result_locals[0]) {
         guard_fail(
             verifier,
             row,
@@ -867,7 +865,11 @@ fn verify_guard(
     match function.locals.get(result_local.index()) {
         Some(local) if local.ty == function.return_type => {}
         _ => {
-            guard_fail(verifier, row, "the actual result local type differs from the return type");
+            guard_fail(
+                verifier,
+                row,
+                "the actual result local type differs from the return type",
+            );
             return;
         }
     }
@@ -1000,27 +1002,28 @@ fn verify_guard(
         );
         return;
     }
-    let live_observation_bypasses = function
-        .blocks
-        .iter()
-        .enumerate()
-        .any(|(block_index, block)| {
-            analysis.reachable[block_index]
-                && !analysis.dominates(selected_target, block_index)
-                && block.instructions.iter().any(|instruction| {
-                    instruction.span.file() == row.clause_span.file()
-                        && instruction.span.start() >= row.clause_span.start()
-                        && instruction.span.end() <= row.clause_span.end()
-                        && !capture_call_spans.contains(&instruction.span)
-                        && matches!(
-                            &instruction.kind,
-                            InstructionKind::Call {
-                                target: CallTarget::BufferLen | CallTarget::StringLen,
-                                ..
-                            }
-                        )
-                })
-        });
+    let live_observation_bypasses =
+        function
+            .blocks
+            .iter()
+            .enumerate()
+            .any(|(block_index, block)| {
+                analysis.reachable[block_index]
+                    && !analysis.dominates(selected_target, block_index)
+                    && block.instructions.iter().any(|instruction| {
+                        instruction.span.file() == row.clause_span.file()
+                            && instruction.span.start() >= row.clause_span.start()
+                            && instruction.span.end() <= row.clause_span.end()
+                            && !capture_call_spans.contains(&instruction.span)
+                            && matches!(
+                                &instruction.kind,
+                                InstructionKind::Call {
+                                    target: CallTarget::BufferLen | CallTarget::StringLen,
+                                    ..
+                                }
+                            )
+                    })
+            });
     if live_observation_bypasses {
         guard_fail(
             verifier,
@@ -1104,23 +1107,17 @@ fn collect_instruction_uses(kind: &InstructionKind, out: &mut Vec<LocalId>) {
         | InstructionKind::Drop { local } => out.push(*local),
         InstructionKind::StructAlloc { .. } | InstructionKind::EnumAlloc { .. } => {}
         InstructionKind::FieldLoad { object, .. } => collect_operand_uses(object, out),
-        InstructionKind::FieldStore {
-            object, value, ..
-        } => {
+        InstructionKind::FieldStore { object, value, .. } => {
             out.push(*object);
             collect_operand_uses(value, out);
         }
-        InstructionKind::EnumFieldStore {
-            object, value, ..
-        } => {
+        InstructionKind::EnumFieldStore { object, value, .. } => {
             out.push(*object);
             collect_operand_uses(value, out);
         }
         InstructionKind::EnumUnpack { object, .. } => out.push(*object),
         InstructionKind::ArrayAlloc { .. } => {}
-        InstructionKind::IndexLoad {
-            object, index, ..
-        } => {
+        InstructionKind::IndexLoad { object, index, .. } => {
             collect_operand_uses(object, out);
             collect_operand_uses(index, out);
         }

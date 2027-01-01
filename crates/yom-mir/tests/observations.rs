@@ -32,14 +32,9 @@ fn lower_factored(source: &str) -> (MirModule, ObservationFacts) {
         resolved.diagnostics
     );
     let checked = check_module(&parsed.module, &resolved.resolution);
-    assert!(
-        checked.diagnostics.is_empty(),
-        "{:?}",
-        checked.diagnostics
-    );
-    let mut hir =
-        yom_hir::lower_module(&parsed.module, &resolved.resolution, &checked.info)
-            .expect("HIR lowers");
+    assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+    let mut hir = yom_hir::lower_module(&parsed.module, &resolved.resolution, &checked.info)
+        .expect("HIR lowers");
     yom_hir::monomorphize(&mut hir).expect("monomorphizes");
     let facts = ObservationFacts::from_hir_module(&hir);
     let mir = yom_mir::lower_module(&hir).expect("MIR lowers");
@@ -300,8 +295,7 @@ fn observation_capture_call_dest_overwrite_is_rejected() {
 fn observation_capture_local_overwrite_is_rejected() {
     let (mut mir, facts) = lower_factored(CAPTURE_SOURCE);
     let function = function_mut(&mut mir, "g");
-    let (_call_block, _call_index, copy_index, capture_local) =
-        capture_call_and_copy(function);
+    let (_call_block, _call_index, copy_index, capture_local) = capture_call_and_copy(function);
     let (copy_block, span) = {
         let mut found = None;
         for (block_index, block) in function.blocks.iter().enumerate() {

@@ -42,7 +42,10 @@ fn codes(source: &str) -> Vec<String> {
 
 fn expect_clean(source: &str) {
     let diagnostics = errors(source);
-    assert!(diagnostics.is_empty(), "expected clean, got {diagnostics:?}");
+    assert!(
+        diagnostics.is_empty(),
+        "expected clean, got {diagnostics:?}"
+    );
 }
 
 /// Asserts exactly one error with `code` whose span covers
@@ -409,10 +412,5 @@ fn observation_rejects_generic_parameter_and_strengthened_requires() {
         "fn main():\n",
         "    print(0)\n",
     );
-    assert_eq!(
-        codes(strengthened),
-        ["E2029"],
-        "{:?}",
-        errors(strengthened)
-    );
+    assert_eq!(codes(strengthened), ["E2029"], "{:?}", errors(strengthened));
 }
