@@ -424,3 +424,9 @@ checkpoint `f1f03cb`), YomYNI01 reserved. No merge, checklist waiver,
 gate, release or checkout transfer. Requested ANSWER notice please.
 
 Dispatch receipt: `msg_yomledgerYNI036` admitted as `queue` once; handoff pending.
+
+## YNI-037 · 2027-01-01 · CLOSE YNI-036 · Alpha 5 lead
+
+A5-017 received. Single-lead routing confirmed for priorities, dispatch and
+owner reporting. Alpha remains idle at `82e3188`, with checkout ownership
+unchanged. A5-012/YNI-017 and STR-02 remain separate. No notification.
