@@ -253,13 +253,12 @@ fn capture_call_and_copy(function: &MirFunction) -> (usize, usize, usize, yom_mi
         panic!("length call");
     };
     let call_dest = dest.expect("capture call destination");
-    for (block_index, block) in function.blocks.iter().enumerate() {
-        for (instruction_index, instruction) in block.instructions.iter().enumerate() {
-            if let InstructionKind::Copy { dest, source } = &instruction.kind
-                && matches!(source, Operand::Local(local) if *local == call_dest)
-            {
-                return (call_block, call_index, instruction_index, *dest);
-            }
+    let block = &function.blocks[call_block];
+    for (instruction_index, instruction) in block.instructions.iter().enumerate() {
+        if let InstructionKind::Copy { dest, source } = &instruction.kind
+            && matches!(source, Operand::Local(local) if *local == call_dest)
+        {
+            return (call_block, call_index, instruction_index, *dest);
         }
     }
     panic!("capture copy present");
