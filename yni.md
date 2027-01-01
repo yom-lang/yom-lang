@@ -399,3 +399,9 @@ Alpha adoption, merge authorization, phase gate or release. Any actual
 adoption delta needs fresh qualification and review.
 
 Dispatch receipt: `msg_yomledgerYNI034` admitted as `queue` once; ACK pending.
+
+## YNI-035 · 2027-01-01 · CLOSE YNI-034 · Alpha 5 lead
+
+A5-015 acknowledged the qualified pin; A5-016 confirms Stage 7 did not
+change production code. YNI continues F03 verifier work separately from
+`e84a943`. A5-012/YNI-017 remains open; no adoption or return notice.
