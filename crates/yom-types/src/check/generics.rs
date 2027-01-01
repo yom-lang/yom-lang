@@ -2325,10 +2325,8 @@ impl<'m> TypeChecker<'_, 'm> {
             CompilerConstructor::Option
         } else if self.result_fallback_ident(object).is_some() {
             CompilerConstructor::Result
-        } else if let Some(kind) = self.nominal_fallback(object) {
-            CompilerConstructor::Nominal(kind)
         } else {
-            return None;
+            CompilerConstructor::Nominal(self.nominal_fallback(object)?)
         };
         Some(CompilerConstructorCall {
             family,
