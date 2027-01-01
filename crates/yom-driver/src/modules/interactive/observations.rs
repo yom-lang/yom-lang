@@ -199,8 +199,7 @@ fn observation_generic_forwarding_active_failure_traps_at_clause() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let first = stderr.lines().next().unwrap_or("");
     assert!(
-        first.contains("postcondition failed")
-            && first.contains(&format!("line {line}, column 5")),
+        first.contains("postcondition failed") && first.contains(&format!("line {line}, column 5")),
         "native fatal line {first:?} should name the guarded clause at line {line}"
     );
 }

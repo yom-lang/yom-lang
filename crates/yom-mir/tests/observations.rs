@@ -826,9 +826,9 @@ fn terminator_targets(kind: &TerminatorKind) -> Vec<usize> {
         TerminatorKind::EnumDispatch { edges, .. } => {
             edges.iter().map(|edge| edge.target.index()).collect()
         }
-        TerminatorKind::Return { .. } | TerminatorKind::Trap { .. } | TerminatorKind::ContractTrap { .. } => {
-            Vec::new()
-        }
+        TerminatorKind::Return { .. }
+        | TerminatorKind::Trap { .. }
+        | TerminatorKind::ContractTrap { .. } => Vec::new(),
     }
 }
 
@@ -856,13 +856,20 @@ fn observation_capture_moved_into_while_header_is_rejected() {
     let function = function_mut(&mut mir, "g");
     let (call_block, call_index, copy_index, _capture) = capture_call_and_copy(function);
     let header = while_header_block(function);
-    assert_ne!(header, call_block, "header is downstream of the entry block");
+    assert_ne!(
+        header, call_block,
+        "header is downstream of the entry block"
+    );
     let copy_instruction = function.blocks[call_block].instructions.remove(copy_index);
     let call_instruction = function.blocks[call_block].instructions.remove(call_index);
     // Move the intact pair into the mutating loop header: it
     // would observe post-push state on later iterations.
-    function.blocks[header].instructions.insert(0, call_instruction);
-    function.blocks[header].instructions.insert(1, copy_instruction);
+    function.blocks[header]
+        .instructions
+        .insert(0, call_instruction);
+    function.blocks[header]
+        .instructions
+        .insert(1, copy_instruction);
     expect_rejected(&mir, &facts, "observation capture");
 }
 
@@ -1168,9 +1175,7 @@ fn observation_live_computed_index_retarget_is_rejected() {
     let mut retargeted = false;
     for block in &mut function.blocks {
         for instruction in &mut block.instructions {
-            if let InstructionKind::IndexLoad {
-                dest, index, ..
-            } = &mut instruction.kind
+            if let InstructionKind::IndexLoad { dest, index, .. } = &mut instruction.kind
                 && *dest == index_temp
             {
                 *index = Operand::Local(index_param);
@@ -1220,11 +1225,7 @@ fn observation_live_index_retarget_is_rejected() {
     let mut retargeted = false;
     for block in &mut function.blocks {
         for instruction in &mut block.instructions {
-            if let InstructionKind::IndexLoad {
-                dest,
-                index,
-                ..
-            } = &mut instruction.kind
+            if let InstructionKind::IndexLoad { dest, index, .. } = &mut instruction.kind
                 && *dest == index_temp
             {
                 *index = Operand::Const(yom_types::ConstValue::Int(1));

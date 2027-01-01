@@ -465,9 +465,7 @@ fn classify_live_operand(
         HirExprKind::Unary { op, operand } => {
             let inner = classify_live_operand(operand, param_symbols, result_symbol);
             match inner {
-                LiveOperand::Int(value) if *op == yom_hir::UnaryOp::Neg => {
-                    LiveOperand::Int(-value)
-                }
+                LiveOperand::Int(value) if *op == yom_hir::UnaryOp::Neg => LiveOperand::Int(-value),
                 other => LiveOperand::Unary(*op, Box::new(other)),
             }
         }
@@ -566,28 +564,73 @@ fn collect_captures(
                 None => facts.invalid = true,
             }
         }
-        HirExprKind::Unary { operand, .. } => {
-            collect_captures(operand, function, param_symbols, body_spans, clause_span, facts)
-        }
+        HirExprKind::Unary { operand, .. } => collect_captures(
+            operand,
+            function,
+            param_symbols,
+            body_spans,
+            clause_span,
+            facts,
+        ),
         HirExprKind::Binary { left, right, .. } => {
-            collect_captures(left, function, param_symbols, body_spans, clause_span, facts);
-            collect_captures(right, function, param_symbols, body_spans, clause_span, facts);
+            collect_captures(
+                left,
+                function,
+                param_symbols,
+                body_spans,
+                clause_span,
+                facts,
+            );
+            collect_captures(
+                right,
+                function,
+                param_symbols,
+                body_spans,
+                clause_span,
+                facts,
+            );
         }
         HirExprKind::Call { args, .. } => {
             for arg in args {
                 collect_captures(arg, function, param_symbols, body_spans, clause_span, facts);
             }
         }
-        HirExprKind::Member { object, .. } => {
-            collect_captures(object, function, param_symbols, body_spans, clause_span, facts)
-        }
+        HirExprKind::Member { object, .. } => collect_captures(
+            object,
+            function,
+            param_symbols,
+            body_spans,
+            clause_span,
+            facts,
+        ),
         HirExprKind::Index { object, index } => {
-            collect_captures(object, function, param_symbols, body_spans, clause_span, facts);
-            collect_captures(index, function, param_symbols, body_spans, clause_span, facts);
+            collect_captures(
+                object,
+                function,
+                param_symbols,
+                body_spans,
+                clause_span,
+                facts,
+            );
+            collect_captures(
+                index,
+                function,
+                param_symbols,
+                body_spans,
+                clause_span,
+                facts,
+            );
         }
         HirExprKind::StructLit { fields, .. } => {
             for (_, value) in fields {
-                collect_captures(value, function, param_symbols, body_spans, clause_span, facts);
+                collect_captures(
+                    value,
+                    function,
+                    param_symbols,
+                    body_spans,
+                    clause_span,
+                    facts,
+                );
             }
         }
         HirExprKind::EnumLit { args, .. } => {
@@ -597,18 +640,40 @@ fn collect_captures(
         }
         HirExprKind::ArrayLit(elements) => {
             for element in elements {
-                collect_captures(element, function, param_symbols, body_spans, clause_span, facts);
+                collect_captures(
+                    element,
+                    function,
+                    param_symbols,
+                    body_spans,
+                    clause_span,
+                    facts,
+                );
             }
         }
-        HirExprKind::ArrayRepeat { value, .. } => {
-            collect_captures(value, function, param_symbols, body_spans, clause_span, facts)
-        }
-        HirExprKind::MutArg(inner) | HirExprKind::MoveArg(inner) => {
-            collect_captures(inner, function, param_symbols, body_spans, clause_span, facts)
-        }
-        HirExprKind::Propagate { operand, .. } => {
-            collect_captures(operand, function, param_symbols, body_spans, clause_span, facts)
-        }
+        HirExprKind::ArrayRepeat { value, .. } => collect_captures(
+            value,
+            function,
+            param_symbols,
+            body_spans,
+            clause_span,
+            facts,
+        ),
+        HirExprKind::MutArg(inner) | HirExprKind::MoveArg(inner) => collect_captures(
+            inner,
+            function,
+            param_symbols,
+            body_spans,
+            clause_span,
+            facts,
+        ),
+        HirExprKind::Propagate { operand, .. } => collect_captures(
+            operand,
+            function,
+            param_symbols,
+            body_spans,
+            clause_span,
+            facts,
+        ),
         HirExprKind::Literal(_) | HirExprKind::Local(_) | HirExprKind::FunctionRef(_) => {}
     }
 }
@@ -830,10 +895,11 @@ impl<'a> FunctionAnalysis<'a> {
         let strict: Vec<usize> = (0..self.function.blocks.len())
             .filter(|candidate| *candidate != block && self.dominates(*candidate, block))
             .collect();
-        strict
-            .iter()
-            .copied()
-            .find(|candidate| strict.iter().all(|other| other == candidate || self.dominates(*other, *candidate)))
+        strict.iter().copied().find(|candidate| {
+            strict
+                .iter()
+                .all(|other| other == candidate || self.dominates(*other, *candidate))
+        })
     }
 }
 
@@ -1151,7 +1217,9 @@ fn value_feeds_trap(
             })
             .collect();
         for final_block in finals {
-            let region_root = analysis.immediate_dominator(final_block).unwrap_or(final_block);
+            let region_root = analysis
+                .immediate_dominator(final_block)
+                .unwrap_or(final_block);
             for (block_index, block) in function.blocks.iter().enumerate() {
                 if can_reach_trap[block_index]
                     && analysis.dominates(region_root, block_index)
@@ -1186,8 +1254,8 @@ fn value_feeds_trap(
                 if analysis.precedes(def_pos, use_pos) {
                     dominating_defs.push((def_pos, &instruction.kind));
                 } else if def_pos.0 != use_pos.0 {
-                    let marks = may_marks
-                        .get_or_insert_with(|| analysis.blocks_that_can_reach(use_pos.0));
+                    let marks =
+                        may_marks.get_or_insert_with(|| analysis.blocks_that_can_reach(use_pos.0));
                     if marks[def_pos.0] {
                         may_defs.push((def_pos, &instruction.kind));
                     }
@@ -1217,7 +1285,8 @@ fn value_feeds_trap(
                     ..
                 } if *dest == local => {
                     for (block_index, block) in function.blocks.iter().enumerate() {
-                        for (instruction_index, instruction) in block.instructions.iter().enumerate()
+                        for (instruction_index, instruction) in
+                            block.instructions.iter().enumerate()
                         {
                             let InstructionKind::FieldStore {
                                 object: store_object,
@@ -1244,7 +1313,8 @@ fn value_feeds_trap(
                     ..
                 } if *dest == local => {
                     for (block_index, block) in function.blocks.iter().enumerate() {
-                        for (instruction_index, instruction) in block.instructions.iter().enumerate()
+                        for (instruction_index, instruction) in
+                            block.instructions.iter().enumerate()
                         {
                             let InstructionKind::IndexStore {
                                 object: store_object,
@@ -1285,9 +1355,7 @@ fn single_preceding_def<'a>(
     for (block_index, block) in function.blocks.iter().enumerate() {
         for (instruction_index, instruction) in block.instructions.iter().enumerate() {
             let def_pos = (block_index, instruction_index);
-            if instruction_defines(&instruction.kind, local)
-                && analysis.precedes(def_pos, bound)
-            {
+            if instruction_defines(&instruction.kind, local) && analysis.precedes(def_pos, bound) {
                 if found.is_some() {
                     return None;
                 }
@@ -1381,10 +1449,9 @@ fn operand_matches(
     match expected {
         LiveOperand::Opaque => false,
         LiveOperand::Place(root, fields) => operand_local(operand).is_some_and(|local| {
-            trace_live_place(analysis, local, bound, result_local)
-                .is_some_and(|(traced_root, traced_fields)| {
-                    traced_root == *root && traced_fields == *fields
-                })
+            trace_live_place(analysis, local, bound, result_local).is_some_and(
+                |(traced_root, traced_fields)| traced_root == *root && traced_fields == *fields,
+            )
         }),
         LiveOperand::Literal(bytes) => {
             let Some(local) = operand_local(operand) else {
@@ -1439,10 +1506,7 @@ fn operand_matches(
             let Some((_, def_pos, kind)) = follow_copy_chain(analysis, local, bound) else {
                 return false;
             };
-            let InstructionKind::IndexLoad {
-                object, index, ..
-            } = kind
-            else {
+            let InstructionKind::IndexLoad { object, index, .. } = kind else {
                 return false;
             };
             operand_matches(analysis, object, object_expected, def_pos, result_local)
@@ -1500,8 +1564,7 @@ fn operand_matches(
             else {
                 return false;
             };
-            *actual_op == *op
-                && operand_matches(analysis, operand, inner, def_pos, result_local)
+            *actual_op == *op && operand_matches(analysis, operand, inner, def_pos, result_local)
         }
         LiveOperand::Call(target, args) => {
             let Some(local) = operand_local(operand) else {
@@ -1520,9 +1583,12 @@ fn operand_matches(
             };
             *actual_target == *target
                 && actual_args.len() == args.len()
-                && actual_args.iter().zip(args.iter()).all(|(actual, expected)| {
-                    operand_matches(analysis, actual, expected, def_pos, result_local)
-                })
+                && actual_args
+                    .iter()
+                    .zip(args.iter())
+                    .all(|(actual, expected)| {
+                        operand_matches(analysis, actual, expected, def_pos, result_local)
+                    })
         }
         LiveOperand::Member(object_expected, struct_symbol, field_index) => {
             let Some(local) = operand_local(operand) else {
@@ -1562,29 +1628,38 @@ fn operand_matches(
                 return false;
             }
             fields.iter().all(|(field_index, expected)| {
-                analysis.function.blocks.iter().enumerate().any(|(bi, block)| {
-                    block.instructions.iter().enumerate().any(|(ii, instruction)| {
-                        analysis.precedes((bi, ii), bound)
-                            && matches!(
-                                &instruction.kind,
-                                InstructionKind::FieldStore {
-                                    object,
-                                    struct_symbol: store_symbol,
-                                    field_index: store_field,
-                                    value,
-                                } if *object == alloc_local
-                                    && *store_symbol == *symbol
-                                    && *store_field == *field_index
-                                    && operand_matches(
-                                        analysis,
-                                        value,
-                                        expected,
-                                        (bi, ii),
-                                        result_local,
+                analysis
+                    .function
+                    .blocks
+                    .iter()
+                    .enumerate()
+                    .any(|(bi, block)| {
+                        block
+                            .instructions
+                            .iter()
+                            .enumerate()
+                            .any(|(ii, instruction)| {
+                                analysis.precedes((bi, ii), bound)
+                                    && matches!(
+                                        &instruction.kind,
+                                        InstructionKind::FieldStore {
+                                            object,
+                                            struct_symbol: store_symbol,
+                                            field_index: store_field,
+                                            value,
+                                        } if *object == alloc_local
+                                            && *store_symbol == *symbol
+                                            && *store_field == *field_index
+                                            && operand_matches(
+                                                analysis,
+                                                value,
+                                                expected,
+                                                (bi, ii),
+                                                result_local,
+                                            )
                                     )
-                            )
+                            })
                     })
-                })
             })
         }
         LiveOperand::EnumLit(symbol, variant_index, args) => {
@@ -1606,28 +1681,37 @@ fn operand_matches(
                 return false;
             }
             args.iter().enumerate().all(|(position, expected)| {
-                analysis.function.blocks.iter().enumerate().any(|(bi, block)| {
-                    block.instructions.iter().enumerate().any(|(ii, instruction)| {
-                        analysis.precedes((bi, ii), bound)
-                            && matches!(
-                                &instruction.kind,
-                                InstructionKind::EnumFieldStore {
-                                    object,
-                                    field_index,
-                                    value,
-                                    ..
-                                } if *object == alloc_local
-                                    && *field_index == position
-                                    && operand_matches(
-                                        analysis,
-                                        value,
-                                        expected,
-                                        (bi, ii),
-                                        result_local,
+                analysis
+                    .function
+                    .blocks
+                    .iter()
+                    .enumerate()
+                    .any(|(bi, block)| {
+                        block
+                            .instructions
+                            .iter()
+                            .enumerate()
+                            .any(|(ii, instruction)| {
+                                analysis.precedes((bi, ii), bound)
+                                    && matches!(
+                                        &instruction.kind,
+                                        InstructionKind::EnumFieldStore {
+                                            object,
+                                            field_index,
+                                            value,
+                                            ..
+                                        } if *object == alloc_local
+                                            && *field_index == position
+                                            && operand_matches(
+                                                analysis,
+                                                value,
+                                                expected,
+                                                (bi, ii),
+                                                result_local,
+                                            )
                                     )
-                            )
+                            })
                     })
-                })
             })
         }
         LiveOperand::ArrayLit(elements) => {
@@ -1642,26 +1726,35 @@ fn operand_matches(
             }
             !elements.is_empty()
                 && elements.iter().all(|expected| {
-                    analysis.function.blocks.iter().enumerate().any(|(bi, block)| {
-                        block.instructions.iter().enumerate().any(|(ii, instruction)| {
-                            analysis.precedes((bi, ii), bound)
-                                && matches!(
-                                    &instruction.kind,
-                                    InstructionKind::IndexStore {
-                                        object,
-                                        value,
-                                        ..
-                                    } if *object == alloc_local
-                                        && operand_matches(
-                                            analysis,
-                                            value,
-                                            expected,
-                                            (bi, ii),
-                                            result_local,
+                    analysis
+                        .function
+                        .blocks
+                        .iter()
+                        .enumerate()
+                        .any(|(bi, block)| {
+                            block
+                                .instructions
+                                .iter()
+                                .enumerate()
+                                .any(|(ii, instruction)| {
+                                    analysis.precedes((bi, ii), bound)
+                                        && matches!(
+                                            &instruction.kind,
+                                            InstructionKind::IndexStore {
+                                                object,
+                                                value,
+                                                ..
+                                            } if *object == alloc_local
+                                                && operand_matches(
+                                                    analysis,
+                                                    value,
+                                                    expected,
+                                                    (bi, ii),
+                                                    result_local,
+                                                )
                                         )
-                                )
+                                })
                         })
-                    })
                 })
         }
         LiveOperand::ArrayRepeat(value_expected, count) => {
@@ -1683,13 +1776,8 @@ fn operand_matches(
                         && analysis.precedes((bi, ii), bound)
                     {
                         stores += 1;
-                        if !operand_matches(
-                            analysis,
-                            value,
-                            value_expected,
-                            (bi, ii),
-                            result_local,
-                        ) {
+                        if !operand_matches(analysis, value, value_expected, (bi, ii), result_local)
+                        {
                             all_match = false;
                         }
                     }
