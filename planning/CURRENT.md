@@ -18,7 +18,8 @@ Corrected `0e38686` passed 51 focused tests, 2,304 workspace tests,
 release checks and [dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/53178382918).
 Review returned cycle, predicate dependency and computed operand findings
 plus a generic forwarding fixture gap. `ef564ba` passed Clippy and 65 focused
-tests. Same-reviewer correction review and remaining qualification underway.
+tests, 50 release and 2,318 workspace tests. CI did not start. Review
+accepted cycles and forwarding; B2 predicate and live operand fixes remain.
 Base `447d002` with ADR-045 `dc16798`; G1 still gates landing.
 Owner deferred shorter error-handling syntax. Keep `match` and `?` unchanged.
 Owner approved a separate [EH-01](native/EH-01.json) comparison and
