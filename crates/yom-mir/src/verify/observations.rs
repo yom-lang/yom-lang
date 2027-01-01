@@ -1618,6 +1618,10 @@ fn operand_chain_in_region(
     true
 }
 
+/// Stores into one allocation grouped by constant index:
+/// each entry is a store position and its value operand.
+type IndexStoresByIndex<'a> = HashMap<i128, Vec<((usize, usize), &'a Operand)>>;
+
 /// Whether a candidate operand matches trusted live-operand
 /// provenance for every operand shape: places trace to their
 /// root, literals trace through copies/moves to their
@@ -1935,7 +1939,7 @@ fn operand_matches(
             // Exact construction: one store per position, each
             // at its constant index with a matching value —
             // swapped, missing or duplicated stores all fail.
-            let mut by_index: HashMap<i128, Vec<((usize, usize), &Operand)>> = HashMap::new();
+            let mut by_index: IndexStoresByIndex<'_> = HashMap::new();
             for (bi, block) in analysis.function.blocks.iter().enumerate() {
                 for (ii, instruction) in block.instructions.iter().enumerate() {
                     let InstructionKind::IndexStore {
@@ -1993,7 +1997,7 @@ fn operand_matches(
             }
             // Exact extent: one store per index in `0..count`,
             // each with a matching value.
-            let mut by_index: HashMap<i128, Vec<((usize, usize), &Operand)>> = HashMap::new();
+            let mut by_index: IndexStoresByIndex<'_> = HashMap::new();
             for (bi, block) in analysis.function.blocks.iter().enumerate() {
                 for (ii, instruction) in block.instructions.iter().enumerate() {
                     let InstructionKind::IndexStore {
