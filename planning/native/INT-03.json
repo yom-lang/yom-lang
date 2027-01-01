@@ -1,5 +1,6 @@
 {
-  "id":"INT-03","title":"Adopt the qualified shared compiler and native planning records on dx/alpha5","phase":4,"required_phase_gate":"P3","owner":"Lead","status":"pending","review_required":true,
+  "id":"INT-03","title":"Adopt the qualified shared compiler and native planning records on dx/alpha5","phase":4,"required_phase_gate":"P3","owner":"Lead","status":"ready","review_required":true,
+  "design":"Independent ACCEPT at 52d38d33. All five dependencies completed, P3 approved. Include subsequent df88dbee F05-04A isolated acceptance metadata only, not the gated compiler delta.",
   "authorization":"Owner approved INT-03 unification before F06. Supplemental integration order only. P3 approved. Do not approve P4, release, G1, or change semantics.",
   "dependencies":["INT-01","INT-02","F02-03B","F04-04A","EH-01"],
   "inputs":"Accepted Alpha 82e3188e564397d5d8915da6dbb3ca1eaa8abdf0 including Stage 7 fdd4a07 and Stage 6 cb6af3e; qualified 447d0029c2d7d1beb0144e6296f72055b166f0b3 including Stage 5/6 replays and ed065f7; ni/yni 98d3520a native ledger plus this order; EH-01 9476363. Root server workflow applies. Read docs/ADR-032, ADR-039 through ADR-043, planning/native/INT-02.json and F02-03B.json, A5-012/YNI-017.",
