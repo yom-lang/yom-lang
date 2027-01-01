@@ -9,6 +9,14 @@ accepted at `fdd4a07`; preserve checkout ownership and unrelated local edits.
 compiler baseline, not Alpha adoption. Review and owner gates still apply.
 
 **Native priority on `ni/yni`:** New integrations paused for foundation work.
+**Owner delivery rule:** Implement features end to end. Internal orders
+are checkpoints, not delivered features. Carry each through its prerequisites,
+ordinary Yom imports, diagnostics, ownership and contract checks, execution,
+examples and Windows/Linux qualification. Report any blocked join explicitly.
+First demonstrate `std.convert` with both `to_int` and `try_u8` from a
+real application, including a cross-module checked result, single evaluation,
+255 success and -1/256 errors. Then use binary file and byte operations and
+structured native returns in the PNG application. No gate or ABI waiver.
 Owner prioritizes integer conversions, binary I/O and byte operations,
 and structured C/Rust returns. Owner explicitly approved F04 D1-D12:
 64-bit `usize` on current x64 targets and synthesized declarations from
