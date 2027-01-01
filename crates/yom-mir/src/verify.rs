@@ -3216,7 +3216,9 @@ impl Verifier {
                         );
                     }
                 }
-                CallTarget::Convert(_) => self.error(span, "conversion must be a Convert instruction"),
+                CallTarget::Convert(_) => {
+                    self.error(span, "conversion must be a Convert instruction")
+                }
                 CallTarget::Clone => {
                     if args.len() != 1 {
                         self.error(

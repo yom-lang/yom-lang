@@ -3633,13 +3633,20 @@ impl<'a, 'i> Runner<'a, 'i> {
             } => {
                 self.exec_iter_write_back(locals, *value, *root, *slot, *source, span)?;
             }
-            InstructionKind::Convert { destination, mode, operand, dest, .. } => {
+            InstructionKind::Convert {
+                destination,
+                mode,
+                operand,
+                dest,
+                ..
+            } => {
                 let value = match self.read_operand(locals, &Operand::Local(*operand))? {
                     Value::Int(n) => i128::from(n),
                     Value::Uint(n) => i128::from(n),
                     _ => return Err(RunError::Internal("noninteger conversion operand".into())),
                 };
-                let (min, max) = destination.integer_range()
+                let (min, max) = destination
+                    .integer_range()
                     .ok_or_else(|| RunError::Internal("noninteger destination".into()))?;
                 let converted = (min..=max).contains(&value).then(|| {
                     if destination.is_signed_integer() {
@@ -3649,7 +3656,8 @@ impl<'a, 'i> Runner<'a, 'i> {
                     }
                 });
                 let result = if *mode == yom_types::ConversionMode::Total {
-                    converted.ok_or_else(|| RunError::Internal("invalid total conversion".into()))?
+                    converted
+                        .ok_or_else(|| RunError::Internal("invalid total conversion".into()))?
                 } else {
                     let Type::Enum(ty) = function.locals[dest.index()].ty else {
                         return Err(RunError::Internal("missing conversion result".into()));
@@ -3657,15 +3665,25 @@ impl<'a, 'i> Runner<'a, 'i> {
                     let (variant_index, payload) = if let Some(n) = converted {
                         (0, n)
                     } else {
-                        let shell = self.module.enums.iter().find(|e| e.symbol == ty)
+                        let shell = self
+                            .module
+                            .enums
+                            .iter()
+                            .find(|e| e.symbol == ty)
                             .ok_or_else(|| RunError::Internal("missing result shell".into()))?;
                         let Type::Enum(error) = shell.variants[1].payload[0].ty else {
                             return Err(RunError::Internal("missing conversion error".into()));
                         };
-                        let id = self.allocate(HeapObject::Enum { variant_index: 0, fields: vec![] });
+                        let id = self.allocate(HeapObject::Enum {
+                            variant_index: 0,
+                            fields: vec![],
+                        });
                         (1, Value::Enum { id, ty: error })
                     };
-                    let id = self.allocate(HeapObject::Enum { variant_index, fields: vec![payload] });
+                    let id = self.allocate(HeapObject::Enum {
+                        variant_index,
+                        fields: vec![payload],
+                    });
                     Value::Enum { id, ty }
                 };
                 Self::write_local(locals, *dest, result)?;

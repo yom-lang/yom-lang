@@ -64,13 +64,17 @@ fn convert_integer_matrix() {
                 checked += 1;
                 writeln!(program, "    match convert.try_{dst}(x):").unwrap();
                 program.push_str("        case Result.Ok(value):\n            print(value)\n");
-                program.push_str("        case Result.Err(error):\n            print(\"OutOfRange\")\n");
+                program.push_str(
+                    "        case Result.Err(error):\n            print(\"OutOfRange\")\n",
+                );
             }
         }
         program.push_str("\nfn main():\n");
         let mut expected = String::new();
         if src == "u8" {
-            program.push_str("    var count: int = 0\n    var byte: u8 = 0\n    while count <= 255:\n");
+            program.push_str(
+                "    var count: int = 0\n    var byte: u8 = 0\n    while count <= 255:\n",
+            );
             for (dst, _, _) in RANGES {
                 writeln!(program, "        show_{dst}(byte)").unwrap();
             }
@@ -99,16 +103,25 @@ fn convert_integer_matrix() {
 
 #[test]
 fn convert_example_parity() {
-    let path = examples_dir().parent().unwrap().join("integer_conversions.yom");
+    let path = examples_dir()
+        .parent()
+        .unwrap()
+        .join("integer_conversions.yom");
     let (_, verified) = analyze_ok(&path);
-    let main = verified.module().functions.iter().find(|f| f.name == "main").unwrap();
+    let main = verified
+        .module()
+        .functions
+        .iter()
+        .find(|f| f.name == "main")
+        .unwrap();
     let instructions = main.blocks.iter().flat_map(|block| &block.instructions);
     let mut count = 0;
     for instruction in instructions {
         match instruction.kind {
             yom_mir::InstructionKind::Convert { .. } => count += 1,
             yom_mir::InstructionKind::Call {
-                target: yom_mir::CallTarget::Function(_) | yom_mir::CallTarget::Foreign(_), ..
+                target: yom_mir::CallTarget::Function(_) | yom_mir::CallTarget::Foreign(_),
+                ..
             } => panic!("conversion lowered as a regular call"),
             _ => {}
         }
@@ -119,7 +132,9 @@ fn convert_example_parity() {
 }
 
 fn manifest(name: &str) -> String {
-    format!("schema_version = 1\n\n[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nentry = \"src/lib.yom\"\n")
+    format!(
+        "schema_version = 1\n\n[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nentry = \"src/lib.yom\"\n"
+    )
 }
 
 fn packages(root: &TempDir, name: &str, lib: &str, app: &str) -> PathBuf {
@@ -137,7 +152,9 @@ fn packages(root: &TempDir, name: &str, lib: &str, app: &str) -> PathBuf {
 fn convert_manifest_routes() {
     for extra in ["", "pub struct Marker:\n    id: int\n\n"] {
         let root = TempDir::new("relay");
-        let library = format!("import std.convert\n\n{extra}pub fn as_byte(n: int) -> Result[u8, ConversionError]:\n    return convert.try_u8(n)\n");
+        let library = format!(
+            "import std.convert\n\n{extra}pub fn as_byte(n: int) -> Result[u8, ConversionError]:\n    return convert.try_u8(n)\n"
+        );
         let app = r#"import relay
 import std.convert
 
@@ -165,8 +182,12 @@ fn main():
         let path = packages(&root, "relay", &library, app);
         run("relay", &path, "OutOfRange\n255\nOutOfRange\n");
         let query = crate::editor::analyze_workspace(
-            std::slice::from_ref(&root.path), &[(path, app.into(), 1)], 0, app.find("to_int").unwrap(),
-        ).expect("project query");
+            std::slice::from_ref(&root.path),
+            &[(path, app.into(), 1)],
+            0,
+            app.find("to_int").unwrap(),
+        )
+        .expect("project query");
         assert!(query.definition.is_none());
     }
 }
@@ -174,7 +195,9 @@ fn main():
 #[test]
 fn convert_generics_and_cleanup() {
     let root = TempDir::new("generic");
-    let path = root.write("main.yom", r#"import std.convert
+    let path = root.write(
+        "main.yom",
+        r#"import std.convert
 
 fn f[T](tag: T, b: u8) -> int:
     return convert.to_int(b)
@@ -217,14 +240,21 @@ fn main():
             print(n)
         case Result.Err(error):
             print("parse error")
-"#);
-    run("generic", &path, "255\n255\n255\n255\nOutOfRange\n255\nowned value\n255\n-1\nOutOfRange\n255\n");
+"#,
+    );
+    run(
+        "generic",
+        &path,
+        "255\n255\n255\n255\nOutOfRange\n255\nowned value\n255\n-1\nOutOfRange\n255\n",
+    );
 }
 
 #[test]
 fn convert_png_byte_copy() {
     let root = TempDir::new("png");
-    let path = root.write("main.yom", r#"import std.convert
+    let path = root.write(
+        "main.yom",
+        r#"import std.convert
 
 fn byte_value(b: u8) -> int:
     return convert.to_int(b)
@@ -241,14 +271,17 @@ fn main():
     print(byte_value(buffer_get(bytes, 2)))
     print(byte_value(buffer_get(bytes, 3)))
     print(byte_value(buffer_get(bytes, 4)))
-"#);
+"#,
+    );
     run("png", &path, "0\n1\n127\n128\n255\n");
 }
 
 #[test]
 fn convert_single_evaluation() {
     let root = TempDir::new("effects");
-    let path = root.write("main.yom", r#"import std.convert
+    let path = root.write(
+        "main.yom",
+        r#"import std.convert
 
 fn next_byte(mut count: int) -> u8:
     count += 1
@@ -291,14 +324,17 @@ fn main():
     discard_result(convert.try_u8(255))
     discard_result(convert.try_u8(256))
     print(convert.to_int(255))
-"#);
+"#,
+    );
     run("effects", &path, "255\n1\n255\n1\n2\n256\n3\n-1\n4\n255\n");
 }
 
 #[test]
 fn convert_nonmodule_bindings() {
     let root = TempDir::new("shadow");
-    let path = root.write("main.yom", r#"struct Value:
+    let path = root.write(
+        "main.yom",
+        r#"struct Value:
     number: int
     fn to_int(self) -> int:
         return self.number
@@ -312,13 +348,16 @@ fn main():
     print(to_u8(256))
     let ConversionError = 9
     print(ConversionError)
-"#);
+"#,
+    );
     run("shadow", &path, "17\n256\n9\n");
 }
 
 #[test]
 fn convert_placeholder_collision() {
-    use yom_resolve::{ImportedModule, ModuleExport, ModuleExportKind, resolve_module_with_imports};
+    use yom_resolve::{
+        ImportedModule, ModuleExport, ModuleExportKind, resolve_module_with_imports,
+    };
 
     let parsed = parse_source(
         "import std.convert\n\nfn main():\n    print(convert.to_int(1))\n    print(convert.to_int(2))\n    discard_result(convert.parse_int(\"3\"))\n",
@@ -337,7 +376,11 @@ fn convert_placeholder_collision() {
         ],
     }];
     let resolved = resolve_module_with_imports(&parsed.module, &imports);
-    assert!(resolved.diagnostics.is_empty(), "{:?}", resolved.diagnostics);
+    assert!(
+        resolved.diagnostics.is_empty(),
+        "{:?}",
+        resolved.diagnostics
+    );
     let resolution = resolved.resolution;
     let uses: Vec<_> = resolution
         .names()
@@ -362,7 +405,9 @@ fn convert_wrong_mode_matrix() {
                 ("to", "try")
             };
             let callee = format!("convert.{wrong}_{dst}");
-            let source = format!("import std.convert\n\nfn main():\n    let x: {src} = {low}\n    {callee}(x)\n");
+            let source = format!(
+                "import std.convert\n\nfn main():\n    let x: {src} = {low}\n    {callee}(x)\n"
+            );
             let result = build_file(&root.write("main.yom", &source), &output);
             assert!(!result.internal && result.artifact.is_none() && !output.exists());
             let [d] = result.diagnostics.as_slice() else {
@@ -371,7 +416,11 @@ fn convert_wrong_mode_matrix() {
             assert_eq!(d.code.as_str(), "E2007", "{source}");
             let span = d.span.unwrap();
             assert_eq!(&source[span.start()..span.end()], callee);
-            for detail in [format!("[{low}, {high}]"), format!("[{min}, {max}]"), format!("convert.{correct}_{dst}")] {
+            for detail in [
+                format!("[{low}, {high}]"),
+                format!("[{min}, {max}]"),
+                format!("convert.{correct}_{dst}"),
+            ] {
                 assert!(d.message.contains(&detail), "{}", d.message);
             }
         }
@@ -382,20 +431,30 @@ fn convert_wrong_mode_matrix() {
 fn convert_project_identity_controls() {
     let root = TempDir::new("project");
     let app = packages(
-        &root, "convert", "pub fn to_int(x: string) -> int:\n    return 17\n",
+        &root,
+        "convert",
+        "pub fn to_int(x: string) -> int:\n    return 17\n",
         "import convert\n\nfn main():\n    print(convert.to_int(\"hi\"))\n",
     );
     run("project", &app, "17\n");
-    fs::write(&app, "import convert\nimport std.convert\n\nfn main():\n    print(1)\n").unwrap();
+    fs::write(
+        &app,
+        "import convert\nimport std.convert\n\nfn main():\n    print(1)\n",
+    )
+    .unwrap();
     assert_eq!(diagnostic_codes(&app), ["E2003"]);
     let root = TempDir::new("nominal");
     let app = packages(
-        &root, "other",
+        &root,
+        "other",
         "pub enum RangeProblem:\n    OutOfRange\n\npub fn try_u8(n: int) -> Result[u8, RangeProblem]:\n    return Result.Err(RangeProblem.OutOfRange)\n",
         "import other\n\nfn f() -> Result[u8, ConversionError]:\n    return other.try_u8(1)\n\nfn main():\n    print(1)\n",
     );
     assert_eq!(diagnostic_codes(&app), ["E2005"]);
-    root.write("other/src/lib.yom", "pub enum ConversionError:\n    OutOfRange\n");
+    root.write(
+        "other/src/lib.yom",
+        "pub enum ConversionError:\n    OutOfRange\n",
+    );
     fs::write(&app, "import other\n\nfn main():\n    print(1)\n").unwrap();
     assert_eq!(diagnostic_codes(&app), ["E2023"]);
 }

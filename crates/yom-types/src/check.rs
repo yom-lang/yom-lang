@@ -8210,7 +8210,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 None
             }
             ExprKind::Call { callee, .. } => {
-                if self.conversion_family(callee).is_some() && self.infer_expr(expr, None).is_error() {
+                if self.conversion_family(callee).is_some()
+                    && self.infer_expr(expr, None).is_error()
+                {
                     return None;
                 }
                 self.error(
@@ -10356,7 +10358,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.info.record_expr(callee.span, Type::Error);
                 if let Some(family) = self.conversion_family(callee) {
                     self.info.record_expr(object.span, Type::Error);
-                    let Some(arg) = self.conversion_argument(args, span, type_args.is_some()) else {
+                    let Some(arg) = self.conversion_argument(args, span, type_args.is_some())
+                    else {
                         return Type::Error;
                     };
                     let source = self.infer_expr(arg, None);

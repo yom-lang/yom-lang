@@ -183,13 +183,22 @@ fn assert_both_backends(
         "",
         "{label}: native stderr"
     );
-    assert_lines(label, "native", std::str::from_utf8(&output.stdout).unwrap(), expected);
+    assert_lines(
+        label,
+        "native",
+        std::str::from_utf8(&output.stdout).unwrap(),
+        expected,
+    );
 }
 
 fn assert_lines(label: &str, backend: &str, actual: &str, expected: &str) {
     let mut lines = actual.split_inclusive('\n');
     for (index, line) in expected.split_inclusive('\n').enumerate() {
-        assert_eq!(lines.next(), Some(line), "{label}: {backend} output index {index}");
+        assert_eq!(
+            lines.next(),
+            Some(line),
+            "{label}: {backend} output index {index}"
+        );
     }
     assert_eq!(lines.next(), None, "{label}: {backend} extra output");
 }
@@ -1297,16 +1306,24 @@ fn merge_allocates_fresh_ids_for_missing_synthetic_keys() {
                         result_local,
                         CanonicalType::Result(
                             Box::new(CanonicalType::Primitive(Primitive::Int)),
-                            Box::new(CanonicalType::Nominal(yom_types::CompilerNominal::InputError)),
+                            Box::new(CanonicalType::Nominal(
+                                yom_types::CompilerNominal::InputError,
+                            )),
                         ),
                     ),
-                    (input_local, CanonicalType::Nominal(yom_types::CompilerNominal::InputError)),
+                    (
+                        input_local,
+                        CanonicalType::Nominal(yom_types::CompilerNominal::InputError),
+                    ),
                 ],
             ),
             bundled(
                 vec!["std".to_owned(), "convert".to_owned()],
                 empty_module(vec![unit_variants(SymbolId::from_index(70))]),
-                vec![(SymbolId::from_index(70), CanonicalType::Nominal(yom_types::CompilerNominal::InputError))],
+                vec![(
+                    SymbolId::from_index(70),
+                    CanonicalType::Nominal(yom_types::CompilerNominal::InputError),
+                )],
             ),
         ],
         &std::collections::HashMap::new(),

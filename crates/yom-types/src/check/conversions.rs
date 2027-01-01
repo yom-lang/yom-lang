@@ -52,7 +52,11 @@ impl TypeChecker<'_, '_> {
             return Type::Error;
         }
         let Some((destination, mode)) = IntegerConversion::families().nth(family.into()) else {
-            self.error(DiagnosticCode::INVALID_CALL, "unknown conversion family", callee);
+            self.error(
+                DiagnosticCode::INVALID_CALL,
+                "unknown conversion family",
+                callee,
+            );
             return Type::Error;
         };
         let row = match source {

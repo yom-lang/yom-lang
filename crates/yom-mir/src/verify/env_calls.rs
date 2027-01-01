@@ -25,10 +25,7 @@ use std::collections::{HashMap, HashSet};
 
 use yom_resolve::SymbolId;
 use yom_source::SourceSpan;
-use yom_types::{
-    CanonicalType, EnvOp, Layout, OsEnum, Primitive, Type, align_up,
-    slot_layout,
-};
+use yom_types::{CanonicalType, EnvOp, Layout, OsEnum, Primitive, Type, align_up, slot_layout};
 
 use crate::ir::{MirEnum, ParamMode};
 

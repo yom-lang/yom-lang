@@ -3167,7 +3167,11 @@ impl<'m> TypeChecker<'_, 'm> {
         }
         let variant = self.template_variant(value);
         let compiler_variant = self.template_compiler_variant(value);
-        let actual = if let ExprKind::Call { callee, args, type_args } = &value.kind
+        let actual = if let ExprKind::Call {
+            callee,
+            args,
+            type_args,
+        } = &value.kind
             && let Some(family) = self.conversion_family(callee)
         {
             let arg = self.conversion_argument(args, value.span, type_args.is_some())?;

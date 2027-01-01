@@ -27,11 +27,16 @@ fn lower(body: &str) -> (MirModule, TypeInfo) {
             .collect(),
     }];
     let resolved = yom_resolve::resolve_module_with_imports(&parsed.module, &imports);
-    assert!(resolved.diagnostics.is_empty(), "{:?}", resolved.diagnostics);
+    assert!(
+        resolved.diagnostics.is_empty(),
+        "{:?}",
+        resolved.diagnostics
+    );
     assert!(resolved.resolution.external_functions().is_empty());
     let checked = yom_types::check_module(&parsed.module, &resolved.resolution);
     assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
-    let mut hir = yom_hir::lower_module(&parsed.module, &resolved.resolution, &checked.info).unwrap();
+    let mut hir =
+        yom_hir::lower_module(&parsed.module, &resolved.resolution, &checked.info).unwrap();
     yom_hir::monomorphize(&mut hir).unwrap();
     (yom_mir::lower_module(&hir).unwrap(), checked.info)
 }
@@ -55,30 +60,40 @@ fn errors(module: &MirModule, rows: Vec<AggregateRow>) -> Vec<Diagnostic> {
 }
 
 fn index(module: &MirModule) -> usize {
-    module.functions[0].blocks[0].instructions.iter()
+    module.functions[0].blocks[0]
+        .instructions
+        .iter()
         .position(|i| matches!(i.kind, InstructionKind::Convert { .. }))
         .unwrap()
 }
 
 fn reason(diagnostics: &[Diagnostic], block: usize, i: usize, why: &str) {
-    let conversions: Vec<_> = diagnostics.iter()
+    let conversions: Vec<_> = diagnostics
+        .iter()
         .filter(|d| d.message.contains("invalid MIR: conversion "))
         .cloned()
         .collect();
-    assert_eq!(conversions, [Diagnostic::error(
-        DiagnosticCode::INVALID_MIR,
-        format!("internal compiler error: invalid MIR: conversion 0:{block}:{i}: {why}"),
-    )], "{diagnostics:?}");
+    assert_eq!(
+        conversions,
+        [Diagnostic::error(
+            DiagnosticCode::INVALID_MIR,
+            format!("internal compiler error: invalid MIR: conversion 0:{block}:{i}: {why}"),
+        )],
+        "{diagnostics:?}"
+    );
 }
 
-const CHECKED: &str = "fn f(n: int) -> Result[u8, ConversionError]:\n    return convert.try_u8(n)\n";
+const CHECKED: &str =
+    "fn f(n: int) -> Result[u8, ConversionError]:\n    return convert.try_u8(n)\n";
 
 #[test]
 fn convert_modes_and_missing_facts() {
     let (mut total, _) = lower("fn f(b: u8) -> int:\n    return convert.to_int(b)\n");
     assert!(verify_module(&total).is_ok());
     let i = index(&total);
-    let InstructionKind::Convert { mode, .. } = &mut total.functions[0].blocks[0].instructions[i].kind else {
+    let InstructionKind::Convert { mode, .. } =
+        &mut total.functions[0].blocks[0].instructions[i].kind
+    else {
         unreachable!()
     };
     *mode = ConversionMode::Checked;
@@ -87,13 +102,41 @@ fn convert_modes_and_missing_facts() {
     let (checked, info) = lower(CHECKED);
     let i = index(&checked);
     assert!(errors(&checked, rows(&info)).is_empty());
-    reason(&verify_module(&checked).err().unwrap(), 0, i, "missing error identity");
-    reason(&errors(&checked, AggregateRow::from_results(&info)), 0, i, "missing error identity");
-    reason(&errors(&checked, AggregateRow::from_conversions(&info)), 0, i, "missing result identity");
-    for why in ["invalid local", "noninteger pair", "source type", "mode", "destination type"] {
+    reason(
+        &verify_module(&checked).err().unwrap(),
+        0,
+        i,
+        "missing error identity",
+    );
+    reason(
+        &errors(&checked, AggregateRow::from_results(&info)),
+        0,
+        i,
+        "missing error identity",
+    );
+    reason(
+        &errors(&checked, AggregateRow::from_conversions(&info)),
+        0,
+        i,
+        "missing result identity",
+    );
+    for why in [
+        "invalid local",
+        "noninteger pair",
+        "source type",
+        "mode",
+        "destination type",
+    ] {
         let mut module = checked.clone();
         let f = &mut module.functions[0];
-        let InstructionKind::Convert { operand, dest, source, mode, .. } = &mut f.blocks[0].instructions[i].kind else {
+        let InstructionKind::Convert {
+            operand,
+            dest,
+            source,
+            mode,
+            ..
+        } = &mut f.blocks[0].instructions[i].kind
+        else {
             unreachable!()
         };
         match why {
@@ -118,11 +161,14 @@ fn convert_modes_and_missing_facts() {
 
 #[test]
 fn convert_nominal_and_shell_identity() {
-    let (original, info) = lower(&format!("{CHECKED}\nenum RangeProblem:\n    OutOfRange\n\nfn other() -> Result[u8, RangeProblem]:\n    return Result.Err(RangeProblem.OutOfRange)\n"));
+    let (original, info) = lower(&format!(
+        "{CHECKED}\nenum RangeProblem:\n    OutOfRange\n\nfn other() -> Result[u8, RangeProblem]:\n    return Result.Err(RangeProblem.OutOfRange)\n"
+    ));
     let i = index(&original);
     let incorrect = original.functions[1].return_type;
     let mut forged = original.clone();
-    let InstructionKind::Convert { dest, .. } = &forged.functions[0].blocks[0].instructions[i].kind else {
+    let InstructionKind::Convert { dest, .. } = &forged.functions[0].blocks[0].instructions[i].kind
+    else {
         unreachable!()
     };
     let dest = dest.index();
@@ -133,8 +179,16 @@ fn convert_nominal_and_shell_identity() {
         let e = forged.enums.iter_mut().find(|e| e.name == name).unwrap();
         e.variants[0].discriminant = 9;
         let diagnostics = errors(&forged, rows(&info));
-        assert!(diagnostics.iter().any(|d| d.message.contains("aggregate identity mismatch")));
-        assert!(!diagnostics.iter().any(|d| d.message.contains("invalid MIR: conversion ")));
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d.message.contains("aggregate identity mismatch"))
+        );
+        assert!(
+            !diagnostics
+                .iter()
+                .any(|d| d.message.contains("invalid MIR: conversion "))
+        );
     }
 }
 
@@ -154,9 +208,13 @@ fn convert_conflicts_are_sticky() {
                 conflict.reverse();
             }
             conflict.extend(trusted.clone());
-            assert_eq!(errors(&module, conflict), [Diagnostic::error(
-                DiagnosticCode::INVALID_MIR, "conflicting aggregate identity facts",
-            )]);
+            assert_eq!(
+                errors(&module, conflict),
+                [Diagnostic::error(
+                    DiagnosticCode::INVALID_MIR,
+                    "conflicting aggregate identity facts",
+                )]
+            );
         }
     }
 }

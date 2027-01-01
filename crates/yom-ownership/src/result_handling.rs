@@ -888,10 +888,21 @@ impl<'a> Analyzer<'a> {
                 let mut state = state;
                 self.retire(origin, &mut state, *dest, span);
                 self.clear_flag(&mut state, *dest);
-                if info.is_site(OriginKind::Constructor, block_index, instruction_index, Some(*dest)) {
+                if info.is_site(
+                    OriginKind::Constructor,
+                    block_index,
+                    instruction_index,
+                    Some(*dest),
+                ) {
                     self.spawn(origin, &mut state, *dest, span);
                 }
-                self.update_source_class(origin, block_index, instruction_index, instruction, &mut state);
+                self.update_source_class(
+                    origin,
+                    block_index,
+                    instruction_index,
+                    instruction,
+                    &mut state,
+                );
                 vec![state]
             }
             InstructionKind::EnumAlloc {
@@ -2257,8 +2268,7 @@ fn enumerate_origins(ctx: &ModuleCtx, function: &MirFunction) -> Vec<OriginInfo>
                 dest,
             };
             match &instruction.kind {
-                InstructionKind::EnumAlloc { dest, .. }
-                | InstructionKind::Convert { dest, .. }
+                InstructionKind::EnumAlloc { dest, .. } | InstructionKind::Convert { dest, .. }
                     if ctx.is_result_type(local_ty(function, *dest)) =>
                 {
                     push(

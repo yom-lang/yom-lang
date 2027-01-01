@@ -4,7 +4,10 @@ use super::{AggregateFacts, InstructionKind, MirFunction, MirModule, Type, Verif
 use yom_types::ConversionMode;
 
 pub(super) fn verify(module: &MirModule, facts: &AggregateFacts, verifier: &mut Verifier) {
-    let bodies = module.functions.iter().chain(module.tests.iter().map(|t| &t.function));
+    let bodies = module
+        .functions
+        .iter()
+        .chain(module.tests.iter().map(|t| &t.function));
     for (body, function) in bodies.enumerate() {
         for (block, bb) in function.blocks.iter().enumerate() {
             for (index, instruction) in bb.instructions.iter().enumerate() {
@@ -21,10 +24,20 @@ fn check(
     facts: &AggregateFacts,
     kind: &InstructionKind,
 ) -> Result<(), &'static str> {
-    let InstructionKind::Convert { source, destination, mode, operand, dest } = kind else {
+    let InstructionKind::Convert {
+        source,
+        destination,
+        mode,
+        operand,
+        dest,
+    } = kind
+    else {
         return Ok(());
     };
-    let input = function.locals.get(operand.index()).ok_or("invalid local")?;
+    let input = function
+        .locals
+        .get(operand.index())
+        .ok_or("invalid local")?;
     let output = function.locals.get(dest.index()).ok_or("invalid local")?;
     if operand == dest {
         return Err("invalid local");
@@ -40,7 +53,10 @@ fn check(
     let mut expected = Type::Primitive(*destination);
     if *mode == ConversionMode::Checked {
         let error = facts.conversion_error.ok_or("missing error identity")?;
-        let symbol = facts.results.get(&(expected, Type::Enum(error))).ok_or("missing result identity")?;
+        let symbol = facts
+            .results
+            .get(&(expected, Type::Enum(error)))
+            .ok_or("missing result identity")?;
         expected = Type::Enum(*symbol);
     }
     if output.ty != expected {

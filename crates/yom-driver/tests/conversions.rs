@@ -75,43 +75,125 @@ fn convert_diagnostic_precedence() {
         ("convert.to_int()", "E2010", "convert.to_int()"),
         ("convert.to_u8(true, 1)", "E2010", "convert.to_u8(true, 1)"),
         ("var x = true\n    convert.to_int(mut x)", "E2010", "mut x"),
-        ("let x = true\n    convert.to_int(move x)", "E2010", "move x"),
+        (
+            "let x = true\n    convert.to_int(move x)",
+            "E2010",
+            "move x",
+        ),
         ("convert.try_u8(255)", "E2025", "convert.try_u8(255)"),
         ("let x = convert.to_int(1)?", "E2005", "convert.to_int(1)?"),
-        ("let byte: u8 = 255\n    print(convert.to_int(byte))\n    byte = 0", "E2004", "byte"),
+        (
+            "let byte: u8 = 255\n    print(convert.to_int(byte))\n    byte = 0",
+            "E2004",
+            "byte",
+        ),
     ] {
-        reject(&format!("import std.convert\n\nfn main():\n    {body}\n"), code, primary, None);
+        reject(
+            &format!("import std.convert\n\nfn main():\n    {body}\n"),
+            code,
+            primary,
+            None,
+        );
     }
-    for arg in ["true", "1.5", "\"text\"", "buffer_new()", "[1, 2]", "ConversionError.OutOfRange", "convert.parse_int(\"0\")", "Box { n: 1 }"] {
+    for arg in [
+        "true",
+        "1.5",
+        "\"text\"",
+        "buffer_new()",
+        "[1, 2]",
+        "ConversionError.OutOfRange",
+        "convert.parse_int(\"0\")",
+        "Box { n: 1 }",
+    ] {
         for callee in ["convert.to_u8", "convert.to_int", "convert.try_u8"] {
-            let source = format!("import std.convert\n\nstruct Box:\n    n: int\n\nfn main():\n    {callee}({arg})\n");
+            let source = format!(
+                "import std.convert\n\nstruct Box:\n    n: int\n\nfn main():\n    {callee}({arg})\n"
+            );
             reject(&source, "E2005", arg, Some(callee));
         }
     }
-    reject("import std.convert\n\nfn main():\n    convert.to_u8(255)\n", "E2007", "convert.to_u8", Some("255"));
-    reject("import std.convert\n\nfn main():\n    convert.try_int(1)\n", "E2007", "convert.try_int", Some("1"));
+    reject(
+        "import std.convert\n\nfn main():\n    convert.to_u8(255)\n",
+        "E2007",
+        "convert.to_u8",
+        Some("255"),
+    );
+    reject(
+        "import std.convert\n\nfn main():\n    convert.try_int(1)\n",
+        "E2007",
+        "convert.try_int",
+        Some("1"),
+    );
 }
 
 #[test]
 fn convert_identity_and_generic_rejections() {
     for call in ["convert.to_u8(1)", "convert.try_u8(1)"] {
-        reject(&format!("fn main():\n    {call}\n"), "E2002", "convert", None);
+        reject(
+            &format!("fn main():\n    {call}\n"),
+            "E2002",
+            "convert",
+            None,
+        );
     }
     reject("fn main():\n    to_u8(1)\n", "E2002", "to_u8", None);
-    reject("fn main():\n    let convert = 3\n    convert.to_int()\n", "E2010", "convert.to_int()", None);
-    for declaration in ["struct ConversionError:\n    id: int", "enum ConversionError:\n    OutOfRange"] {
-        reject(&format!("{declaration}\n\nfn main():\n    print(1)\n"), "E2023", "ConversionError", None);
+    reject(
+        "fn main():\n    let convert = 3\n    convert.to_int()\n",
+        "E2010",
+        "convert.to_int()",
+        None,
+    );
+    for declaration in [
+        "struct ConversionError:\n    id: int",
+        "enum ConversionError:\n    OutOfRange",
+    ] {
+        reject(
+            &format!("{declaration}\n\nfn main():\n    print(1)\n"),
+            "E2023",
+            "ConversionError",
+            None,
+        );
     }
-    reject("import std.convert\n\nfn f[T](x: T) -> int:\n    return convert.to_int(x)\n\nfn main():\n    print(1)\n", "E2032", "x", None);
-    reject("import std.convert\n\nfn f(n: int) -> Result[u8, InputError]:\n    let byte = convert.try_u8(n)?\n    return Result.Ok(byte)\n", "E2005", "convert.try_u8(n)?", None);
-    reject("import std.convert\n\nfn f(n: int) -> Result[u8, int]:\n    let byte = convert.try_u8(n)?\n    return Result.Ok(byte)\n", "E2005", "convert.try_u8(n)?", None);
-    reject("enum RangeProblem:\n    OutOfRange\n\nfn f(x: Result[u8, RangeProblem]) -> Result[u8, ConversionError]:\n    return x\n", "E2005", "x", None);
+    reject(
+        "import std.convert\n\nfn f[T](x: T) -> int:\n    return convert.to_int(x)\n\nfn main():\n    print(1)\n",
+        "E2032",
+        "x",
+        None,
+    );
+    reject(
+        "import std.convert\n\nfn f(n: int) -> Result[u8, InputError]:\n    let byte = convert.try_u8(n)?\n    return Result.Ok(byte)\n",
+        "E2005",
+        "convert.try_u8(n)?",
+        None,
+    );
+    reject(
+        "import std.convert\n\nfn f(n: int) -> Result[u8, int]:\n    let byte = convert.try_u8(n)?\n    return Result.Ok(byte)\n",
+        "E2005",
+        "convert.try_u8(n)?",
+        None,
+    );
+    reject(
+        "enum RangeProblem:\n    OutOfRange\n\nfn f(x: Result[u8, RangeProblem]) -> Result[u8, ConversionError]:\n    return x\n",
+        "E2005",
+        "x",
+        None,
+    );
 }
 
 #[test]
 fn convert_no_implicit_coercion() {
-    for (source, destination) in [("float", "f64"), ("i64", "int"), ("int", "u8"), ("u8", "int")] {
-        reject(&format!("fn conv(x: {source}) -> {destination}:\n    return x\n"), "E2005", "x", None);
+    for (source, destination) in [
+        ("float", "f64"),
+        ("i64", "int"),
+        ("int", "u8"),
+        ("u8", "int"),
+    ] {
+        reject(
+            &format!("fn conv(x: {source}) -> {destination}:\n    return x\n"),
+            "E2005",
+            "x",
+            None,
+        );
     }
 }
 
@@ -122,8 +204,23 @@ fn convert_contract_priority() {
         ("ensures convert.to_int(x) > 0", "E2013"),
         ("ensures old(convert.to_int(x)) > 0", "E2019"),
     ] {
-        reject(&format!("import std.convert\n\nfn f(x: u8) -> int:\n    {clause}\n    return 1\n"), code, "convert.to_int(x)", None);
+        reject(
+            &format!("import std.convert\n\nfn f(x: u8) -> int:\n    {clause}\n    return 1\n"),
+            code,
+            "convert.to_int(x)",
+            None,
+        );
     }
-    reject("import std.convert\n\nstruct Box:\n    x: u8\n    invariant convert.to_int(self.x) > 0\n", "E2020", "convert.to_int(self.x)", None);
-    reject("import std.convert\n\nfn f(x: int):\n    requires convert.to_u8(x) > 0\n    print(x)\n", "E2007", "convert.to_u8", Some("x"));
+    reject(
+        "import std.convert\n\nstruct Box:\n    x: u8\n    invariant convert.to_int(self.x) > 0\n",
+        "E2020",
+        "convert.to_int(self.x)",
+        None,
+    );
+    reject(
+        "import std.convert\n\nfn f(x: int):\n    requires convert.to_u8(x) > 0\n    print(x)\n",
+        "E2007",
+        "convert.to_u8",
+        Some("x"),
+    );
 }

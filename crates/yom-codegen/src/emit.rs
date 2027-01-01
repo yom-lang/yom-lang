@@ -985,14 +985,26 @@ impl<'a> CodegenContext<'a> {
                 };
                 store_local(builder, *dest, slots, cloned)
             }
-            InstructionKind::Convert { source, destination, mode, operand, dest } => {
+            InstructionKind::Convert {
+                source,
+                destination,
+                mode,
+                operand,
+                dest,
+            } => {
                 let input = self.emit_operand(
-                    builder, &Operand::Local(*operand), Type::Primitive(*source), function, slots,
+                    builder,
+                    &Operand::Local(*operand),
+                    Type::Primitive(*source),
+                    function,
+                    slots,
                 )?;
                 let signed = source.is_signed_integer();
                 let wide = to_i64(builder, input, signed);
                 let machine = machine_type_for_target(self.target, Type::Primitive(*destination))
-                    .ok_or_else(|| CodegenError::Unsupported("invalid conversion type".into()))?;
+                    .ok_or_else(|| {
+                    CodegenError::Unsupported("invalid conversion type".into())
+                })?;
                 let convert = |builder: &mut FunctionBuilder| {
                     if machine == types::I64 {
                         wide
@@ -1011,7 +1023,10 @@ impl<'a> CodegenContext<'a> {
                 let (min, max) = destination.integer_range().expect("verified destination");
                 let mut valid = builder.ins().iconst(types::I8, 1);
                 if lo < min {
-                    valid = builder.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, wide, min as i64);
+                    valid =
+                        builder
+                            .ins()
+                            .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, wide, min as i64);
                 }
                 if hi > max {
                     let cc = if signed {
@@ -1023,7 +1038,8 @@ impl<'a> CodegenContext<'a> {
                     let upper = builder.ins().icmp(cc, wide, limit);
                     valid = builder.ins().band(valid, upper);
                 }
-                let shell = mir_enum_for_type(self.mir, local_type(function, *dest)?, "conversion")?;
+                let shell =
+                    mir_enum_for_type(self.mir, local_type(function, *dest)?, "conversion")?;
                 let layout = shell.layout;
                 let ok_offset = shell.variants[0].payload[0].offset;
                 let err = &shell.variants[1].payload[0];
@@ -1035,12 +1051,14 @@ impl<'a> CodegenContext<'a> {
                 builder.ins().brif(valid, ok, &[], fail, &[]);
                 builder.switch_to_block(ok);
                 let value = convert(builder);
-                let result = self.emit_result_with_payload(builder, layout, 0, ok_offset, value, span)?;
+                let result =
+                    self.emit_result_with_payload(builder, layout, 0, ok_offset, value, span)?;
                 store_local(builder, *dest, slots, result)?;
                 builder.ins().jump(join, &[]);
                 builder.switch_to_block(fail);
                 let error = self.emit_tagged_shell(builder, error_layout, 0, span)?;
-                let result = self.emit_result_with_payload(builder, layout, 1, err_offset, error, span)?;
+                let result =
+                    self.emit_result_with_payload(builder, layout, 1, err_offset, error, span)?;
                 store_local(builder, *dest, slots, result)?;
                 builder.ins().jump(join, &[]);
                 builder.switch_to_block(join);

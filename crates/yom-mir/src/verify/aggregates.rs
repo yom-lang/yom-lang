@@ -148,7 +148,8 @@ impl AggregateRow {
                         .eq(s.fields.iter().map(|f| (&f.name, f.ty)))
             }
             (Members::Enum(variants), Declaration::Enum(e)) => {
-                (self.origin != Origin::ConversionError || (e.layout.size == 4 && e.layout.align == 4))
+                (self.origin != Origin::ConversionError
+                    || (e.layout.size == 4 && e.layout.align == 4))
                     && self.name.as_ref().is_none_or(|name| name == &e.name)
                     && variants.len() == e.variants.len()
                     && variants.iter().zip(&e.variants).all(|(expected, v)| {

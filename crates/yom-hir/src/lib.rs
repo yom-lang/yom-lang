@@ -54,7 +54,12 @@ pub struct TemplateBlock {
 #[derive(Clone, Debug, PartialEq)]
 pub enum TemplateValue {
     /// Fixed conversion and result, with a possibly substituted operand.
-    Convert(SourceSpan, yom_types::IntegerConversion, Type, Box<TemplateValue>),
+    Convert(
+        SourceSpan,
+        yom_types::IntegerConversion,
+        Type,
+        Box<TemplateValue>,
+    ),
     /// Formal by declaration index, at the indicated use site.
     Parameter(usize, SourceSpan),
     /// Substitution-dependent binding by declaration index.

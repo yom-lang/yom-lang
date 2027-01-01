@@ -4129,7 +4129,13 @@ impl<'a> FunctionLowerer<'a> {
                     Operand::Local(id) => *id,
                     _ => {
                         let dest = self.temp_local(Type::Primitive(row.source()), span, "integer");
-                        self.emit(InstructionKind::Copy { dest, source: source.clone() }, span);
+                        self.emit(
+                            InstructionKind::Copy {
+                                dest,
+                                source: source.clone(),
+                            },
+                            span,
+                        );
                         dest
                     }
                 };

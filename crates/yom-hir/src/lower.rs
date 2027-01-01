@@ -519,7 +519,9 @@ impl Lowerer<'_> {
         if let Some(row) = self.type_info.conversion(expr.span)
             && let ExprKind::Call { args, .. } = &expr.kind
         {
-            let ty = self.type_info.expr_type(expr.span)
+            let ty = self
+                .type_info
+                .expr_type(expr.span)
                 .ok_or_else(|| self.internal(expr.span, "missing conversion type"))?;
             return Ok(crate::TemplateValue::Convert(
                 expr.span,

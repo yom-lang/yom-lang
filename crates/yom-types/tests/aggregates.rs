@@ -162,7 +162,12 @@ fn exclude_builtin_enums_at_both_checker_exits() {
     let int = CanonicalType::Primitive(Primitive::Int);
     let keys = [
         CanonicalType::Option(Box::new(int.clone())),
-        CanonicalType::Result(Box::new(int), Box::new(CanonicalType::Nominal(yom_types::CompilerNominal::InputError))),
+        CanonicalType::Result(
+            Box::new(int),
+            Box::new(CanonicalType::Nominal(
+                yom_types::CompilerNominal::InputError,
+            )),
+        ),
         CanonicalType::Nominal(yom_types::CompilerNominal::InputError),
         CanonicalType::JsonError,
         CanonicalType::Os(OsEnum::FileError),

@@ -27,8 +27,8 @@ use yom_source::{SourceError, SourceFile, SourceId, SourceMap, SourceSpan};
 
 use crate::editor::project::ProjectSnapshots;
 use yom_types::{
-    ArrayElement, CanonicalType, EnvOp, ExternalFunctionInfo, HANDLE_LAYOUT,
-    Primitive, Type, align_up, slot_layout,
+    ArrayElement, CanonicalType, EnvOp, ExternalFunctionInfo, HANDLE_LAYOUT, Primitive, Type,
+    align_up, slot_layout,
 };
 
 /// One bundled module available to `import` declarations.
