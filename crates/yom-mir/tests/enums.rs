@@ -61,6 +61,7 @@ fn main_fn(locals: Vec<MirLocal>, instructions: Vec<Instruction>) -> MirFunction
         return_type: Type::void(),
         span: sp(),
         destruction_hook_for: None,
+        lexical_mut_loops: Vec::new(),
     }
 }
 fn module(enums: Vec<MirEnum>, structs: Vec<MirStruct>, function: MirFunction) -> MirModule {
@@ -607,6 +608,7 @@ fn func(
         return_type,
         span: sp(),
         destruction_hook_for: None,
+        lexical_mut_loops: Vec::new(),
     }
 }
 

@@ -6,7 +6,7 @@
 //! implicit copies of non-Copy values, reporting user diagnostics (`E2001`,
 //! `E2015`, `E2016`) instead of internal verifier errors.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_mir::{
@@ -369,6 +369,8 @@ fn check_function(
     if function.blocks.is_empty() || function.locals.is_empty() {
         return;
     }
+    let read_bindings = function.read_loop_bindings();
+    let read_views = function.read_loop_views();
     let initial = initial_state(function);
     let mut in_states: Vec<Option<FuncState>> = vec![None; function.blocks.len()];
     in_states[0] = Some(initial);
@@ -386,19 +388,21 @@ fn check_function(
                 enums,
                 param_modes,
                 function,
+                &read_bindings,
+                &read_views,
                 &mut state,
                 instruction,
                 None,
             );
         }
-        for successor in successors(structs, function, &state, &block.terminator) {
+        for (successor, successor_state) in successor_states(structs, function, &state, block) {
             let changed = match in_states[successor].clone() {
                 None => {
-                    in_states[successor] = Some(state.clone());
+                    in_states[successor] = Some(successor_state.clone());
                     true
                 }
                 Some(existing) => {
-                    let joined = join_state(&existing, &state);
+                    let joined = join_state(&existing, &successor_state);
                     if joined != existing {
                         in_states[successor] = Some(joined);
                         true
@@ -423,6 +427,8 @@ fn check_function(
                 enums,
                 param_modes,
                 function,
+                &read_bindings,
+                &read_views,
                 &mut state,
                 instruction,
                 Some(diagnostics),
@@ -432,11 +438,63 @@ fn check_function(
             structs,
             enums,
             function,
+            &read_views,
             &mut state,
             &block.terminator,
             diagnostics,
         );
     }
+}
+
+/// Successor states, refining an `IterNext` branch on its `found` local:
+/// `dest` and `slot` are initialized only on the found-true edge.
+fn successor_states(
+    structs: &HashMap<SymbolId, MirStruct>,
+    function: &MirFunction,
+    state: &FuncState,
+    block: &yom_mir::BasicBlock,
+) -> Vec<(usize, FuncState)> {
+    let iteration_branch =
+        block
+            .instructions
+            .last()
+            .and_then(|instruction| match &instruction.kind {
+                InstructionKind::IterNext {
+                    dest, slot, found, ..
+                } => Some((*dest, *slot, *found)),
+                _ => None,
+            });
+    if let (
+        Some((dest, slot, found)),
+        TerminatorKind::Branch {
+            condition: Operand::Local(condition),
+            then_block,
+            else_block,
+        },
+    ) = (iteration_branch, &block.terminator.kind)
+        && *condition == found
+    {
+        let mut found_state = state.clone();
+        for local in [dest, slot] {
+            if let Some(entry) = found_state.locals.get_mut(local.index()) {
+                *entry = LocalState::live();
+            }
+        }
+        let mut missing_state = state.clone();
+        for local in [dest, slot] {
+            if let Some(entry) = missing_state.locals.get_mut(local.index()) {
+                *entry = LocalState::uninit();
+            }
+        }
+        return vec![
+            (then_block.index(), found_state),
+            (else_block.index(), missing_state),
+        ];
+    }
+    successors(structs, function, state, &block.terminator)
+        .into_iter()
+        .map(|successor| (successor, state.clone()))
+        .collect()
 }
 
 fn successors(
@@ -711,12 +769,14 @@ fn dest_local(kind: &InstructionKind) -> Option<LocalId> {
         | InstructionKind::Unary { dest, .. }
         | InstructionKind::Binary { dest, .. } => Some(*dest),
         InstructionKind::Call { dest, .. } => *dest,
+        InstructionKind::IterNext { dest, .. } => Some(*dest),
         // P3.02 borrow markers describe the callee access window
         // only; borrower state does not change here (the earlier
         // source-operand holds remain the checker's concern).
         InstructionKind::Borrow { .. }
         | InstructionKind::BorrowMut { .. }
         | InstructionKind::EndBorrow { .. }
+        | InstructionKind::IterWriteBack { .. }
         | InstructionKind::Drop { .. }
         | InstructionKind::FieldStore { .. }
         | InstructionKind::EnumFieldStore { .. }
@@ -725,11 +785,14 @@ fn dest_local(kind: &InstructionKind) -> Option<LocalId> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_instruction(
     structs: &HashMap<SymbolId, MirStruct>,
     enums: &HashMap<SymbolId, MirEnum>,
     param_modes: &HashMap<SymbolId, Vec<ParamMode>>,
     function: &MirFunction,
+    read_bindings: &HashSet<LocalId>,
+    read_views: &HashSet<LocalId>,
     state: &mut FuncState,
     instruction: &Instruction,
     mut diagnostics: Option<&mut Vec<Diagnostic>>,
@@ -747,6 +810,20 @@ fn apply_instruction(
             diagnostics.as_deref_mut(),
             DiagnosticCode::IMMUTABLE_ASSIGNMENT,
             "cannot replace the receiver `self`; assign to a field instead",
+            span,
+        );
+    }
+    if !matches!(&instruction.kind, InstructionKind::IterNext { .. })
+        && let Some(dest) = dest_local(&instruction.kind)
+        && read_bindings.contains(&dest)
+    {
+        diag(
+            diagnostics.as_deref_mut(),
+            DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+            format!(
+                "cannot replace read-only iteration binding `{}`; read loop bindings are assigned only by IterNext",
+                local_name(function, dest)
+            ),
             span,
         );
     }
@@ -829,7 +906,15 @@ fn apply_instruction(
             };
             let source_meta = function.locals.get(source.index()).cloned();
             let name = local_name(function, *source);
-            if let Some(meta) = &source_meta {
+            let read_view_source = read_views.contains(source);
+            if read_view_source {
+                diag(
+                    diagnostics.as_deref_mut(),
+                    DiagnosticCode::USE_AFTER_MOVE,
+                    format!("cannot move out of read-only iteration view `{name}`"),
+                    span,
+                );
+            } else if let Some(meta) = &source_meta {
                 if meta.is_borrowed {
                     diag(
                         diagnostics.as_deref_mut(),
@@ -876,10 +961,11 @@ fn apply_instruction(
             } else {
                 None
             };
-            let mut borrowed_source = false;
+            let mut borrowed_source = read_view_source;
             if let Some(meta) = &source_meta {
-                borrowed_source =
-                    meta.is_borrowed || (meta.is_param && meta.param_mode != ParamMode::Take);
+                borrowed_source = borrowed_source
+                    || meta.is_borrowed
+                    || (meta.is_param && meta.param_mode != ParamMode::Take);
             }
             if let Some(entry) = state.locals.get_mut(source.index())
                 && !borrowed_source
@@ -908,6 +994,17 @@ fn apply_instruction(
                     diagnostics.as_deref_mut(),
                     DiagnosticCode::IMMUTABLE_ASSIGNMENT,
                     "cannot drop the receiver `self`; it is owned by the caller",
+                    span,
+                );
+            }
+            if read_views.contains(local) {
+                diag(
+                    diagnostics.as_deref_mut(),
+                    DiagnosticCode::USE_AFTER_MOVE,
+                    format!(
+                        "cannot drop read-only iteration view `{}`",
+                        local_name(function, *local)
+                    ),
                     span,
                 );
             }
@@ -976,6 +1073,17 @@ fn apply_instruction(
             value,
             ..
         } => {
+            if read_views.contains(object) {
+                diag(
+                    diagnostics.as_deref_mut(),
+                    DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                    format!(
+                        "cannot mutate enum payload of read-only iteration view `{}`",
+                        local_name(function, *object)
+                    ),
+                    span,
+                );
+            }
             check_readable(
                 function,
                 state,
@@ -1016,11 +1124,21 @@ fn apply_instruction(
             // move/initialization diagnostics.
             let name = local_name(function, *object);
             let source_meta = function.locals.get(object.index()).cloned();
-            let mut borrowed_source = false;
+            let read_view_source = read_views.contains(object);
+            let mut borrowed_source = read_view_source;
+            if read_view_source {
+                diag(
+                    diagnostics.as_deref_mut(),
+                    DiagnosticCode::USE_AFTER_MOVE,
+                    format!("cannot unpack read-only iteration view `{name}` in `match`"),
+                    span,
+                );
+            }
             if let Some(meta) = &source_meta {
-                borrowed_source =
-                    meta.is_borrowed || (meta.is_param && meta.param_mode != ParamMode::Take);
-                if meta.is_borrowed {
+                borrowed_source = borrowed_source
+                    || meta.is_borrowed
+                    || (meta.is_param && meta.param_mode != ParamMode::Take);
+                if !read_view_source && meta.is_borrowed {
                     diag(
                         diagnostics.as_deref_mut(),
                         DiagnosticCode::USE_AFTER_MOVE,
@@ -1029,7 +1147,7 @@ fn apply_instruction(
                         ),
                         span,
                     );
-                } else if meta.is_param && meta.param_mode != ParamMode::Take {
+                } else if !read_view_source && meta.is_param && meta.param_mode != ParamMode::Take {
                     diag(
                         diagnostics.as_deref_mut(),
                         DiagnosticCode::USE_AFTER_MOVE,
@@ -1075,6 +1193,17 @@ fn apply_instruction(
                         span,
                     );
                 }
+                if read_bindings.contains(dest) {
+                    diag(
+                        diagnostics.as_deref_mut(),
+                        DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                        format!(
+                            "cannot replace read-only iteration binding `{}`; read loop bindings are assigned only by IterNext",
+                            local_name(function, *dest)
+                        ),
+                        span,
+                    );
+                }
                 set_live(function, state, *dest, None);
             }
         }
@@ -1112,6 +1241,17 @@ fn apply_instruction(
             value,
             ..
         } => {
+            if read_views.contains(object) {
+                diag(
+                    diagnostics.as_deref_mut(),
+                    DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                    format!(
+                        "cannot mutate field of read-only iteration view `{}`",
+                        local_name(function, *object)
+                    ),
+                    span,
+                );
+            }
             check_readable(
                 function,
                 state,
@@ -1197,6 +1337,17 @@ fn apply_instruction(
             length,
             value,
         } => {
+            if read_views.contains(object) {
+                diag(
+                    diagnostics.as_deref_mut(),
+                    DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                    format!(
+                        "cannot mutate element of read-only iteration view `{}`",
+                        local_name(function, *object)
+                    ),
+                    span,
+                );
+            }
             check_readable(
                 function,
                 state,
@@ -1240,8 +1391,13 @@ fn apply_instruction(
                         }
                     }
                     None => {
-                        for slot in aggregate.iter_mut() {
-                            *slot |= LIVE;
+                        // A dynamic index cannot prove which slot was
+                        // initialized; only a single-slot array has a
+                        // guaranteed slot for every in-bounds index.
+                        if *length <= 1 {
+                            for slot in aggregate.iter_mut() {
+                                *slot |= LIVE;
+                            }
                         }
                     }
                 }
@@ -1333,7 +1489,104 @@ fn apply_instruction(
         InstructionKind::Borrow { .. }
         | InstructionKind::BorrowMut { .. }
         | InstructionKind::EndBorrow { .. } => {}
+        InstructionKind::IterNext {
+            dest,
+            root,
+            cursor,
+            slot,
+            found,
+            source,
+            mode,
+        } => {
+            read_operand(
+                function,
+                state,
+                &Operand::Local(*root),
+                diagnostics.as_deref_mut(),
+                span,
+                "iteration root",
+            );
+            read_operand(
+                function,
+                state,
+                &Operand::Local(*cursor),
+                diagnostics.as_deref_mut(),
+                span,
+                "iteration cursor",
+            );
+            if matches!(source, yom_mir::IterSourceKind::Array { .. }) {
+                check_whole_aggregate_read(
+                    function,
+                    state,
+                    *root,
+                    diagnostics.as_deref_mut(),
+                    span,
+                    "iteration root",
+                );
+            }
+            if *mode == yom_mir::IterMode::Take
+                && let Some(dest_ty) = local_type(function, *dest)
+                && needs_drop_type(dest_ty)
+                && !is_copy_type(dest_ty, structs, enums)
+                && state
+                    .locals
+                    .get(dest.index())
+                    .is_some_and(|entry| entry.status & LIVE != 0)
+            {
+                diag(
+                    diagnostics.as_deref_mut(),
+                    DiagnosticCode::USE_AFTER_MOVE,
+                    format!(
+                        "take iteration would overwrite live owned value `{}`; move or drop it before reinitializing",
+                        local_name(function, *dest)
+                    ),
+                    span,
+                );
+            }
+            set_live(function, state, *cursor, None);
+            set_live(function, state, *found, None);
+            // `dest` and `slot` are initialized only on the found-true
+            // branch edge; `successor_states` installs them there.
+            if let Some(entry) = state.locals.get_mut(dest.index()) {
+                *entry = LocalState::uninit();
+            }
+            if let Some(entry) = state.locals.get_mut(slot.index()) {
+                *entry = LocalState::uninit();
+            }
+        }
+        InstructionKind::IterWriteBack {
+            value, root, slot, ..
+        } => {
+            for (local, context) in [
+                (*value, "writeback binding"),
+                (*root, "writeback root"),
+                (*slot, "writeback slot"),
+            ] {
+                read_operand(
+                    function,
+                    state,
+                    &Operand::Local(local),
+                    diagnostics.as_deref_mut(),
+                    span,
+                    context,
+                );
+            }
+        }
         InstructionKind::Call { dest, target, args } => {
+            if matches!(target, CallTarget::BufferPush)
+                && let Some(Operand::Local(buffer_local)) = args.first()
+                && read_views.contains(buffer_local)
+            {
+                diag(
+                    diagnostics.as_deref_mut(),
+                    DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                    format!(
+                        "cannot mutate a buffer through read-only iteration view `{}`",
+                        local_name(function, *buffer_local)
+                    ),
+                    span,
+                );
+            }
             for arg in args {
                 read_operand(
                     function,
@@ -1475,7 +1728,17 @@ fn apply_instruction(
                             // plain mutable slots only — never a
                             // receiver, read/`take` parameter, borrowed
                             // view, or immutable local.
-                            if meta.is_param && meta.param_mode == ParamMode::MutReceiver {
+                            if read_views.contains(local) {
+                                diag(
+                                    diagnostics.as_deref_mut(),
+                                    DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                                    format!(
+                                        "cannot use read-only iteration view `{}` as a mut argument",
+                                        meta.name
+                                    ),
+                                    span,
+                                );
+                            } else if meta.is_param && meta.param_mode == ParamMode::MutReceiver {
                                 diag(
                                     diagnostics.as_deref_mut(),
                                     DiagnosticCode::IMMUTABLE_ASSIGNMENT,
@@ -1495,7 +1758,7 @@ fn apply_instruction(
                                     ),
                                     span,
                                 );
-                            } else if meta.is_borrowed {
+                            } else if meta.is_borrowed && !meta.mutable {
                                 diag(
                                     diagnostics.as_deref_mut(),
                                     DiagnosticCode::INVALID_CALL,
@@ -1525,7 +1788,17 @@ fn apply_instruction(
                             }
                         }
                         ParamMode::MutReceiver => {
-                            if meta.is_param && !meta.param_mode.is_exclusive() {
+                            if read_views.contains(local) {
+                                diag(
+                                    diagnostics.as_deref_mut(),
+                                    DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                                    format!(
+                                        "cannot call a mutating method on read-only iteration view `{}`",
+                                        meta.name
+                                    ),
+                                    span,
+                                );
+                            } else if meta.is_param && !meta.param_mode.is_exclusive() {
                                 diag(
                                     diagnostics.as_deref_mut(),
                                     DiagnosticCode::IMMUTABLE_ASSIGNMENT,
@@ -1652,11 +1925,12 @@ fn check_terminator(
     structs: &HashMap<SymbolId, MirStruct>,
     enums: &HashMap<SymbolId, MirEnum>,
     function: &MirFunction,
+    read_views: &HashSet<LocalId>,
     state: &mut FuncState,
     terminator: &Terminator,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    let _ = structs;
+    let _ = (structs, enums);
     let span = terminator.span;
     match &terminator.kind {
         TerminatorKind::Goto { .. } => {}
@@ -1719,10 +1993,9 @@ fn check_terminator(
                     );
                     if let Some(meta) = function.locals.get(local.index()) {
                         let return_ty = function.return_type;
-                        let non_copy =
-                            needs_drop_type(return_ty) && !is_copy_type(return_ty, structs, enums);
-                        if non_copy
+                        if needs_drop_type(return_ty)
                             && (meta.is_borrowed
+                                || read_views.contains(local)
                                 || (meta.is_param && meta.param_mode != ParamMode::Take))
                         {
                             let name = local_name(function, *local);
@@ -1865,6 +2138,7 @@ mod tests {
                 return_type: Type::void(),
                 span,
                 destruction_hook_for: None,
+                lexical_mut_loops: Vec::new(),
             }],
             tests: Vec::new(),
         };
@@ -1929,6 +2203,7 @@ mod tests {
                 return_type: Type::void(),
                 span,
                 destruction_hook_for: None,
+                lexical_mut_loops: Vec::new(),
             }],
             tests: Vec::new(),
         }
@@ -2003,6 +2278,7 @@ mod tests {
                     return_type: Type::void(),
                     span,
                     destruction_hook_for: None,
+                    lexical_mut_loops: Vec::new(),
                 },
                 MirFunction {
                     symbol: Some(SymbolId::from_index(1)),
@@ -2013,6 +2289,7 @@ mod tests {
                     return_type: Type::void(),
                     span,
                     destruction_hook_for: None,
+                    lexical_mut_loops: Vec::new(),
                 },
             ],
             tests: Vec::new(),
@@ -2062,6 +2339,7 @@ mod tests {
             return_type: Type::void(),
             span,
             destruction_hook_for: None,
+            lexical_mut_loops: Vec::new(),
         }
     }
 
@@ -2212,6 +2490,7 @@ mod tests {
                         return_type: Type::void(),
                         span,
                         destruction_hook_for: None,
+                        lexical_mut_loops: Vec::new(),
                     },
                     MirFunction {
                         symbol: Some(SymbolId::from_index(1)),
@@ -2229,6 +2508,7 @@ mod tests {
                         return_type: Type::void(),
                         span,
                         destruction_hook_for: None,
+                        lexical_mut_loops: Vec::new(),
                     },
                 ],
                 tests: Vec::new(),
@@ -2442,6 +2722,7 @@ mod tests {
                 return_type: Type::void(),
                 span,
                 destruction_hook_for: None,
+                lexical_mut_loops: Vec::new(),
             }],
             tests: Vec::new(),
         }
@@ -3036,6 +3317,7 @@ mod tests {
                 return_type: Type::void(),
                 span,
                 destruction_hook_for: None,
+                lexical_mut_loops: Vec::new(),
             }],
             tests: Vec::new(),
         };

@@ -21,6 +21,7 @@ use crate::ir::{
 mod borrow_lifetimes;
 mod collections;
 mod env_calls;
+mod iteration;
 
 pub use collections::CollectionFacts;
 pub use env_calls::EnvGrants;
@@ -331,6 +332,15 @@ struct Verifier {
     foreign_grants: ForeignGrants,
     collection_facts: CollectionFacts,
     untrusted_types: Option<HashSet<Type>>,
+    /// Locals used as read-only loop bindings by `IterNext` in the
+    /// function currently being verified (ADR-041). They share the
+    /// borrowed-local representation with mutable projections, so the
+    /// verifier tracks this distinct identity explicitly.
+    read_loop_bindings: HashSet<LocalId>,
+    /// Read loop bindings plus transitive handle views derived from them
+    /// through `FieldLoad`/`IndexLoad`; mutation through any of these views
+    /// is rejected.
+    read_derived_views: HashSet<LocalId>,
 }
 
 /// The module's nominal metadata maps, passed together to the flow and
@@ -357,6 +367,8 @@ impl Verifier {
             foreign_grants,
             collection_facts,
             untrusted_types: None,
+            read_loop_bindings: HashSet::new(),
+            read_derived_views: HashSet::new(),
         }
     }
 
@@ -1643,7 +1655,10 @@ impl Verifier {
         if function.blocks.is_empty() {
             return;
         }
+        self.read_loop_bindings = function.read_loop_bindings();
+        self.read_derived_views = function.read_loop_views();
         self.verify_resource_constructions(function);
+        self.verify_iteration_structure(function);
         let param_init: Vec<bool> = (0..function.locals.len())
             .map(|index| {
                 let id = LocalId::from_index(index);
@@ -2148,6 +2163,20 @@ impl Verifier {
                 format!("cannot replace receiver parameter local {dest}"),
             );
         }
+        // A read-only iteration binding is assigned only by its own
+        // `IterNext`; any other destination write (copy, constant, call
+        // result, allocation, ...) would replace the borrowed view.
+        if !matches!(&instruction.kind, InstructionKind::IterNext { .. })
+            && let Some(dest) = instruction_dest(&instruction.kind)
+            && self.read_loop_bindings.contains(&dest)
+        {
+            self.error(
+                span,
+                format!(
+                    "cannot replace read-only iteration binding {dest}; read loop bindings are assigned only by IterNext"
+                ),
+            );
+        }
         // ADR-021: a whole resource owner may not be replaced through
         // an ordinary `mut` borrow (copy-back does not support hooks);
         // the checker rejects this in source, and malformed MIR is
@@ -2173,6 +2202,14 @@ impl Verifier {
                     self.error(
                         span,
                         format!("cannot replace receiver parameter local {dest}"),
+                    );
+                }
+                if self.read_loop_bindings.contains(dest) {
+                    self.error(
+                        span,
+                        format!(
+                            "cannot replace read-only iteration binding {dest}; read loop bindings are assigned only by IterNext"
+                        ),
                     );
                 }
             }
@@ -2247,7 +2284,12 @@ impl Verifier {
                         format!("move type mismatch: `{dest_ty}` from `{source_ty}`"),
                     );
                 }
-                if let Some(entry) = function.locals.get(source.index()) {
+                if self.read_derived_views.contains(source) {
+                    self.error(
+                        span,
+                        format!("cannot move out of read-derived borrowed view {source}"),
+                    );
+                } else if let Some(entry) = function.locals.get(source.index()) {
                     if entry.is_param && entry.param_mode != ParamMode::Take {
                         self.error(
                             span,
@@ -2313,7 +2355,7 @@ impl Verifier {
                             span,
                             format!("cannot drop borrowed parameter local {local}"),
                         );
-                    } else if entry.is_borrowed {
+                    } else if entry.is_borrowed || self.read_derived_views.contains(local) {
                         self.error(span, format!("cannot drop borrowed local {local}"));
                     }
                 }
@@ -2404,6 +2446,12 @@ impl Verifier {
                 field_index,
                 value,
             } => {
+                if self.read_derived_views.contains(object) {
+                    self.error(
+                        span,
+                        format!("cannot mutate field of read-only iteration view {object}"),
+                    );
+                }
                 let Some(field_ty) = self
                     .structs
                     .get(struct_symbol)
@@ -2476,6 +2524,12 @@ impl Verifier {
                 field_index,
                 value,
             } => {
+                if self.read_derived_views.contains(object) {
+                    self.error(
+                        span,
+                        format!("cannot mutate enum payload of read-only iteration view {object}"),
+                    );
+                }
                 let Some(field_ty) = self
                     .enums
                     .get(enum_symbol)
@@ -2593,7 +2647,7 @@ impl Verifier {
                                 "cannot unpack borrowed parameter local {object}; unpacking consumes the enum shell"
                             ),
                         );
-                    } else if entry.is_borrowed {
+                    } else if entry.is_borrowed || self.read_derived_views.contains(object) {
                         self.error(
                             span,
                             format!(
@@ -2749,6 +2803,12 @@ impl Verifier {
                 length,
                 value,
             } => {
+                if self.read_derived_views.contains(object) {
+                    self.error(
+                        span,
+                        format!("cannot mutate element of read-only iteration view {object}"),
+                    );
+                }
                 let object_ty = function.locals.get(object.index()).map(|l| l.ty);
                 let (element, actual_len) = match object_ty {
                     Some(Type::Array { element, length }) => (element, length),
@@ -2940,6 +3000,44 @@ impl Verifier {
                     "binary right operand",
                 );
             }
+            InstructionKind::IterNext {
+                dest,
+                root,
+                cursor,
+                slot,
+                found,
+                source,
+                mode,
+            } => {
+                self.verify_iter_next(
+                    function,
+                    *dest,
+                    *root,
+                    *cursor,
+                    *slot,
+                    *found,
+                    *source,
+                    *mode,
+                    initialized,
+                    span,
+                );
+            }
+            InstructionKind::IterWriteBack {
+                value,
+                root,
+                slot,
+                source,
+            } => {
+                self.verify_iter_write_back(
+                    function,
+                    *value,
+                    *root,
+                    *slot,
+                    *source,
+                    initialized,
+                    span,
+                );
+            }
             // Borrow markers are representation only here; their
             // exact placement is checked structurally per block in
             // `verify_borrow_markers`.
@@ -3088,7 +3186,15 @@ impl Verifier {
                                         // never a receiver (ADR-009),
                                         // read/`take` parameter, borrowed
                                         // view, or immutable local.
-                                        if entry.is_param
+                                        if self.read_derived_views.contains(local) {
+                                            self.error(
+                                                span,
+                                                format!(
+                                                    "call to `{}`: cannot use read-only iteration view {local} as a mut argument",
+                                                    signature.name
+                                                ),
+                                            );
+                                        } else if entry.is_param
                                             && entry.param_mode == ParamMode::MutReceiver
                                         {
                                             self.error(
@@ -3108,7 +3214,7 @@ impl Verifier {
                                                     signature.name
                                                 ),
                                             );
-                                        } else if entry.is_borrowed {
+                                        } else if entry.is_borrowed && !entry.mutable {
                                             self.error(
                                                 span,
                                                 format!(
@@ -3133,9 +3239,19 @@ impl Verifier {
                                         // temps and are legitimate; plain
                                         // mutable slots and exclusive
                                         // parameters are too. Read/`take`
-                                        // parameters and immutable plain
+                                        // parameters, read-only iteration
+                                        // bindings and immutable plain
                                         // locals are not.
-                                        if entry.is_param && !entry.param_mode.is_exclusive() {
+                                        if self.read_derived_views.contains(local) {
+                                            self.error(
+                                                span,
+                                                format!(
+                                                    "call to `{}`: cannot call mutating method on read-only iteration view {local}",
+                                                    signature.name
+                                                ),
+                                            );
+                                        } else if entry.is_param && !entry.param_mode.is_exclusive()
+                                        {
                                             self.error(
                                                 span,
                                                 format!(
@@ -3372,6 +3488,16 @@ impl Verifier {
                         );
                     }
                     if let Some(arg) = args.first() {
+                        if let Operand::Local(local) = arg
+                            && self.read_derived_views.contains(local)
+                        {
+                            self.error(
+                                span,
+                                format!(
+                                    "cannot mutate buffer through read-only iteration view {local}"
+                                ),
+                            );
+                        }
                         self.check_operand(
                             function,
                             arg,
@@ -4060,7 +4186,15 @@ impl Verifier {
                 if let Some(entry) = function.locals.get(local.index()) {
                     match mode {
                         ParamMode::Mut => {
-                            if entry.is_param && entry.param_mode == ParamMode::MutReceiver {
+                            if self.read_derived_views.contains(local) {
+                                self.error(
+                                    span,
+                                    format!(
+                                        "env operation `{spelling}`: cannot use \
+                                         read-only iteration view {local} as a mut argument"
+                                    ),
+                                );
+                            } else if entry.is_param && entry.param_mode == ParamMode::MutReceiver {
                                 self.error(
                                     span,
                                     format!(
@@ -4076,7 +4210,7 @@ impl Verifier {
                                          borrow read-only parameter local {local}"
                                     ),
                                 );
-                            } else if entry.is_borrowed {
+                            } else if entry.is_borrowed && !entry.mutable {
                                 self.error(
                                     span,
                                     format!(
@@ -4095,7 +4229,16 @@ impl Verifier {
                             }
                         }
                         ParamMode::MutReceiver => {
-                            if entry.is_param && !entry.param_mode.is_exclusive() {
+                            if self.read_derived_views.contains(local) {
+                                self.error(
+                                    span,
+                                    format!(
+                                        "env operation `{spelling}`: cannot call \
+                                         mutating method on read-only iteration \
+                                         view {local}"
+                                    ),
+                                );
+                            } else if entry.is_param && !entry.param_mode.is_exclusive() {
                                 self.error(
                                     span,
                                     format!(
@@ -4569,6 +4712,20 @@ impl Verifier {
                         ),
                     );
                 }
+                if let Some(Operand::Local(local)) = value
+                    && let Some(entry) = function.locals.get(local.index())
+                    && !entry.is_param
+                    && (entry.is_borrowed || self.read_derived_views.contains(local))
+                    && needs_drop_type(entry.ty)
+                {
+                    self.error(
+                        span,
+                        format!(
+                            "cannot return borrowed local {local}; \
+                             returning a borrowed handle would escape its owner's payload"
+                        ),
+                    );
+                }
                 if function.return_type.is_void() {
                     if let Some(value) = value {
                         self.error(span, "void function returns a value");
@@ -4874,9 +5031,11 @@ fn instruction_dest(kind: &InstructionKind) -> Option<LocalId> {
         | InstructionKind::Unary { dest, .. }
         | InstructionKind::Binary { dest, .. } => Some(*dest),
         InstructionKind::Call { dest, .. } => *dest,
+        InstructionKind::IterNext { dest, .. } => Some(*dest),
         InstructionKind::Borrow { .. }
         | InstructionKind::BorrowMut { .. }
         | InstructionKind::EndBorrow { .. }
+        | InstructionKind::IterWriteBack { .. }
         | InstructionKind::Drop { .. }
         | InstructionKind::FieldStore { .. }
         | InstructionKind::EnumFieldStore { .. }
@@ -5097,6 +5256,13 @@ struct LocalFlow {
     /// of a tracked local is completeness-checked, so an incomplete
     /// value cannot be laundered into an untracked one either.
     enum_stored: Option<Vec<Vec<bool>>>,
+    /// Definite element initialization for a local created by
+    /// `ArrayAlloc`: `Some(flags)` tracks each slot, `None` means
+    /// untracked (parameters, call results, loads) and contributes
+    /// complete at joins. Iteration over an array requires every
+    /// element definitely initialized so native iteration can never
+    /// read or move an uninitialized slot.
+    array_stored: Option<Vec<bool>>,
 }
 
 /// Returns the local a drop flag tracks: `%N` for a bool local named
@@ -5303,6 +5469,7 @@ fn apply_call_argument_modes(
                         flag_implies_live: false,
                         enum_variant: None,
                         enum_stored: None,
+                        array_stored: None,
                     };
                 }
                 invalidate_flag_implications(function, state, *local, written);
@@ -5313,6 +5480,7 @@ fn apply_call_argument_modes(
                     slot.flag_implies_live = false;
                     slot.enum_variant = None;
                     slot.enum_stored = None;
+                    slot.array_stored = None;
                 }
             }
             _ => {}
@@ -5336,6 +5504,9 @@ fn apply_flow_transition(
             let moved_stored = state
                 .get(source.index())
                 .and_then(|slot| slot.enum_stored.clone());
+            let moved_array = state
+                .get(source.index())
+                .and_then(|slot| slot.array_stored.clone());
             let implication = flag_write_implication(
                 function,
                 state,
@@ -5351,6 +5522,7 @@ fn apply_flow_transition(
                     flag_implies_live: false,
                     enum_variant: None,
                     enum_stored: None,
+                    array_stored: None,
                 };
             }
             if let Some(slot) = state.get_mut(dest.index()) {
@@ -5361,6 +5533,7 @@ fn apply_flow_transition(
                     flag_implies_live: implication,
                     enum_variant: moved_variant,
                     enum_stored: moved_stored,
+                    array_stored: moved_array,
                 };
             }
         }
@@ -5373,6 +5546,7 @@ fn apply_flow_transition(
                     flag_implies_live: false,
                     enum_variant: None,
                     enum_stored: None,
+                    array_stored: None,
                 };
             }
         }
@@ -5389,6 +5563,7 @@ fn apply_flow_transition(
                     flag_implies_live: false,
                     enum_variant: None,
                     enum_stored: None,
+                    array_stored: None,
                 };
             }
             for dest in dests {
@@ -5400,6 +5575,7 @@ fn apply_flow_transition(
                         flag_implies_live: false,
                         enum_variant: None,
                         enum_stored: None,
+                        array_stored: None,
                     };
                 }
             }
@@ -5421,6 +5597,7 @@ fn apply_flow_transition(
                     flag_implies_live: false,
                     enum_variant: None,
                     enum_stored: None,
+                    array_stored: None,
                 };
             }
             // A matching store completes one tracked payload field
@@ -5440,7 +5617,7 @@ fn apply_flow_transition(
                 *field = true;
             }
         }
-        InstructionKind::FieldStore { .. } | InstructionKind::IndexStore { .. } => {
+        InstructionKind::FieldStore { .. } => {
             if let Some(local) = consumed
                 && let Some(slot) = state.get_mut(local.index())
             {
@@ -5451,7 +5628,37 @@ fn apply_flow_transition(
                     flag_implies_live: false,
                     enum_variant: None,
                     enum_stored: None,
+                    array_stored: None,
                 };
+            }
+        }
+        InstructionKind::IndexStore {
+            object,
+            index,
+            length,
+            ..
+        } => {
+            if let Some(local) = consumed
+                && let Some(slot) = state.get_mut(local.index())
+            {
+                *slot = LocalFlow {
+                    live: false,
+                    consumed: true,
+                    bool_value: None,
+                    flag_implies_live: false,
+                    enum_variant: None,
+                    enum_stored: None,
+                    array_stored: None,
+                };
+            }
+            if let Some(slot) = state.get_mut(object.index())
+                && let Some(flags) = slot.array_stored.as_mut()
+                && flags.len() == *length
+                && let Operand::Const(ConstValue::Int(index)) = index
+                && let Ok(index) = usize::try_from(*index)
+                && let Some(stored) = flags.get_mut(index)
+            {
+                *stored = true;
             }
         }
         InstructionKind::Const { dest, value } => {
@@ -5468,6 +5675,7 @@ fn apply_flow_transition(
                     flag_implies_live: implication,
                     enum_variant: None,
                     enum_stored: None,
+                    array_stored: None,
                 };
             }
         }
@@ -5496,6 +5704,12 @@ fn apply_flow_transition(
                     .and_then(|slot| slot.enum_stored.clone()),
                 Operand::Const(_) => None,
             };
+            let copied_array = match source {
+                Operand::Local(source) => state
+                    .get(source.index())
+                    .and_then(|slot| slot.array_stored.clone()),
+                Operand::Const(_) => None,
+            };
             if let Some(slot) = state.get_mut(dest.index()) {
                 *slot = LocalFlow {
                     live: true,
@@ -5504,6 +5718,7 @@ fn apply_flow_transition(
                     flag_implies_live: implication,
                     enum_variant: copied_variant,
                     enum_stored: copied_stored,
+                    array_stored: copied_array,
                 };
             }
         }
@@ -5531,6 +5746,7 @@ fn apply_flow_transition(
                     flag_implies_live: false,
                     enum_variant: None,
                     enum_stored: None,
+                    array_stored: None,
                 };
             }
         }
@@ -5556,6 +5772,7 @@ fn apply_flow_transition(
                     flag_implies_live: false,
                     enum_variant: None,
                     enum_stored: None,
+                    array_stored: None,
                 };
             }
         }
@@ -5591,17 +5808,58 @@ fn apply_flow_transition(
                     flag_implies_live: false,
                     enum_variant: None,
                     enum_stored: None,
+                    array_stored: None,
                 };
             }
         }
+        InstructionKind::IterNext {
+            dest,
+            cursor,
+            slot,
+            found,
+            ..
+        } => {
+            // `cursor` and `found` are written unconditionally; `dest` and
+            // `slot` are initialized only on the found-true branch edge.
+            // Leaving them uninitialized here makes any straight-line use
+            // (or the found-false edge) invalid; `compute_flow_states`
+            // refines the found-true successor.
+            for local in [*cursor, *found] {
+                if let Some(slot_flow) = state.get_mut(local.index()) {
+                    *slot_flow = LocalFlow {
+                        live: true,
+                        consumed: false,
+                        bool_value: None,
+                        flag_implies_live: false,
+                        enum_variant: None,
+                        enum_stored: None,
+                        array_stored: None,
+                    };
+                }
+            }
+            for local in [*dest, *slot] {
+                if let Some(slot_flow) = state.get_mut(local.index()) {
+                    *slot_flow = LocalFlow {
+                        live: false,
+                        consumed: false,
+                        bool_value: None,
+                        flag_implies_live: false,
+                        enum_variant: None,
+                        enum_stored: None,
+                        array_stored: None,
+                    };
+                }
+            }
+        }
+        InstructionKind::IterWriteBack { .. } => {}
         _ => {
             if let Some(dest) = instruction_dest(kind) {
                 // `EnumAlloc` installs its variant with that variant's
                 // fields unstored and every other variant vacuously
                 // complete; `Clone` preserves the source's active
-                // variant and stored flags; every other write unknowns
-                // both.
-                let (dest_variant, dest_stored) = match kind {
+                // variant and stored flags; `ArrayAlloc` starts with every
+                // element uninitialized; every other write unknowns all.
+                let (dest_variant, dest_stored, dest_array) = match kind {
                     InstructionKind::EnumAlloc {
                         enum_symbol,
                         variant_index,
@@ -5617,7 +5875,7 @@ fn apply_flow_transition(
                                 })
                                 .collect::<Vec<_>>()
                         });
-                        (Some(*variant_index), dest_stored)
+                        (Some(*variant_index), dest_stored, None)
                     }
                     InstructionKind::Clone {
                         source: Operand::Local(source),
@@ -5627,8 +5885,14 @@ fn apply_flow_transition(
                         state
                             .get(source.index())
                             .and_then(|slot| slot.enum_stored.clone()),
+                        state
+                            .get(source.index())
+                            .and_then(|slot| slot.array_stored.clone()),
                     ),
-                    _ => (None, None),
+                    InstructionKind::ArrayAlloc { length, .. } if *length <= MAX_ARRAY_LENGTH => {
+                        (None, None, Some(vec![false; *length]))
+                    }
+                    _ => (None, None, None),
                 };
                 if let Some(slot) = state.get_mut(dest.index()) {
                     *slot = LocalFlow {
@@ -5638,6 +5902,7 @@ fn apply_flow_transition(
                         flag_implies_live: false,
                         enum_variant: dest_variant,
                         enum_stored: dest_stored,
+                        array_stored: dest_array,
                     };
                 }
             }
@@ -5697,6 +5962,21 @@ fn enum_flags_complete(flags: &[Vec<bool>]) -> bool {
 /// vector is built from that enum's metadata); there the
 /// possibly-incomplete side is kept rather than dropped, and the
 /// module is already rejected for the punning moves themselves.
+fn join_array_stored(left: &Option<Vec<bool>>, right: &Option<Vec<bool>>) -> Option<Vec<bool>> {
+    match (left, right) {
+        (Some(a), Some(b)) if a.len() == b.len() => Some(
+            a.iter()
+                .zip(b.iter())
+                .map(|(left, right)| *left && *right)
+                .collect(),
+        ),
+        (Some(a), Some(_)) => Some(a.clone()),
+        (Some(a), None) => Some(a.clone()),
+        (None, Some(b)) => Some(b.clone()),
+        (None, None) => None,
+    }
+}
+
 fn join_enum_stored(
     left: &Option<Vec<Vec<bool>>>,
     right: &Option<Vec<Vec<bool>>>,
@@ -5769,6 +6049,7 @@ fn compute_flow_states(
                 flag_implies_live: false,
                 enum_variant: None,
                 enum_stored: None,
+                array_stored: None,
             })
             .collect(),
     );
@@ -5799,6 +6080,16 @@ fn compute_flow_states(
         // sibling edge or survive a later slot replacement (which
         // clears the variant again in `apply_flow_transition`).
         let terminator = &function.blocks[block_index].terminator;
+        let iteration_branch =
+            function.blocks[block_index]
+                .instructions
+                .last()
+                .and_then(|instruction| match &instruction.kind {
+                    InstructionKind::IterNext {
+                        dest, slot, found, ..
+                    } => Some((*dest, *slot, *found)),
+                    _ => None,
+                });
         let mut incoming_edges: Vec<(usize, Vec<LocalFlow>)> = Vec::new();
         if let TerminatorKind::EnumDispatch {
             object: Operand::Local(local),
@@ -5811,6 +6102,35 @@ fn compute_flow_states(
                 refine_enum_edge(&mut refined, *local, edge.variant_index);
                 incoming_edges.push((edge.target.index(), refined));
             }
+        } else if let (
+            Some((dest, slot, found)),
+            TerminatorKind::Branch {
+                condition: Operand::Local(condition),
+                then_block,
+                else_block,
+            },
+        ) = (iteration_branch, &terminator.kind)
+            && *condition == found
+        {
+            // `dest` and `slot` are initialized only on the found-true edge.
+            // The other edge keeps the uninitialized state written by
+            // `apply_flow_transition`, so a false-edge use is rejected.
+            let mut found_state = out_state.clone();
+            for local in [dest, slot] {
+                if let Some(flow) = found_state.get_mut(local.index()) {
+                    *flow = LocalFlow {
+                        live: true,
+                        consumed: false,
+                        bool_value: None,
+                        flag_implies_live: false,
+                        enum_variant: None,
+                        enum_stored: None,
+                        array_stored: None,
+                    };
+                }
+            }
+            incoming_edges.push((then_block.index(), found_state));
+            incoming_edges.push((else_block.index(), out_state.clone()));
         } else {
             for successor in flow_successors(function, &out_state, terminator) {
                 incoming_edges.push((successor, out_state.clone()));
@@ -5842,6 +6162,10 @@ fn compute_flow_states(
                                 None
                             },
                             enum_stored: join_enum_stored(&slot.enum_stored, &incoming.enum_stored),
+                            array_stored: join_array_stored(
+                                &slot.array_stored,
+                                &incoming.array_stored,
+                            ),
                         };
                         if *slot != joined {
                             *slot = joined;

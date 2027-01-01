@@ -711,6 +711,45 @@ specialization the checker uses read+clone for Copy slots and move for
 non-Copy slots. `Map.insert` replaces an existing value and returns the old
 value; key collisions never affect correctness.
 
+### Iteration and scoped borrows (Stage 6; ADR-041)
+
+A `for [mut] name in [move] source:` statement yields a loop binding whose
+checked type is the source element/key/item type; no reference type is added
+to `Type`. The source categories and modes are:
+
+| Source | `for x in src` | `for mut x in src` | `for x in move src` |
+|---|---|---|---|
+| `a..b` (same integer primitive) | immutable owned Copy integer | `E2007` | `E2007` |
+| `[T; N]` | read borrow, index order | exclusive borrow, index order | owned element, consumed |
+| `List[T]` | read borrow, index order | exclusive borrow, index order | owned element, consumed |
+| `Set[T]` | read borrow, table order | `E2007` (hash key) | owned key, consumed |
+| `Map[K, V]` | read borrow of keys, table order | `E2007` (hash key) | owned key, consumed; value dropped when key taken |
+| `Iterator[E]` value | `E2007` (use `move`) | `E2007` (use `move`) | owned `E` from repeated `next(mut it)` until `None` |
+
+Range bounds must be concrete integer primitives; integer literals adapt
+contextually (`0..end` with `end: u8` is `u8`) and mismatches are `E2005`.
+`move` over a range is rejected (`E2007`). Read/mut borrowed sources must be a
+stable binding or projection rooted at a local/parameter; a fresh temporary is
+`E2007` unless consumed with `move`. Mutable iteration requires a mutable
+lvalue source (`var` local or `mut` parameter/receiver), otherwise `E2004`.
+Borrowed read/mut loops hold the loop-wide shared/exclusive borrow on the root
+binding described in MEMORY_MODEL/LANGUAGE (`E2021` conflicts; `E2001` for
+moving/escaping a borrowed binding; `E2004`/`E2010` for mutating a read view).
+Copy bindings may be read and copied into owned locals; non-Copy borrowed
+bindings need `clone(...)` to produce an owned value.
+
+Generic templates check `For` symbolically using their declared collection
+and `Iterator[E]` bounds: a collection/array loop records the symbolic item
+type and monomorphizes per concrete item; a symbolic iterator loop resolves
+`next` per specialization from the declared bound and emits concrete
+`Iterator` impl calls. Missing `Iterator` bound is `E2030`; an ambiguous
+multiple-item iterator is `E2031`; unsupported/malformed generic iteration is
+`E2032`. For-loop invariants use the ordinary pure-predicate rules, run after
+source acquisition/borrow entry, after each iteration's cleanup/write-back and
+on exit, and may not refer to the loop binding (`E2002`; late placement
+`E2020`). Module merging relocates loop bindings, invariants, bodies and
+specialized source item/Option/next metadata.
+
 ### Cross-package types and traits (Stage 2b)
 
 Public user structs, enums, traits, implementations and generic signatures

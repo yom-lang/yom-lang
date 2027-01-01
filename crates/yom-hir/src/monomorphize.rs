@@ -214,6 +214,71 @@ fn specialize_block(
                 invariants: invariants.clone(),
                 body: specialize_block(body, instance, params, result, results)?,
             },
+            TemplateStmt::For {
+                local,
+                name,
+                mutable,
+                access,
+                source,
+                invariants,
+                body,
+            } => {
+                let &(_, symbol, slot) = instance.locals.get(*local)?;
+                let binding_type = instance.resolve(slot?)?;
+                let info = instance.for_source(*span)?;
+                let source = match source {
+                    crate::TemplateForSource::Range { start, end } => {
+                        if info.kind != yom_types::ForSourceKind::Range {
+                            return None;
+                        }
+                        crate::HirForSource::Range {
+                            ty: info.item,
+                            start: Box::new(specialize_value(start, instance, params, results)?),
+                            end: Box::new(specialize_value(end, instance, params, results)?),
+                        }
+                    }
+                    crate::TemplateForSource::Value(value) => {
+                        let value = specialize_value(value, instance, params, results)?;
+                        match info.kind {
+                            yom_types::ForSourceKind::Array => {
+                                let Type::Array { length, .. } = value.ty else {
+                                    return None;
+                                };
+                                crate::HirForSource::Array {
+                                    length,
+                                    value: Box::new(value),
+                                }
+                            }
+                            yom_types::ForSourceKind::List => crate::HirForSource::List {
+                                value: Box::new(value),
+                            },
+                            yom_types::ForSourceKind::MapKeys => crate::HirForSource::MapKeys {
+                                value: Box::new(value),
+                            },
+                            yom_types::ForSourceKind::Set => crate::HirForSource::Set {
+                                value: Box::new(value),
+                            },
+                            yom_types::ForSourceKind::Iterator => crate::HirForSource::Iterator {
+                                item: info.item,
+                                next_method: info.next_method?,
+                                option_type: info.option_type?,
+                                value: Box::new(value),
+                            },
+                            yom_types::ForSourceKind::Range => return None,
+                        }
+                    }
+                };
+                HirStmtKind::For {
+                    symbol,
+                    name: name.clone(),
+                    binding_type,
+                    binding_mutable: *mutable,
+                    access: *access,
+                    source,
+                    invariants: invariants.clone(),
+                    body: specialize_block(body, instance, params, result, results)?,
+                }
+            }
             TemplateStmt::Return(value) => HirStmtKind::Return {
                 value: Some(expression(value, result)?),
             },

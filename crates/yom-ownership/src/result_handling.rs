@@ -495,10 +495,14 @@ fn may_apply(
         | InstructionKind::Drop { .. }
         | InstructionKind::Borrow { .. }
         | InstructionKind::BorrowMut { .. }
-        | InstructionKind::EndBorrow { .. } => {
+        | InstructionKind::EndBorrow { .. }
+        | InstructionKind::IterWriteBack { .. } => {
             if let InstructionKind::Drop { local } = &instruction.kind {
                 state.remove(local);
             }
+        }
+        InstructionKind::IterNext { dest, .. } => {
+            may_set(ctx, function, state, *dest, BTreeSet::new());
         }
         InstructionKind::Call { dest, target, args } => {
             if let CallTarget::Function(symbol) = target
@@ -1038,7 +1042,14 @@ impl<'a> Analyzer<'a> {
             ),
             InstructionKind::Borrow { .. }
             | InstructionKind::BorrowMut { .. }
-            | InstructionKind::EndBorrow { .. } => vec![state],
+            | InstructionKind::EndBorrow { .. }
+            | InstructionKind::IterWriteBack { .. } => vec![state],
+            InstructionKind::IterNext { dest, .. } => {
+                let mut state = state;
+                self.retire(origin, &mut state, *dest, span);
+                self.clear_flag(&mut state, *dest);
+                vec![state]
+            }
         }
     }
 
@@ -1637,7 +1648,9 @@ impl<'a> Analyzer<'a> {
             | InstructionKind::Drop { .. }
             | InstructionKind::Borrow { .. }
             | InstructionKind::BorrowMut { .. }
-            | InstructionKind::EndBorrow { .. } => {}
+            | InstructionKind::EndBorrow { .. }
+            | InstructionKind::IterNext { .. }
+            | InstructionKind::IterWriteBack { .. } => {}
         }
     }
 
@@ -2156,13 +2169,15 @@ fn dest_locals(kind: &InstructionKind) -> Vec<LocalId> {
         | InstructionKind::Binary { dest, .. } => vec![*dest],
         InstructionKind::EnumUnpack { dests, .. } => dests.clone(),
         InstructionKind::Call { dest, .. } => dest.iter().copied().collect(),
+        InstructionKind::IterNext { dest, .. } => vec![*dest],
         InstructionKind::FieldStore { .. }
         | InstructionKind::EnumFieldStore { .. }
         | InstructionKind::IndexStore { .. }
         | InstructionKind::Drop { .. }
         | InstructionKind::Borrow { .. }
         | InstructionKind::BorrowMut { .. }
-        | InstructionKind::EndBorrow { .. } => Vec::new(),
+        | InstructionKind::EndBorrow { .. }
+        | InstructionKind::IterWriteBack { .. } => Vec::new(),
     }
 }
 
@@ -2483,6 +2498,17 @@ fn collect_read_locals(function: &MirFunction) -> HashSet<LocalId> {
                 | InstructionKind::EndBorrow { local, .. } => {
                     read.insert(*local);
                 }
+                InstructionKind::IterNext { root, cursor, .. } => {
+                    read.insert(*root);
+                    read.insert(*cursor);
+                }
+                InstructionKind::IterWriteBack {
+                    value, root, slot, ..
+                } => {
+                    read.insert(*value);
+                    read.insert(*root);
+                    read.insert(*slot);
+                }
                 InstructionKind::Const { .. }
                 | InstructionKind::MakeString { .. }
                 | InstructionKind::StructAlloc { .. }
@@ -2671,6 +2697,7 @@ mod tests {
             return_type: result_ty,
             span: span(),
             destruction_hook_for: None,
+            lexical_mut_loops: Vec::new(),
         };
         let caller = MirFunction {
             symbol: Some(SymbolId::from_index(2)),
@@ -2681,6 +2708,7 @@ mod tests {
             return_type: Type::Primitive(Primitive::Void),
             span: span(),
             destruction_hook_for: None,
+            lexical_mut_loops: Vec::new(),
         };
         let module = MirModule {
             structs: Vec::new(),

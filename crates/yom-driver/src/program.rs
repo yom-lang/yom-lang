@@ -631,6 +631,24 @@ impl Canonicalizer<'_> {
                     }
                     self.block(body, params);
                 }
+                StmtKind::For {
+                    source,
+                    invariants,
+                    body,
+                    ..
+                } => {
+                    match source {
+                        ForSource::Range { start, end } => {
+                            self.expr(start, params);
+                            self.expr(end, params);
+                        }
+                        ForSource::Value(value) => self.expr(value, params),
+                    }
+                    for invariant in invariants {
+                        self.expr(&mut invariant.expr, params);
+                    }
+                    self.block(body, params);
+                }
                 StmtKind::With { value, body, .. } => {
                     self.expr(value, params);
                     self.block(body, params);

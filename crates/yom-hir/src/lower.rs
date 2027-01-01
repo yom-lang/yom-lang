@@ -8,15 +8,15 @@ use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_resolve::{Resolution, SymbolId, SymbolKind};
 use yom_source::SourceSpan;
 use yom_types::{
-    CollectionOp, ConstValue, EnvOp, Primitive, ProtocolPrimitiveFunction, ProtocolPrimitiveOp,
-    Type, TypeInfo,
+    CollectionOp, ConstValue, EnvOp, ForSourceKind, Primitive, ProtocolPrimitiveFunction,
+    ProtocolPrimitiveOp, Type, TypeInfo,
 };
 
 use crate::{
     CallTarget, ContractKind, HirBlock, HirContractClause, HirContractSelector, HirEnum,
-    HirEnumField, HirEnumVariant, HirExpr, HirExprKind, HirField, HirFunction, HirImport,
-    HirInvariant, HirLValue, HirModule, HirParam, HirResultTag, HirStmt, HirStmtKind, HirStruct,
-    HirTest,
+    HirEnumField, HirEnumVariant, HirExpr, HirExprKind, HirField, HirForAccess, HirForSource,
+    HirFunction, HirImport, HirInvariant, HirLValue, HirModule, HirParam, HirResultTag, HirStmt,
+    HirStmtKind, HirStruct, HirTest,
 };
 
 /// Lowers a type-checked module into typed HIR.
@@ -649,6 +649,47 @@ impl Lowerer<'_> {
                     self.lower_loop_invariants(invariants)?,
                     self.template_block(body, request)?,
                 ),
+                StmtKind::For {
+                    name,
+                    binding_mutable,
+                    move_source,
+                    source,
+                    invariants,
+                    body,
+                } => {
+                    let symbol = self.symbol_at(name, "loop binding")?;
+                    let local = *self
+                        .symbolic_locals
+                        .get(&symbol)
+                        .ok_or_else(|| self.internal(name.span, "missing generic loop binding"))?;
+                    let source = match source {
+                        yom_ast::ForSource::Range { start, end } => {
+                            crate::TemplateForSource::Range {
+                                start: self.template_value(start, request)?,
+                                end: self.template_value(end, request)?,
+                            }
+                        }
+                        yom_ast::ForSource::Value(value) => {
+                            crate::TemplateForSource::Value(self.template_value(value, request)?)
+                        }
+                    };
+                    let access = if *move_source {
+                        HirForAccess::Owned
+                    } else if *binding_mutable {
+                        HirForAccess::Mut
+                    } else {
+                        HirForAccess::Read
+                    };
+                    TemplateStmt::For {
+                        local,
+                        name: name.name.clone(),
+                        mutable: *binding_mutable,
+                        access,
+                        source,
+                        invariants: self.lower_loop_invariants(invariants)?,
+                        body: self.template_block(body, request)?,
+                    }
+                }
                 StmtKind::Return { value: Some(expr) } => {
                     TemplateStmt::Return(self.template_value(expr, request)?)
                 }
@@ -1447,6 +1488,90 @@ impl Lowerer<'_> {
                     .map(|block| self.lower_block(block))
                     .transpose()?,
             },
+            StmtKind::For {
+                name,
+                binding_mutable,
+                move_source,
+                source,
+                invariants,
+                body,
+            } => {
+                let symbol = self.symbol_at(name, "loop binding")?;
+                let binding_type = self.symbol_type(symbol, name.span)?;
+                let info = self
+                    .type_info
+                    .for_source(statement.span)
+                    .ok_or_else(|| self.internal(statement.span, "missing checked for source"))?;
+                let access = if *move_source {
+                    HirForAccess::Owned
+                } else if *binding_mutable {
+                    HirForAccess::Mut
+                } else {
+                    HirForAccess::Read
+                };
+                let source = match source {
+                    yom_ast::ForSource::Range { start, end } => HirForSource::Range {
+                        ty: info.item,
+                        start: Box::new(self.lower_expr(start)?),
+                        end: Box::new(self.lower_expr(end)?),
+                    },
+                    yom_ast::ForSource::Value(value) => {
+                        let lowered = self.lower_expr(value)?;
+                        match info.kind {
+                            ForSourceKind::Array => {
+                                let Type::Array { length, .. } = lowered.ty else {
+                                    return Err(self.internal(
+                                        statement.span,
+                                        "for array source type changed",
+                                    ));
+                                };
+                                HirForSource::Array {
+                                    length,
+                                    value: Box::new(lowered),
+                                }
+                            }
+                            ForSourceKind::List => HirForSource::List {
+                                value: Box::new(lowered),
+                            },
+                            ForSourceKind::MapKeys => HirForSource::MapKeys {
+                                value: Box::new(lowered),
+                            },
+                            ForSourceKind::Set => HirForSource::Set {
+                                value: Box::new(lowered),
+                            },
+                            ForSourceKind::Iterator => HirForSource::Iterator {
+                                item: info.item,
+                                next_method: info.next_method.ok_or_else(|| {
+                                    self.internal(statement.span, "missing Iterator.next method")
+                                })?,
+                                option_type: info.option_type.ok_or_else(|| {
+                                    self.internal(
+                                        statement.span,
+                                        "missing Option shell for Iterator",
+                                    )
+                                })?,
+                                value: Box::new(lowered),
+                            },
+                            ForSourceKind::Range => {
+                                return Err(self.internal(
+                                    statement.span,
+                                    "range metadata without range syntax",
+                                ));
+                            }
+                        }
+                    }
+                };
+                HirStmtKind::For {
+                    symbol,
+                    name: name.name.clone(),
+                    binding_type,
+                    binding_mutable: *binding_mutable,
+                    access,
+                    source,
+                    invariants: self.lower_loop_invariants(invariants)?,
+                    body: self.lower_block(body)?,
+                }
+            }
             StmtKind::With { name, value, body } => {
                 let symbol = self.symbol_at(name, "scoped binding")?;
                 let ty = self.symbol_type(symbol, name.span)?;

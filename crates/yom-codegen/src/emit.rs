@@ -1007,6 +1007,26 @@ impl<'a> CodegenContext<'a> {
                 };
                 store_local(builder, *dest, slots, result)
             }
+            InstructionKind::IterNext {
+                dest,
+                root,
+                cursor,
+                slot,
+                found,
+                source,
+                mode,
+            } => self.emit_iter_next(
+                builder, function, *dest, *root, *cursor, *slot, *found, *source, *mode, span,
+                slots,
+            ),
+            InstructionKind::IterWriteBack {
+                value,
+                root,
+                slot,
+                source,
+            } => self.emit_iter_write_back(
+                builder, function, *value, *root, *slot, *source, span, slots,
+            ),
             // P3.02 borrow markers are representation only: emit no code.
             InstructionKind::Borrow { .. }
             | InstructionKind::BorrowMut { .. }
@@ -4581,6 +4601,292 @@ impl<'a> CodegenContext<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn emit_iter_next(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        function: &MirFunction,
+        dest: LocalId,
+        root: LocalId,
+        cursor: LocalId,
+        slot: LocalId,
+        found: LocalId,
+        source: yom_mir::IterSourceKind,
+        mode: yom_mir::IterMode,
+        span: SourceSpan,
+        slots: &[StackSlot],
+    ) -> Result<(), CodegenError> {
+        let _ = span;
+        let root_ty = local_type(function, root)?;
+        let dest_ty = local_type(function, dest)?;
+        let root_value =
+            self.emit_operand(builder, &Operand::Local(root), root_ty, function, slots)?;
+        let cursor_slot = slots.get(cursor.index()).copied().ok_or_else(|| {
+            CodegenError::Unsupported("iteration cursor local is out of range".to_owned())
+        })?;
+        let slot_slot = slots.get(slot.index()).copied().ok_or_else(|| {
+            CodegenError::Unsupported("iteration slot local is out of range".to_owned())
+        })?;
+        let cursor_ptr = builder.ins().stack_addr(types::I64, cursor_slot, 0);
+        let slot_ptr = builder.ins().stack_addr(types::I64, slot_slot, 0);
+        let (out_slot, out_addr) = self.collection_out_slot(builder);
+        let mode_value = builder.ins().iconst(
+            types::I64,
+            match mode {
+                yom_mir::IterMode::Read => 0,
+                yom_mir::IterMode::Mut => 1,
+                yom_mir::IterMode::Take => 2,
+            },
+        );
+        let found_value = match source {
+            yom_mir::IterSourceKind::Array { length } => {
+                let Type::Array { element, .. } = root_ty else {
+                    return Err(CodegenError::Unsupported(
+                        "array iteration root is not an array".to_owned(),
+                    ));
+                };
+                let item_ty = element.to_type();
+                if item_ty != dest_ty {
+                    return Err(CodegenError::Unsupported(
+                        "array iteration destination type mismatch".to_owned(),
+                    ));
+                }
+                let layout = slot_layout(item_ty).map_err(|error| {
+                    CodegenError::Unsupported(format!("invalid iteration element type: {error}"))
+                })?;
+                let elem_size = builder.ins().iconst(types::I64, layout.size as i64);
+                let (desc_ptr, desc_len) = self.collection_descriptor_ref(builder, item_ty)?;
+                let desc_len_value = builder.ins().iconst(types::I64, desc_len);
+                let length_value = builder.ins().iconst(types::I64, length as i64);
+                let func_id = self.runtime.array_iter_next;
+                let func = self.module.declare_func_in_func(func_id, builder.func);
+                let call = builder.ins().call(
+                    func,
+                    &[
+                        root_value,
+                        length_value,
+                        cursor_ptr,
+                        mode_value,
+                        out_addr,
+                        slot_ptr,
+                        elem_size,
+                        desc_ptr,
+                        desc_len_value,
+                    ],
+                );
+                *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("array_iter_next returned no status".to_owned())
+                })?
+            }
+            yom_mir::IterSourceKind::List => {
+                let info = collection_info_for_type(self.mir, root_ty).ok_or_else(|| {
+                    CodegenError::Unsupported("List iteration root lacks metadata".to_owned())
+                })?;
+                let item_ty = info.element().ok_or_else(|| {
+                    CodegenError::Unsupported("List iteration lacks element type".to_owned())
+                })?;
+                if item_ty != dest_ty {
+                    return Err(CodegenError::Unsupported(
+                        "List iteration destination type mismatch".to_owned(),
+                    ));
+                }
+                let layout = slot_layout(item_ty).map_err(|error| {
+                    CodegenError::Unsupported(format!("invalid iteration element type: {error}"))
+                })?;
+                let elem_size = builder.ins().iconst(types::I64, layout.size as i64);
+                let (desc_ptr, desc_len) = self.collection_descriptor_ref(builder, item_ty)?;
+                let desc_len_value = builder.ins().iconst(types::I64, desc_len);
+                let func_id = self.runtime.list_iter_next;
+                let func = self.module.declare_func_in_func(func_id, builder.func);
+                let call = builder.ins().call(
+                    func,
+                    &[
+                        root_value,
+                        cursor_ptr,
+                        mode_value,
+                        out_addr,
+                        slot_ptr,
+                        elem_size,
+                        desc_ptr,
+                        desc_len_value,
+                    ],
+                );
+                *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("list_iter_next returned no status".to_owned())
+                })?
+            }
+            yom_mir::IterSourceKind::MapKeys => {
+                let info = collection_info_for_type(self.mir, root_ty).ok_or_else(|| {
+                    CodegenError::Unsupported("Map iteration root lacks metadata".to_owned())
+                })?;
+                let key_ty = info.key().ok_or_else(|| {
+                    CodegenError::Unsupported("Map iteration lacks key type".to_owned())
+                })?;
+                let value_ty = info.value().ok_or_else(|| {
+                    CodegenError::Unsupported("Map iteration lacks value type".to_owned())
+                })?;
+                if key_ty != dest_ty {
+                    return Err(CodegenError::Unsupported(
+                        "Map iteration destination type mismatch".to_owned(),
+                    ));
+                }
+                let key_layout = slot_layout(key_ty).map_err(|error| {
+                    CodegenError::Unsupported(format!("invalid Map key type: {error}"))
+                })?;
+                let value_layout = slot_layout(value_ty).map_err(|error| {
+                    CodegenError::Unsupported(format!("invalid Map value type: {error}"))
+                })?;
+                let key_size = builder.ins().iconst(types::I64, key_layout.size as i64);
+                let key_align = builder.ins().iconst(types::I64, key_layout.align as i64);
+                let value_size = builder.ins().iconst(types::I64, value_layout.size as i64);
+                let value_align = builder.ins().iconst(types::I64, value_layout.align as i64);
+                let (key_desc_ptr, key_desc_len) =
+                    self.collection_descriptor_ref(builder, key_ty)?;
+                let (value_desc_ptr, value_desc_len) =
+                    self.collection_descriptor_ref(builder, value_ty)?;
+                let key_desc_len_value = builder.ins().iconst(types::I64, key_desc_len);
+                let value_desc_len_value = builder.ins().iconst(types::I64, value_desc_len);
+                let func_id = self.runtime.map_iter_next;
+                let func = self.module.declare_func_in_func(func_id, builder.func);
+                let call = builder.ins().call(
+                    func,
+                    &[
+                        root_value,
+                        cursor_ptr,
+                        mode_value,
+                        out_addr,
+                        slot_ptr,
+                        key_size,
+                        key_align,
+                        value_size,
+                        value_align,
+                        key_desc_ptr,
+                        key_desc_len_value,
+                        value_desc_ptr,
+                        value_desc_len_value,
+                    ],
+                );
+                *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("map_iter_next returned no status".to_owned())
+                })?
+            }
+            yom_mir::IterSourceKind::Set => {
+                let info = collection_info_for_type(self.mir, root_ty).ok_or_else(|| {
+                    CodegenError::Unsupported("Set iteration root lacks metadata".to_owned())
+                })?;
+                let item_ty = info.element().ok_or_else(|| {
+                    CodegenError::Unsupported("Set iteration lacks element type".to_owned())
+                })?;
+                if item_ty != dest_ty {
+                    return Err(CodegenError::Unsupported(
+                        "Set iteration destination type mismatch".to_owned(),
+                    ));
+                }
+                let layout = slot_layout(item_ty).map_err(|error| {
+                    CodegenError::Unsupported(format!("invalid Set element type: {error}"))
+                })?;
+                let elem_size = builder.ins().iconst(types::I64, layout.size as i64);
+                let elem_align = builder.ins().iconst(types::I64, layout.align as i64);
+                let (desc_ptr, desc_len) = self.collection_descriptor_ref(builder, item_ty)?;
+                let desc_len_value = builder.ins().iconst(types::I64, desc_len);
+                let func_id = self.runtime.set_iter_next;
+                let func = self.module.declare_func_in_func(func_id, builder.func);
+                let call = builder.ins().call(
+                    func,
+                    &[
+                        root_value,
+                        cursor_ptr,
+                        mode_value,
+                        out_addr,
+                        slot_ptr,
+                        elem_size,
+                        elem_align,
+                        desc_ptr,
+                        desc_len_value,
+                    ],
+                );
+                *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("set_iter_next returned no status".to_owned())
+                })?
+            }
+        };
+        let found_bool = builder.ins().icmp_imm_s(IntCC::NotEqual, found_value, 0);
+        store_local(builder, found, slots, found_bool)?;
+        let element = self.load_collection_slot(builder, out_slot, dest_ty)?;
+        store_local(builder, dest, slots, element)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_iter_write_back(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        function: &MirFunction,
+        value: LocalId,
+        root: LocalId,
+        slot: LocalId,
+        source: yom_mir::IterSourceKind,
+        span: SourceSpan,
+        slots: &[StackSlot],
+    ) -> Result<(), CodegenError> {
+        let _ = span;
+        let root_ty = local_type(function, root)?;
+        let value_ty = local_type(function, value)?;
+        let root_value =
+            self.emit_operand(builder, &Operand::Local(root), root_ty, function, slots)?;
+        let slot_value =
+            self.emit_operand(builder, &Operand::Local(slot), Type::int(), function, slots)?;
+        let value_slot = slots.get(value.index()).copied().ok_or_else(|| {
+            CodegenError::Unsupported("writeback value local is out of range".to_owned())
+        })?;
+        let value_addr = builder.ins().stack_addr(types::I64, value_slot, 0);
+        let layout = slot_layout(value_ty).map_err(|error| {
+            CodegenError::Unsupported(format!("invalid writeback element type: {error}"))
+        })?;
+        let elem_size = builder.ins().iconst(types::I64, layout.size as i64);
+        let (desc_ptr, desc_len) = self.collection_descriptor_ref(builder, value_ty)?;
+        let desc_len_value = builder.ins().iconst(types::I64, desc_len);
+        match source {
+            yom_mir::IterSourceKind::Array { length } => {
+                let length_value = builder.ins().iconst(types::I64, length as i64);
+                let func_id = self.runtime.array_write_back;
+                let func = self.module.declare_func_in_func(func_id, builder.func);
+                builder.ins().call(
+                    func,
+                    &[
+                        root_value,
+                        length_value,
+                        slot_value,
+                        value_addr,
+                        elem_size,
+                        desc_ptr,
+                        desc_len_value,
+                    ],
+                );
+            }
+            yom_mir::IterSourceKind::List => {
+                let func_id = self.runtime.list_write_back;
+                let func = self.module.declare_func_in_func(func_id, builder.func);
+                builder.ins().call(
+                    func,
+                    &[
+                        root_value,
+                        slot_value,
+                        value_addr,
+                        elem_size,
+                        desc_ptr,
+                        desc_len_value,
+                    ],
+                );
+            }
+            yom_mir::IterSourceKind::MapKeys | yom_mir::IterSourceKind::Set => {
+                return Err(CodegenError::Unsupported(
+                    "writeback is not valid for Map/Set iteration".to_owned(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn emit_collection_call(
         &mut self,
         builder: &mut FunctionBuilder,
@@ -7704,6 +8010,8 @@ fn collect_string_literals(mir: &MirModule) -> Vec<String> {
                     | InstructionKind::Borrow { .. }
                     | InstructionKind::BorrowMut { .. }
                     | InstructionKind::EndBorrow { .. }
+                    | InstructionKind::IterNext { .. }
+                    | InstructionKind::IterWriteBack { .. }
                     | InstructionKind::StructAlloc { .. }
                     | InstructionKind::EnumAlloc { .. }
                     | InstructionKind::EnumUnpack { .. }

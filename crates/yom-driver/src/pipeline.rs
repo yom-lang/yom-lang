@@ -2918,6 +2918,7 @@ mod driver_signed_grant_tail {
                 return_type: Type::void(),
                 span: origin,
                 destruction_hook_for: None,
+                lexical_mut_loops: Vec::new(),
             }],
             tests: Vec::new(),
         }

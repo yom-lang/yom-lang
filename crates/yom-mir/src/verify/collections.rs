@@ -372,7 +372,14 @@ impl Verifier {
         if modes.first() == Some(&ParamMode::MutReceiver)
             && let Some(entry) = function.locals.get(receiver_local.index())
         {
-            if entry.is_param && !entry.param_mode.is_exclusive() {
+            if self.read_derived_views.contains(receiver_local) {
+                self.error(
+                    span,
+                    format!(
+                        "cannot call mutating collection method on read-only iteration view {receiver_local}"
+                    ),
+                );
+            } else if entry.is_param && !entry.param_mode.is_exclusive() {
                 self.error(
                     span,
                     format!(

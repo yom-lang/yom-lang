@@ -148,6 +148,30 @@ fn collect_calls(lowered: &Lowered) -> Vec<FoundCall> {
                         walk_block(else_block, calls);
                     }
                 }
+                HirStmtKind::For {
+                    source,
+                    invariants,
+                    body,
+                    ..
+                } => {
+                    match source {
+                        yom_hir::HirForSource::Range { start, end, .. } => {
+                            walk_expr(start, calls);
+                            walk_expr(end, calls);
+                        }
+                        yom_hir::HirForSource::Array { value, .. }
+                        | yom_hir::HirForSource::List { value }
+                        | yom_hir::HirForSource::MapKeys { value }
+                        | yom_hir::HirForSource::Set { value }
+                        | yom_hir::HirForSource::Iterator { value, .. } => {
+                            walk_expr(value, calls);
+                        }
+                    }
+                    for invariant in invariants {
+                        walk_expr(&invariant.expr, calls);
+                    }
+                    walk_block(body, calls);
+                }
                 HirStmtKind::With { value, body, .. } => {
                     walk_expr(value, calls);
                     walk_block(body, calls);

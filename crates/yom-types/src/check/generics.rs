@@ -126,6 +126,13 @@ struct TemplateCollectionCall {
     collection: Pattern,
 }
 
+#[derive(Clone)]
+struct TemplateForSourceInfo {
+    span: SourceSpan,
+    kind: ForSourceKind,
+    item: Pattern,
+}
+
 enum TemplateCollectionParam {
     Read(Pattern, &'static str),
     Storage(Pattern, &'static str),
@@ -177,6 +184,8 @@ pub struct GenericInstance {
     pub constructors: HashMap<SourceSpan, SymbolId>,
     /// Concrete collection call metadata after substitution.
     pub collection_calls: HashMap<SourceSpan, CollectionCallInfo>,
+    /// Concrete `for` source metadata after substitution, keyed by statement span.
+    pub for_sources: HashMap<SourceSpan, ForSourceInfo>,
     /// Declaration, fresh binding and optional substitution-dependent type.
     pub locals: Vec<(SymbolId, SymbolId, Option<GenericSlot>)>,
     /// Original declaration span.
@@ -211,6 +220,12 @@ impl GenericInstance {
     pub fn collection_call(&self, span: SourceSpan) -> Option<&CollectionCallInfo> {
         self.collection_calls.get(&span)
     }
+
+    /// Concrete `for` source metadata recorded for a statement in this
+    /// specialization.
+    pub fn for_source(&self, span: SourceSpan) -> Option<&ForSourceInfo> {
+        self.for_sources.get(&span)
+    }
 }
 
 #[derive(Clone)]
@@ -223,6 +238,7 @@ pub(super) struct TemplateBody {
     calls: Vec<TemplateCall>,
     method_calls: Vec<TemplateMethodCall>,
     collection_calls: Vec<TemplateCollectionCall>,
+    for_sources: Vec<TemplateForSourceInfo>,
     result: GenericSlot,
     inputs: Vec<GenericSlot>,
 }
@@ -1244,6 +1260,7 @@ impl<'m> TypeChecker<'_, 'm> {
                         }
                         None => None,
                     };
+                    let _ = self.check_borrowed_loop_move(value, value.span);
                     let slot = self.template_operand(f, body, value, expected)?;
                     if let Some(ty) = slot.resolve(&[]) {
                         self.local_types.insert(id, ty);
@@ -1264,6 +1281,8 @@ impl<'m> TypeChecker<'_, 'm> {
                         self.check_statement(statement);
                         continue;
                     }
+                    let _ = self.check_expr_root_access(target, true, target.span);
+                    let _ = self.check_borrowed_loop_move(value, value.span);
                     let slot = *body.slots.get(&id)?;
                     if *op != AssignOp::Assign {
                         return None;
@@ -1272,6 +1291,20 @@ impl<'m> TypeChecker<'_, 'm> {
                         self.error(
                             DiagnosticCode::IMMUTABLE_ASSIGNMENT,
                             "cannot reassign the receiver `self`; assign to a field instead",
+                            target.span,
+                        );
+                    } else if let Some(loop_binding) = self.loop_bindings.get(&id)
+                        && !matches!(
+                            loop_binding.access,
+                            LoopBindingAccess::Owned | LoopBindingAccess::Mut
+                        )
+                    {
+                        self.error(
+                            DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                            format!(
+                                "cannot assign to read-only loop binding `{}`; use `for mut {} in ...` to mutate borrowed elements",
+                                name.name, name.name
+                            ),
                             target.span,
                         );
                     } else if !binding.mutable {
@@ -1345,6 +1378,7 @@ impl<'m> TypeChecker<'_, 'm> {
                         );
                         continue;
                     }
+                    let _ = self.check_borrowed_loop_move(expr, expr.span);
                     if let Some(ty) = body.result.resolve(&[])
                         && self.fixed_expression(expr, None)
                     {
@@ -1352,6 +1386,26 @@ impl<'m> TypeChecker<'_, 'm> {
                         continue;
                     }
                     self.template_operand(f, body, expr, Some(body.result))?;
+                }
+                StmtKind::For {
+                    name,
+                    binding_mutable,
+                    move_source,
+                    source,
+                    invariants,
+                    body: loop_body,
+                } => {
+                    self.check_template_for(
+                        f,
+                        body,
+                        name,
+                        *binding_mutable,
+                        *move_source,
+                        source,
+                        invariants,
+                        loop_body,
+                        statement.span,
+                    )?;
                 }
                 StmtKind::While {
                     condition,
@@ -1403,6 +1457,7 @@ impl<'m> TypeChecker<'_, 'm> {
         arms: &[MatchArm],
         statement_span: SourceSpan,
     ) -> Option<()> {
+        let _ = self.check_borrowed_loop_move(scrutinee, scrutinee.span);
         let slot = self.template_operand(f, body, scrutinee, None)?;
         let GenericSlot::Layout(layout) = slot else {
             self.error(
@@ -1612,6 +1667,437 @@ impl<'m> TypeChecker<'_, 'm> {
         Some(())
     }
 
+    fn describe_template_slot(
+        &self,
+        f: &Function,
+        body: &TemplateBody,
+        slot: GenericSlot,
+    ) -> String {
+        match slot {
+            GenericSlot::Parameter(i) => f
+                .type_params
+                .get(i)
+                .map(|param| param.name.clone())
+                .unwrap_or_else(|| "<type>".to_owned()),
+            GenericSlot::Layout(i) => body
+                .layouts
+                .get(i)
+                .map(|pattern| self.describe_pattern(pattern, &f.type_params))
+                .unwrap_or_else(|| "<type>".to_owned()),
+            GenericSlot::Fixed(p) => self.display_type(Type::Primitive(p)),
+        }
+    }
+
+    fn template_pattern_from_slot(&self, body: &TemplateBody, slot: GenericSlot) -> Pattern {
+        match slot {
+            GenericSlot::Parameter(i) => Pattern::Parameter(i),
+            GenericSlot::Fixed(p) => Pattern::Known(Type::Primitive(p)),
+            GenericSlot::Layout(i) => body
+                .layouts
+                .get(i)
+                .cloned()
+                .unwrap_or(Pattern::Known(Type::Error)),
+        }
+    }
+
+    fn check_borrowed_loop_move(&mut self, expr: &Expr, span: SourceSpan) -> bool {
+        let ExprKind::Name(ident) = &expr.kind else {
+            return false;
+        };
+        let Some(symbol) = self.resolution.symbol_at(ident.span) else {
+            return false;
+        };
+        let Some(binding) = self.loop_bindings.get(&symbol) else {
+            return false;
+        };
+        if matches!(binding.access, LoopBindingAccess::Owned) || binding.copy {
+            return false;
+        }
+        self.error(
+            DiagnosticCode::USE_AFTER_MOVE,
+            format!(
+                "cannot move borrowed loop element `{}`; clone it to produce an owned value",
+                ident.name
+            ),
+            span,
+        );
+        true
+    }
+
+    fn template_iterator_lookup(
+        &mut self,
+        f: &Function,
+        pattern: &Pattern,
+        span: SourceSpan,
+    ) -> Result<Option<(Pattern, SymbolId)>, ()> {
+        let Some(trait_symbol) = self.ensure_protocol_trait("Iterator", span) else {
+            return Ok(None);
+        };
+        let mut items: Vec<Pattern> = Vec::new();
+        match pattern {
+            Pattern::Parameter(index) => {
+                let context = BoundContext {
+                    type_params: &f.type_params,
+                    type_param_bounds: &f.type_param_bounds,
+                };
+                for key in self.caller_bound_keys(context, *index, pattern) {
+                    if key.kind == BoundKind::Trait(trait_symbol)
+                        && key.args.len() == 1
+                        && !items.contains(&key.args[0])
+                    {
+                        items.push(key.args[0].clone());
+                    }
+                }
+            }
+            Pattern::Known(_) | Pattern::Nominal(..) => {
+                if !pattern.is_concrete() {
+                    return Ok(None);
+                }
+                let empty = Bindings {
+                    names: &[],
+                    values: Vec::new(),
+                };
+                let Some(target) = self.substitute(pattern, &empty, span) else {
+                    return Ok(None);
+                };
+                if target.is_error() {
+                    return Ok(None);
+                }
+                for record in &self.trait_implementations {
+                    if record.trait_symbol == trait_symbol
+                        && record.target == target
+                        && record.trait_args.len() == 1
+                    {
+                        let item = Pattern::Known(record.trait_args[0]);
+                        if !items.contains(&item) {
+                            items.push(item);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        match items.len() {
+            0 => Ok(None),
+            1 => Ok(Some((items.remove(0), trait_symbol))),
+            _ => {
+                let display = self.describe_pattern(pattern, &f.type_params);
+                self.error(
+                    DiagnosticCode::AMBIGUOUS_METHOD,
+                    format!(
+                        "`for x in move ...` is ambiguous: `{display}` implements `Iterator` for multiple item types"
+                    ),
+                    span,
+                );
+                Err(())
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_template_for(
+        &mut self,
+        f: &Function,
+        body: &mut TemplateBody,
+        name: &Ident,
+        binding_mutable: bool,
+        move_source: bool,
+        source: &yom_ast::ForSource,
+        invariants: &[InvariantClause],
+        loop_body: &Block,
+        statement_span: SourceSpan,
+    ) -> Option<()> {
+        let mut borrow_root: Option<SymbolId> = None;
+        let mut exclusive_root = false;
+        let mut conflict = false;
+        let mut iterator_call: Option<(Pattern, Pattern, SymbolId)> = None;
+        let (item, kind) = match source {
+            yom_ast::ForSource::Range { start, end } => {
+                let fixed_bounds =
+                    self.fixed_expression(start, None) && self.fixed_expression(end, None);
+                let (start_slot, end_slot) = if fixed_bounds {
+                    let start_literal = super::is_untyped_numeric_literal(start);
+                    let end_literal = super::is_untyped_numeric_literal(end);
+                    let (start_ty, end_ty) = if start_literal && !end_literal {
+                        let end_ty = self.infer_expr(end, None);
+                        let target = if end_ty.is_integer() {
+                            Some(end_ty)
+                        } else {
+                            None
+                        };
+                        (self.infer_expr(start, target), end_ty)
+                    } else {
+                        let start_ty = self.infer_expr(start, None);
+                        let target = if start_ty.is_integer() {
+                            Some(start_ty)
+                        } else {
+                            None
+                        };
+                        (start_ty, self.infer_expr(end, target))
+                    };
+                    let mut slots = [GenericSlot::Fixed(Primitive::Int); 2];
+                    for (index, ty) in [start_ty, end_ty].into_iter().enumerate() {
+                        let pattern = Pattern::Known(ty);
+                        slots[index] = match GenericSlot::from_pattern(&pattern) {
+                            Some(slot) => slot,
+                            None => {
+                                let existing =
+                                    body.layouts.iter().position(|entry| entry == &pattern);
+                                let layout = match existing {
+                                    Some(index) => index,
+                                    None => {
+                                        body.layouts.push(pattern);
+                                        body.layouts.len() - 1
+                                    }
+                                };
+                                GenericSlot::Layout(layout)
+                            }
+                        };
+                    }
+                    (slots[0], slots[1])
+                } else {
+                    let start_slot = self.template_operand(f, body, start, None)?;
+                    let end_slot = self.template_operand(f, body, end, None)?;
+                    (start_slot, end_slot)
+                };
+                let start_int = match start_slot {
+                    GenericSlot::Fixed(primitive) if primitive.is_integer() => Some(primitive),
+                    _ => None,
+                };
+                let end_int = match end_slot {
+                    GenericSlot::Fixed(primitive) if primitive.is_integer() => Some(primitive),
+                    _ => None,
+                };
+                if move_source || binding_mutable {
+                    self.error(
+                        DiagnosticCode::INVALID_OPERATION,
+                        "range iteration yields immutable Copy values; remove `mut` or `move` from the `for` header",
+                        statement_span,
+                    );
+                }
+                if start_int.is_none() {
+                    let display = self.describe_template_slot(f, body, start_slot);
+                    self.error(
+                        DiagnosticCode::INVALID_OPERATION,
+                        format!("range start must be an integer, found `{display}`"),
+                        start.span,
+                    );
+                }
+                if end_int.is_none() {
+                    let display = self.describe_template_slot(f, body, end_slot);
+                    self.error(
+                        DiagnosticCode::INVALID_OPERATION,
+                        format!("range end must be an integer, found `{display}`"),
+                        end.span,
+                    );
+                }
+                if let (Some(left), Some(right)) = (start_int, end_int)
+                    && left != right
+                {
+                    let left_display = self.display_type(Type::Primitive(left));
+                    let right_display = self.display_type(Type::Primitive(right));
+                    self.error(
+                        DiagnosticCode::TYPE_MISMATCH,
+                        format!(
+                            "range bounds must have the same integer type, found `{left_display}` and `{right_display}`"
+                        ),
+                        statement_span,
+                    );
+                }
+                (
+                    Pattern::Known(Type::Primitive(
+                        start_int.or(end_int).unwrap_or(Primitive::Int),
+                    )),
+                    ForSourceKind::Range,
+                )
+            }
+            yom_ast::ForSource::Value(expr) => {
+                let slot = self.template_operand(f, body, expr, None)?;
+                let source_pattern = self.template_pattern_from_slot(body, slot);
+                let (item, kind, hash_key, place_required) = match &source_pattern {
+                    Pattern::Array(inner, _) => {
+                        ((**inner).clone(), ForSourceKind::Array, false, true)
+                    }
+                    Pattern::Collection(CollectionKind::List, args) => (
+                        args.first().cloned().unwrap_or(Pattern::Known(Type::Error)),
+                        ForSourceKind::List,
+                        false,
+                        true,
+                    ),
+                    Pattern::Collection(CollectionKind::Set, args) => (
+                        args.first().cloned().unwrap_or(Pattern::Known(Type::Error)),
+                        ForSourceKind::Set,
+                        true,
+                        true,
+                    ),
+                    Pattern::Collection(CollectionKind::Map, args) => (
+                        args.first().cloned().unwrap_or(Pattern::Known(Type::Error)),
+                        ForSourceKind::MapKeys,
+                        true,
+                        true,
+                    ),
+                    _ => match self.template_iterator_lookup(f, &source_pattern, statement_span) {
+                        Err(()) => return None,
+                        Ok(Some((item, trait_symbol))) => {
+                            if !move_source {
+                                self.error(
+                                        DiagnosticCode::INVALID_OPERATION,
+                                        "custom `Iterator` iteration requires `move`, for example `for x in move it:`",
+                                        statement_span,
+                                    );
+                                return None;
+                            }
+                            iterator_call =
+                                Some((source_pattern.clone(), item.clone(), trait_symbol));
+                            (item, ForSourceKind::Iterator, false, false)
+                        }
+                        Ok(None) => {
+                            if let Pattern::Parameter(index) = &source_pattern {
+                                let name = f
+                                    .type_params
+                                    .get(*index)
+                                    .map(|param| param.name.clone())
+                                    .unwrap_or_else(|| "T".to_owned());
+                                self.error(
+                                        DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED,
+                                        format!(
+                                            "type parameter `{name}` does not satisfy `Iterator` bound required by `for`; add `{name}: Iterator[E]` to the signature or iterate a collection"
+                                        ),
+                                        statement_span,
+                                    );
+                            } else {
+                                let display =
+                                    self.describe_pattern(&source_pattern, &f.type_params);
+                                self.error(
+                                        DiagnosticCode::INVALID_OPERATION,
+                                        format!(
+                                            "cannot iterate over `{display}`; use a fixed array, `List`, `Map`, `Set`, integer range, or an owned `Iterator`"
+                                        ),
+                                        expr.span,
+                                    );
+                            }
+                            return None;
+                        }
+                    },
+                };
+                if let Some((source_pattern, item, trait_symbol)) = iterator_call.take() {
+                    body.method_calls.push(TemplateMethodCall {
+                        span: statement_span,
+                        trait_symbol,
+                        trait_args: vec![item],
+                        self_pattern: source_pattern,
+                        method: "next".to_owned(),
+                    });
+                }
+                if hash_key && binding_mutable && !move_source {
+                    self.error(
+                        DiagnosticCode::INVALID_OPERATION,
+                        "cannot mutably iterate Map keys or Set elements; hash keys are immutable while iterated",
+                        name.span,
+                    );
+                }
+                if move_source {
+                    self.check_for_move_source(expr, statement_span);
+                } else if place_required {
+                    match self.loop_place_root(expr) {
+                        None => self.error(
+                            DiagnosticCode::INVALID_OPERATION,
+                            "borrowed `for` iteration requires a stable binding or projection as its source; bind the value to a variable first or use `move`",
+                            expr.span,
+                        ),
+                        Some(root) => {
+                            if binding_mutable && !self.is_mutable_lvalue(expr) {
+                                self.error(
+                                    DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                                    "cannot mutably iterate an immutable or read-only source; use a mutable binding",
+                                    statement_span,
+                                );
+                            } else {
+                                borrow_root = Some(root);
+                                exclusive_root = binding_mutable && !hash_key;
+                                conflict = self.loop_root_conflict(
+                                    root,
+                                    exclusive_root,
+                                    statement_span,
+                                );
+                            }
+                        }
+                    }
+                }
+                (item, kind)
+            }
+        };
+        body.for_sources.push(TemplateForSourceInfo {
+            span: statement_span,
+            kind,
+            item: item.clone(),
+        });
+        let binding_symbol = self.resolution.symbol_at(name.span)?;
+        let item_slot = match item.slot(&mut body.layouts) {
+            Some(slot) => slot,
+            None => match &item {
+                Pattern::Known(ty) if !ty.is_error() && !ty.is_void() => {
+                    let existing = body.layouts.iter().position(|pattern| pattern == &item);
+                    let index = match existing {
+                        Some(index) => index,
+                        None => {
+                            body.layouts.push(item.clone());
+                            body.layouts.len() - 1
+                        }
+                    };
+                    GenericSlot::Layout(index)
+                }
+                _ => return None,
+            },
+        };
+        body.slots.insert(binding_symbol, item_slot);
+        body.locals.push(binding_symbol);
+        if let Some(ty) = item_slot.resolve(&[]) {
+            self.local_types.insert(binding_symbol, ty);
+            self.info.record_symbol(binding_symbol, ty);
+        }
+        let access = if move_source || kind == ForSourceKind::Range {
+            LoopBindingAccess::Owned
+        } else if binding_mutable {
+            LoopBindingAccess::Mut
+        } else {
+            LoopBindingAccess::Read
+        };
+        let copy = matches!(&item, Pattern::Known(ty) if ty.is_error())
+            || self.template_pattern_is_copy(f, &item, statement_span);
+        self.loop_bindings
+            .insert(binding_symbol, LoopBindingInfo { access, copy });
+        let mut pushed_borrow = false;
+        if let Some(root) = borrow_root
+            && !conflict
+        {
+            self.active_loop_borrows.push(ActiveLoopBorrow {
+                root,
+                exclusive: exclusive_root,
+                binding: name.name.clone(),
+                span: name.span,
+            });
+            pushed_borrow = true;
+        }
+        let fixed_invariants = invariants
+            .iter()
+            .all(|invariant| self.fixed_expression(&invariant.expr, None));
+        let checked = if fixed_invariants {
+            self.check_loop_invariants(invariants);
+            self.loop_depth += 1;
+            let checked = self.check_template_block(loop_body, f, body);
+            self.loop_depth -= 1;
+            checked
+        } else {
+            None
+        };
+        self.loop_bindings.remove(&binding_symbol);
+        if pushed_borrow {
+            self.active_loop_borrows.pop();
+        }
+        checked
+    }
+
     fn template_condition(
         &mut self,
         f: &Function,
@@ -1663,6 +2149,7 @@ impl<'m> TypeChecker<'_, 'm> {
             calls: Vec::new(),
             method_calls: Vec::new(),
             collection_calls: Vec::new(),
+            for_sources: Vec::new(),
             result,
             inputs: indices,
         };
@@ -2424,6 +2911,9 @@ impl<'m> TypeChecker<'_, 'm> {
             }
             _ => {}
         }
+        if mutates {
+            let _ = self.check_expr_root_access(object, true, value.span);
+        }
         if mutates && !self.is_mutable_lvalue(object) {
             self.error(
                 DiagnosticCode::IMMUTABLE_ASSIGNMENT,
@@ -2578,6 +3068,12 @@ impl<'m> TypeChecker<'_, 'm> {
         if method
             .receiver
             .is_some_and(|receiver| receiver.mode == yom_ast::ReceiverMode::Mut)
+        {
+            let _ = self.check_expr_root_access(object, true, value.span);
+        }
+        if method
+            .receiver
+            .is_some_and(|receiver| receiver.mode == yom_ast::ReceiverMode::Mut)
             && !self.is_mutable_lvalue(object)
         {
             self.error(
@@ -2657,6 +3153,18 @@ impl<'m> TypeChecker<'_, 'm> {
         value: &Expr,
         expected: Option<GenericSlot>,
     ) -> Option<GenericSlot> {
+        if let ExprKind::Name(name) = &value.kind
+            && let Some(symbol) = self.resolution.symbol_at(name.span)
+            && matches!(
+                self.resolution
+                    .symbols()
+                    .get(symbol)
+                    .map(|entry| entry.kind),
+                Some(SymbolKind::Local | SymbolKind::Parameter)
+            )
+        {
+            self.check_loop_root_read(symbol, value.span);
+        }
         let variant = self.template_variant(value);
         let compiler_variant = self.template_compiler_variant(value);
         let actual = if self.fixed_expression(value, None) {
@@ -2711,6 +3219,7 @@ impl<'m> TypeChecker<'_, 'm> {
             }
             operands.sort_by_cached_key(|(expr, _)| self.evidence_priority(expr));
             for (expr, field) in operands {
+                let _ = self.check_borrowed_loop_move(expr, expr.span);
                 let context = field
                     .forwarded(&slots, &mut body.layouts)
                     .and_then(|value| Pattern::to_slot(value, &mut body.layouts));
@@ -3666,6 +4175,7 @@ impl<'m> TypeChecker<'_, 'm> {
     }
 
     fn request_instance(&mut self, symbol: SymbolId, types: &[Type], span: SourceSpan) {
+        let start_index = self.info.instances.len();
         let mut work = vec![((symbol, types.to_vec()), span, None, 0)];
         while let Some((key, call_span, parent, depth)) = work.pop() {
             if let Some(&target) = self.instance_symbols.get(&key) {
@@ -3770,6 +4280,32 @@ impl<'m> TypeChecker<'_, 'm> {
                     }
                 }
             }
+            for source in &body.for_sources {
+                let Some(item) = self.substitute(&source.item, &bindings, source.span) else {
+                    return;
+                };
+                if item.is_error() {
+                    continue;
+                }
+                let option_type = if source.kind == ForSourceKind::Iterator {
+                    let option = self.intern_option(item, source.span);
+                    if option.is_error() {
+                        return;
+                    }
+                    Some(option)
+                } else {
+                    None
+                };
+                self.info.instances[index].for_sources.insert(
+                    source.span,
+                    ForSourceInfo {
+                        kind: source.kind,
+                        item,
+                        next_method: None,
+                        option_type,
+                    },
+                );
+            }
             for call in &body.collection_calls {
                 let Some(collection_ty) = self.substitute(&call.collection, &bindings, call.span)
                 else {
@@ -3842,6 +4378,22 @@ impl<'m> TypeChecker<'_, 'm> {
                     }
                 }
                 work.push(((call.template, args), call.span, Some(index), depth + 1));
+            }
+        }
+        for instance in self.info.instances.iter_mut().skip(start_index) {
+            let pending: Vec<SourceSpan> = instance
+                .for_sources
+                .iter()
+                .filter(|(_, source)| {
+                    source.kind == ForSourceKind::Iterator && source.next_method.is_none()
+                })
+                .map(|(span, _)| *span)
+                .collect();
+            for span in pending {
+                let target = instance.targets.get(&span).copied();
+                if let Some(source) = instance.for_sources.get_mut(&span) {
+                    source.next_method = target;
+                }
             }
         }
     }
@@ -3918,6 +4470,7 @@ impl<'m> TypeChecker<'_, 'm> {
             targets: HashMap::new(),
             constructors: HashMap::new(),
             collection_calls: HashMap::new(),
+            for_sources: HashMap::new(),
             span: f.span,
             call_span: span,
         });

@@ -422,3 +422,31 @@ requires = "requires" expr NEWLINE ;
 ensures = "ensures" [ "Result." IDENT ":" ] expr NEWLINE ;
 ```
 The prefix must be contiguous and requires must precede ensures; misplaced or out-of-order clauses are rejected with `E1106`. `invariant` and `old` are reserved keywords rejected in Phase 1 with `E1107`; `result` is not a keyword and is a read-only contextual pseudo-binding only in `ensures` of non-void functions (`E2014` outside that scope). Contract expressions are pure per the Phase 1 whitelist (`CONTRACTS.md`); calls are rejected with `E2013`, non-bool clauses with `E2012`. A `function_body` indented block must contain at least one clause or statement; a `void` body may consist only of clauses and ends with an implicit void return (see `CONTRACTS.md`). `block` for `if`/`while`/`test` is unchanged and accepts no clauses. P3.32 extension (ADR-025): an `ensures` clause may carry an outcome selector `Result.<identifier>:` before its predicate; only that exact head (`Result`, `.`, identifier, `:`) is selector syntax, so an ordinary constructor-headed predicate such as `ensures Result.Ok(1) == result` keeps its expression meaning. A selector binds no payload: `Result.Ok(value):` is `E1101`, as is a selector head in `requires` or in a structure/loop `invariant`; a selector followed by no predicate is `E1104`. The tag name is carried as syntax metadata for the checker, which rejects an unknown tag or a non-`Result` return with `E2027` (see `CONTRACTS.md`).
+
+## Stage 6 iteration syntax (ADR-041)
+
+```ebnf
+for_stmt = "for" [ "mut" ] IDENT "in" [ "move" ] iterable ":" NEWLINE
+           INDENT invariant_clause* statement* DEDENT ;
+iterable = expr ".." expr | expr ;
+```
+
+`for`, `in` and `move` stay contextual identifiers: at statement start, `for`
+followed by `[mut]` IDENT `in` begins a loop header; elsewhere those words
+remain ordinary names (and `for`/`move` may be local variables or function
+names). In the source position, `move` is the consuming prefix only when it
+starts an iterable operand; a following postfix or infix continuation (`.`,
+`?`, a binary operator, or an immediately adjacent `(`/`[`) keeps it as the
+binding `move` (`for x in move.items`, `for x in move(xs)`, `for x in move + 1`,
+while `for x in move [7, 8]` and `for x in move xs` consume the source).
+`..` is one token and is meaningful only as the whole iterable source
+of a `for` header: it denotes an exclusive-next integer range `start..end`,
+has no value type of its own, and cannot be stored, passed or printed
+(`for x in 0..3` is valid; `let r = 0..3` is a syntax error). Inclusive
+`..=` is not part of the grammar. The loop binding is scoped to the loop body
+and each iteration; it is not in scope in the header's source expression or in
+loop invariants. As with `while`, invariants must precede body statements
+(a late invariant reports `E2020`), and the shared 128-level block/nesting
+budget applies. `break` and `continue` target the nearest loop. The source
+expression (both range bounds in left-to-right order, or the single iterable)
+is evaluated exactly once before entry invariants run.

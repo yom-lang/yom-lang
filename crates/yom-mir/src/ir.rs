@@ -6,7 +6,7 @@ use std::fmt;
 pub use yom_hir::{CallTarget, ParamMode, UnaryOp};
 use yom_resolve::SymbolId;
 use yom_source::SourceSpan;
-use yom_types::{ArrayElement, CollectionInfo, ConstValue, Layout, Type};
+use yom_types::{ArrayElement, CollectionInfo, ConstValue, Layout, Primitive, Type};
 
 /// A dense index into a [`MirFunction`]'s locals.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -256,6 +256,58 @@ pub struct MirEnum {
     pub layout: Layout,
 }
 
+/// Concrete iterable category for `IterNext`/`IterWriteBack` (ADR-041).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IterSourceKind {
+    /// Fixed-size array with its static length.
+    Array {
+        /// Static element count.
+        length: usize,
+    },
+    /// Compiler-known `List[T]` handle.
+    List,
+    /// Compiler-known `Map[K, V]` key table.
+    MapKeys,
+    /// Compiler-known `Set[T]` key table.
+    Set,
+}
+
+/// Ownership mode of `IterNext` (ADR-041).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IterMode {
+    /// Read-only borrowed element view.
+    Read,
+    /// Exclusive mutable borrowed element view.
+    Mut,
+    /// Owned moved-out element.
+    Take,
+}
+
+/// A mutable `for` loop binding lexically enclosing a lowered MIR block
+/// (ADR-041). Preserved by lowering for disconnected dead-code blocks inside
+/// a `for mut` body so structural verification can seed the enclosing loop's
+/// active binding instead of inferring lexical context from CFG reachability.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LexicalMutLoopBinding {
+    /// Borrowed mutable loop binding local.
+    pub binding: LocalId,
+    /// Iteration root local.
+    pub root: LocalId,
+    /// Iteration slot local.
+    pub slot: LocalId,
+    /// Iteration source kind.
+    pub source: IterSourceKind,
+}
+
+/// Sparse per-block lexical `for mut` loop context recorded by lowering.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockLexicalMutLoops {
+    /// Index into the function's basic blocks.
+    pub block: usize,
+    /// Mutable loop bindings lexically enclosing that block.
+    pub bindings: Vec<LexicalMutLoopBinding>,
+}
+
 /// MIR instruction forms for Phase 1 and Phase 2.
 #[derive(Clone, Debug, PartialEq)]
 pub enum InstructionKind {
@@ -463,6 +515,38 @@ pub enum InstructionKind {
         /// Arguments in source order.
         args: Vec<Operand>,
     },
+    /// Advance an array/collection iteration cursor (ADR-041). Writes the
+    /// element/key into `dest` (borrowed view for Read/Mut, moved owner for
+    /// Take), records its storage index in `slot`, and writes whether an
+    /// element exists into `found`.
+    IterNext {
+        /// Yielded binding local.
+        dest: LocalId,
+        /// Array/collection handle local.
+        root: LocalId,
+        /// Cursor scan/index local updated in place.
+        cursor: LocalId,
+        /// Storage slot/index local written for the current element.
+        slot: LocalId,
+        /// Bool local indicating whether an element was found.
+        found: LocalId,
+        /// Concrete iterable kind.
+        source: IterSourceKind,
+        /// Read, exclusive mut or consuming mode.
+        mode: IterMode,
+    },
+    /// Commit a mutable loop binding back to its array/List storage slot
+    /// (ADR-041). Emitted after direct mutation of a `for mut` binding.
+    IterWriteBack {
+        /// Mutable borrowed loop binding local.
+        value: LocalId,
+        /// Array/collection handle local.
+        root: LocalId,
+        /// Storage slot/index local from the matching `IterNext`.
+        slot: LocalId,
+        /// Concrete iterable kind (Array or List).
+        source: IterSourceKind,
+    },
 }
 
 /// A block terminator with its source span.
@@ -644,6 +728,11 @@ pub struct MirFunction {
     /// to a hook function are invalid MIR; only the guarded drop path
     /// invokes it.
     pub destruction_hook_for: Option<SymbolId>,
+    /// Sparse per-block lexically enclosing `for mut` loop bindings recorded
+    /// by lowering (ADR-041); empty for hand-built MIR. Structural
+    /// verification uses these only to seed disconnected unreachable blocks
+    /// lowered inside a mutable loop body.
+    pub lexical_mut_loops: Vec<BlockLexicalMutLoops>,
 }
 
 impl MirFunction {
@@ -657,6 +746,95 @@ impl MirFunction {
             return name;
         }
         &self.name
+    }
+
+    /// Returns the locals used as read-only loop bindings by any `IterNext`
+    /// in this function (ADR-041). These bindings share the ordinary
+    /// borrowed-local representation, so verifier and ownership passes use
+    /// this identity to distinguish them from projected borrowed temporaries
+    /// that may still be mutated through a mutable receiver.
+    pub fn read_loop_bindings(&self) -> std::collections::HashSet<LocalId> {
+        self.blocks
+            .iter()
+            .flat_map(|block| block.instructions.iter())
+            .filter_map(|instruction| match &instruction.kind {
+                InstructionKind::IterNext {
+                    dest,
+                    mode: IterMode::Read,
+                    ..
+                } => Some(*dest),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Returns the read-only loop bindings and every handle-valued view
+    /// transitively derived from them through `FieldLoad`/`IndexLoad`
+    /// (ADR-041). Such views are immutable for receiver calls, in-place
+    /// stores and `buffer_push`; views derived from `for mut` bindings are
+    /// deliberately not included.
+    pub fn read_loop_views(&self) -> std::collections::HashSet<LocalId> {
+        fn is_handle(ty: Type) -> bool {
+            matches!(
+                ty,
+                Type::Struct(_)
+                    | Type::Enum(_)
+                    | Type::Array { .. }
+                    | Type::Arguments
+                    | Type::ProcessOutput
+                    | Type::JsonValue
+                    | Type::Child
+                    | Type::Primitive(Primitive::String | Primitive::Buffer)
+            )
+        }
+        let mut views = self.read_loop_bindings();
+        loop {
+            let mut changed = false;
+            for block in &self.blocks {
+                for instruction in &block.instructions {
+                    let dest_handle = |dest: LocalId| {
+                        self.locals
+                            .get(dest.index())
+                            .is_some_and(|entry| is_handle(entry.ty))
+                    };
+                    match &instruction.kind {
+                        InstructionKind::FieldLoad {
+                            dest,
+                            object: Operand::Local(object),
+                            ..
+                        }
+                        | InstructionKind::IndexLoad {
+                            dest,
+                            object: Operand::Local(object),
+                            ..
+                        } => {
+                            if views.contains(object) && dest_handle(*dest) && views.insert(*dest) {
+                                changed = true;
+                            }
+                        }
+                        InstructionKind::Move { dest, source } => {
+                            if views.contains(source) && dest_handle(*dest) && views.insert(*dest) {
+                                changed = true;
+                            }
+                        }
+                        InstructionKind::EnumUnpack { object, dests, .. }
+                            if views.contains(object) =>
+                        {
+                            for dest in dests {
+                                if dest_handle(*dest) && views.insert(*dest) {
+                                    changed = true;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        views
     }
 }
 

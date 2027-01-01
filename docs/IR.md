@@ -69,3 +69,50 @@ Cleanup control flow (P3.13, ADR-024 section A) adds no instruction, terminator 
 Opt-in contract failure details (P3.33, ADR-025) add one terminator, `ContractTrap { kind, left, right, operand_ty, inputs }`, used only on the false edge of an eligible `requires`/`ensures` check — a top-level integer equality with matching integer operand types; every other contract failure keeps `Trap` byte for byte. Lowering inside `lower_contract_check` snapshots each eligible input (direct integer parameter reads and integer `old(...)` parameter/field-path captures, first four distinct valid labels in predicate use order) into a fresh scalar local immediately before the predicate evaluates, evaluates the two operands exactly once through the ordinary operand-snapshot path, copies them into preserved scalar detail locals before any predicate temporaries drop, and branches on the same equality result — so no field is ever reloaded after cleanup, no expression is re-evaluated, and a trapping operand evaluation keeps its own trap category. Each input carries its label, preserved operand and declared integer type. The verifier requires a precondition/postcondition kind, one matching integer comparison type for both operands, at most four inputs with valid unique labels (identifier or `old(path)`, at most 128 bytes) and matching integer types, and ordinary live/initialized availability of every operand on the trap edge (undefined, uninitialized and moved-from operands are `E9000`, as are expired borrowed projections through the borrow-lifetime analysis); the terminator is terminal with no successors in the verifier, ownership and result-handling walks. The interpreter captures the same structured fields (canonical decimal strings at each declared width/signedness) only under an explicit `run_main_with_details` mode and otherwise traps exactly as before. Native codegen extends each operand to 64 bits and calls `yom_contract_trap_details` with the comma-separated labels and per-slot unsigned mask; the runtime prints the unchanged fatal line, then at most one 2048-byte-bounded detail line selected by `YOM_CONTRACT_DETAILS=text|json`, then aborts. Malformed-MIR fixtures for the verifier rules live in `crates/yom-mir/tests/contract_details.rs`; end-to-end native/interpreter parity fixtures live in `fixtures/phase-3/contract-details/` with `crates/yom-driver/tests/contract_details.rs`.
 
 P3.40 (ADR-027) extends the imported-signature and builtin contract. Exported canonical signatures may carry reviewed `Option[int]` / `Option[string]` parameters and returns and `Result[int, InputError]` parameters, matched by exact catalog `(module, function, shape)` rows in bundled validation and materialized by the importer's own interners; merged compiler enums remain structurally keyed as above. HIR adds `DecodeUtf8`, `EncodeUtf8`, `WriteStdout`, `WriteStderr`, `MonotonicNs`, `UnixNs` and `StringSlice` call targets (plus the `AssertEqInt` / `AssertNeInt` dispatch described above) for trusted private operations bound only under their module's catalog capability. MIR lowering evaluates each argument once through the ordinary builtin read path; the verifier checks arity, input types, destination types and ownership shapes, while the interpreter and native runtime enforce slice boundaries, UTF-8 validation, checked stream writes and clock range/availability traps. The P3.23 paragraph above remains the baseline description of the two original interactive signatures and operations.
+
+Stage 6 iteration (ADR-041) adds `HirStmtKind::For` with `HirForAccess`
+(`Read`/`Mut`/`Owned`) and `HirForSource` (`Range`, `Array`, `List`,
+`MapKeys`, `Set`, or `Iterator { item, next_method, option_type }`); generic
+bodies carry the same shape through `TemplateStmt::For`/`TemplateForSource`
+with a local index into `GenericInstance::locals`, specialized invariants and
+concrete source metadata recorded by statement span (`for_sources`) after
+substitution, then relocated by module merging. MIR has no new source-visible
+`Type`: Read/Mut loop bindings are locals with `MirLocal.is_borrowed = true`
+(and `mutable` for Mut), no drop flag; consuming bindings and hidden loop
+owners/iterators are ordinary flagged locals. Lowering emits ordinary CFG
+branches for ranges and `Call`/`EnumDispatch`/`EnumUnpack` for custom
+iterators; collection/array loops use `InstructionKind::IterNext { dest, root,
+cursor, slot, found, source, mode }` (`IterSourceKind` Array{length}/List/
+MapKeys/Set and `IterMode` Read/Mut/Take) with hidden `int` cursor/slot and
+`bool` found locals, plus `InstructionKind::IterWriteBack { value, root,
+slot, source }` emitted immediately after each assignment or `mut` call on a
+mutable loop binding. Take mode zeroes/deletes taken slots so the hidden
+owner's ordinary drop releases only remaining elements; writeback is
+idempotent and no-ops for an unchanged handle. The verifier validates source
+kind/root/target types, initialized live operands (including fully initialized
+array roots), operand distinctness, dead non-Copy Take destinations and
+scoped-borrow metadata. Flow refines the found-true branch edge as the only
+point initializing `IterNext` `dest`/`slot`. The verifier also runs a
+function-wide structural active-binding/writeback pass (each writeback must
+match the active Mut `IterNext` binding/root/slot/source, follow a mutation
+and precede the next mutation, iteration advance or terminator; `Call` and
+`EnumUnpack` destinations count as mutations, active slots are read-only, and
+active status is propagated through the CFG region dominated by the
+found-true successor and ends on found-false/exit or any path bypassing the
+body entry; dominance and active-state dataflow run for the entry component
+and separately over all unreachable blocks, seeding every unreachable
+zero-predecessor/cycle-source root empty except that lowering records
+lexically enclosing `for mut` bindings per block in
+`MirFunction::lexical_mut_loops`, so disconnected dead blocks inside a loop
+body inherit their enclosing binding while remaining in that lexical context;
+each context entry must match a mutable `IterNext` binding/root/slot/source
+and a block span properly inside that loop's span; all paths between
+unreachable blocks merge, so dead-code loops and dead updates of enclosing
+bindings verify while cross-root bypasses cannot launder forged unreachable
+writes); rejection is `E9000`. Ownership/verifier keep rejecting moves,
+takes, returns (including Copy aggregate borrowed views), stores, drops,
+destination replacement, in-place stores, `buffer_push`, and enum unpacking
+of borrowed loop locals and transitive Read-derived views (including taint
+through `Move`), along with `MutReceiver`/`mut` calls on Read-derived
+receivers, while allowing those mutations through Mut loop bindings. No new runtime descriptor kind or
+user-type ABI is introduced.

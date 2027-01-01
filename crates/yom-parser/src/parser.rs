@@ -2,8 +2,8 @@
 
 use yom_ast::{
     AssignOp, Block, ContractClause, ContractKind, EnumDecl, EnumVariant, Expr, ExprKind, Field,
-    Function, Ident, ImplDecl, Import, InvariantClause, MatchArm, Module, Param, ParamMode,
-    Receiver, ReceiverMode, ResultSelector, Stmt, StmtKind, StructDecl, Test, TraitDecl,
+    ForSource, Function, Ident, ImplDecl, Import, InvariantClause, MatchArm, Module, Param,
+    ParamMode, Receiver, ReceiverMode, ResultSelector, Stmt, StmtKind, StructDecl, Test, TraitDecl,
     TraitMethod, TypeExpr,
 };
 use yom_diagnostics::{Diagnostic, DiagnosticCode};
@@ -1935,6 +1935,9 @@ impl<'a> Parser<'a> {
             {
                 self.parse_with()
             }
+            TokenKind::Identifier(name) if name == "for" && self.is_for_header() => {
+                self.parse_for()
+            }
             TokenKind::Identifier(_) if self.statement_has_top_level_assignment() => {
                 self.parse_assignment()
             }
@@ -2290,6 +2293,157 @@ impl<'a> Parser<'a> {
         Stmt {
             kind: StmtKind::While {
                 condition,
+                invariants,
+                body,
+            },
+            span,
+        }
+    }
+
+    /// Whether the current `for` identifier begins a contextual `for`
+    /// statement (`for [mut] name in ...`) rather than an expression
+    /// statement or call using an identifier named `for`.
+    fn is_for_header(&self) -> bool {
+        if !matches!(&self.current().kind, TokenKind::Identifier(name) if name == "for") {
+            return false;
+        }
+        let mut index = self.pos + 1;
+        if matches!(
+            self.tokens.get(index).map(|token| &token.kind),
+            Some(TokenKind::Keyword(Keyword::Mut))
+        ) {
+            index += 1;
+        }
+        if !matches!(
+            self.tokens.get(index).map(|token| &token.kind),
+            Some(TokenKind::Identifier(_))
+        ) {
+            return false;
+        }
+        index += 1;
+        matches!(
+            self.tokens.get(index).map(|token| &token.kind),
+            Some(TokenKind::Identifier(name)) if name == "in"
+        )
+    }
+
+    /// Whether the current identifier `move` in a `for` source position is
+    /// the contextual consuming prefix rather than an ordinary expression
+    /// rooted at a binding named `move`. A postfix/infix continuation
+    /// (`.`, binary operator, `?`, or an immediately adjacent `(`/`[`)
+    /// belongs to the expression; whitespace before `(`/`[` keeps the
+    /// prefix form (`move [7, 8]`).
+    fn is_move_consuming_prefix(&self) -> bool {
+        let move_token = self.current();
+        if !matches!(&move_token.kind, TokenKind::Identifier(name) if name == "move") {
+            return false;
+        }
+        let next = self.peek(1);
+        match &next.kind {
+            TokenKind::Colon
+            | TokenKind::Newline
+            | TokenKind::DotDot
+            | TokenKind::Dedent
+            | TokenKind::Eof
+            | TokenKind::Dot
+            | TokenKind::Question
+            | TokenKind::Plus
+            | TokenKind::Minus
+            | TokenKind::Star
+            | TokenKind::Slash
+            | TokenKind::Percent
+            | TokenKind::EqEq
+            | TokenKind::BangEq
+            | TokenKind::Lt
+            | TokenKind::LtEq
+            | TokenKind::Gt
+            | TokenKind::GtEq
+            | TokenKind::Eq
+            | TokenKind::PlusEq
+            | TokenKind::MinusEq
+            | TokenKind::Keyword(Keyword::And)
+            | TokenKind::Keyword(Keyword::Or) => false,
+            TokenKind::LParen | TokenKind::LBracket => next.span.start() > move_token.span.end(),
+            _ => true,
+        }
+    }
+
+    /// Parses `for [mut] name in [move] start..end:` or
+    /// `for [mut] name in [move] value:` followed by its loop block
+    /// (ADR-041). `for`, `in` and `move` remain contextual identifiers
+    /// outside this header shape.
+    fn parse_for(&mut self) -> Stmt {
+        let start = self.bump().span;
+        let binding_mutable = self.eat_keyword(Keyword::Mut).is_some();
+        let name = self.expect_identifier("a loop binding name");
+        if matches!(&self.current().kind, TokenKind::Identifier(name) if name == "in") {
+            self.bump();
+        } else {
+            let span = self.current().span;
+            self.diagnostic(
+                DiagnosticCode::SYNTAX_ERROR,
+                "expected `in` after the `for` binding name",
+                span,
+            );
+        }
+        let move_source = if self.is_move_consuming_prefix() {
+            self.bump();
+            true
+        } else {
+            false
+        };
+        let missing_source = matches!(
+            self.current().kind,
+            TokenKind::Colon | TokenKind::Newline | TokenKind::Dedent | TokenKind::Eof
+        ) || self.check(&TokenKind::DotDot);
+        let start_expr = if missing_source {
+            let span = self.current().span;
+            self.diagnostic(
+                DiagnosticCode::EXPECTED_EXPRESSION,
+                "expected an iterable expression or range start after `in`",
+                span,
+            );
+            let empty = self.make_span(span.start(), span.start());
+            self.error_expression(empty)
+        } else {
+            self.parse_expr()
+        };
+        let source = if self.eat(&TokenKind::DotDot).is_some() {
+            let missing_end = matches!(
+                self.current().kind,
+                TokenKind::Colon | TokenKind::Newline | TokenKind::Dedent | TokenKind::Eof
+            );
+            let end_expr = if missing_end {
+                let span = self.current().span;
+                self.diagnostic(
+                    DiagnosticCode::EXPECTED_EXPRESSION,
+                    "expected a range end expression after `..`",
+                    span,
+                );
+                let empty = self.make_span(span.start(), span.start());
+                self.error_expression(empty)
+            } else {
+                self.parse_expr()
+            };
+            ForSource::Range {
+                start: start_expr,
+                end: end_expr,
+            }
+        } else {
+            ForSource::Value(start_expr)
+        };
+        if missing_source {
+            self.suppress_cascades = true;
+        }
+        self.expect_kind(&TokenKind::Colon, "`:` after `for` source");
+        let (invariants, body) = self.parse_loop_block();
+        let span = self.join(start, body.span);
+        Stmt {
+            kind: StmtKind::For {
+                name,
+                binding_mutable,
+                move_source,
+                source,
                 invariants,
                 body,
             },

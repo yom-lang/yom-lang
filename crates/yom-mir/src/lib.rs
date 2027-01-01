@@ -16,11 +16,12 @@ pub use interpret::{
     ExecutionResult, Interpreter,
 };
 pub use ir::{
-    BasicBlock, BinaryOp, BlockId, ContractTrapInput, EnumEdge, Instruction, InstructionKind,
-    LocalId, MAX_CONTRACT_DETAIL_INPUTS, MAX_CONTRACT_DETAIL_LABEL_BYTES,
-    MAX_CONTRACT_DETAIL_LINE_BYTES, MirEnum, MirEnumField, MirField, MirFunction, MirLocal,
-    MirModule, MirStruct, MirTest, MirVariant, Operand, ParamMode, Terminator, TerminatorKind,
-    TrapKind, is_valid_contract_detail_label,
+    BasicBlock, BinaryOp, BlockId, BlockLexicalMutLoops, ContractTrapInput, EnumEdge, Instruction,
+    InstructionKind, IterMode, IterSourceKind, LexicalMutLoopBinding, LocalId,
+    MAX_CONTRACT_DETAIL_INPUTS, MAX_CONTRACT_DETAIL_LABEL_BYTES, MAX_CONTRACT_DETAIL_LINE_BYTES,
+    MirEnum, MirEnumField, MirField, MirFunction, MirLocal, MirModule, MirStruct, MirTest,
+    MirVariant, Operand, ParamMode, Terminator, TerminatorKind, TrapKind,
+    is_valid_contract_detail_label,
 };
 pub use lower::lower_module;
 pub use verify::{

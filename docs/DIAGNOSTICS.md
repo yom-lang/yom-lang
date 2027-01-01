@@ -305,3 +305,28 @@ environment access), and the Phase 1 native fatal-line shape,
 clause span and category above are preserved byte for byte.
 
 Add contracts query and versioned verification/enforcement fields per CONTRACTS.md. Never report a passing test as proof.
+
+Stage 6 iteration (ADR-041; no new diagnostic codes): syntax errors in a
+`for` header, malformed `..` range, missing `in`/source/range end or block use
+existing parser codes (`E1101`/`E1104`/`E1102`), and a late loop invariant is
+`E2020`. Non-iterable sources, `for mut` over a range or `Map`/`Set` keys,
+`for mut` over an immutable/read-only source (`E2004`), a custom `Iterator`
+source without `move`, a borrowed temporary source or an invalid generic
+iterator use report `E2007`/`E2004`/`E2032`; range bound mismatch or literal
+width conflicts report `E2005` (adapting literal bounds). Moving,
+taking, returning, storing, pushing or otherwise escaping a borrowed loop
+binding/root is `E2001`; mutating or assigning a read loop binding is `E2004`
+(or `E2010` for a `mut` argument); root conflicts in loop bodies/invariants
+and nested loops are `E2021`; a missing symbolic `Iterator[E]` bound is
+`E2030`; ambiguous multiple-item iterator bounds are `E2031`. Loop invariants
+reuse `E2020` (placement), `E2012` (non-bool predicate), `E2013`/`E2020`
+(impure predicate/call) and `E2019` (`old` misuse). Malformed-MIR iteration
+instructions and scoped-borrow metadata (wrong source/type/mode/root,
+uninitialized array root, live Take destination, found-false-edge or forged
+output use, bad/out-of-order/reused writeback pairing or missing writeback,
+active slot mutation, aliasing operands, destination replacement or
+borrowed-local moves/stores/returns/drops/takes, Read-binding and read-derived
+view mutations, `buffer_push` through a Read view and post-loop writebacks)
+are `E9000` invalid MIR at the offending instruction/span, before execution
+or codegen. Array writeback additionally bounds-checks its verified length
+at runtime.

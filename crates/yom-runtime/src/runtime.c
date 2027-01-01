@@ -4477,6 +4477,217 @@ YomTable *yom_set_clone(const YomTable *source, uint64_t elem_size,
     return copy;
 }
 
+/* ADR-041 iteration helpers: mode 0 = Read, 1 = Mut, 2 = Take. */
+int64_t yom_array_iter_next(void *array, int64_t length, int64_t *cursor,
+                            int64_t mode, void *out, int64_t *slot_out,
+                            uint64_t elem_size, const uint8_t *elem_desc,
+                            uint32_t elem_desc_len) {
+    (void)elem_desc;
+    (void)elem_desc_len;
+    if (cursor == NULL || *cursor < 0 || length < 0) {
+        return 0;
+    }
+    uint64_t index = (uint64_t)*cursor;
+    if (index >= (uint64_t)length || array == NULL) {
+        *cursor = length;
+        return 0;
+    }
+    uint8_t *slot = (uint8_t *)array + index * elem_size;
+    if (out != NULL) {
+        memcpy(out, slot, (size_t)elem_size);
+    }
+    if (mode == 2) {
+        memset(slot, 0, (size_t)elem_size);
+    }
+    if (slot_out != NULL) {
+        *slot_out = (int64_t)index;
+    }
+    *cursor = (int64_t)(index + 1);
+    return 1;
+}
+
+int64_t yom_list_iter_next(YomList *list, int64_t *cursor, int64_t mode,
+                           void *out, int64_t *slot_out, uint64_t elem_size,
+                           const uint8_t *elem_desc, uint32_t elem_desc_len) {
+    (void)elem_desc;
+    (void)elem_desc_len;
+    if (list == NULL || cursor == NULL || *cursor < 0) {
+        return 0;
+    }
+    uint64_t index = (uint64_t)*cursor;
+    if (index >= list->len || list->data == NULL) {
+        *cursor = (int64_t)list->len;
+        return 0;
+    }
+    uint8_t *slot = list->data + index * elem_size;
+    if (out != NULL) {
+        memcpy(out, slot, (size_t)elem_size);
+    }
+    if (mode == 2) {
+        memset(slot, 0, (size_t)elem_size);
+    }
+    if (slot_out != NULL) {
+        *slot_out = (int64_t)index;
+    }
+    *cursor = (int64_t)(index + 1);
+    return 1;
+}
+
+int64_t yom_map_iter_next(YomTable *table, int64_t *cursor, int64_t mode,
+                          void *out_key, int64_t *slot_out, uint64_t key_size,
+                          uint64_t key_align, uint64_t value_size,
+                          uint64_t value_align, const uint8_t *key_desc,
+                          uint32_t key_desc_len, const uint8_t *value_desc,
+                          uint32_t value_desc_len) {
+    if (table == NULL || cursor == NULL || *cursor < 0) {
+        return 0;
+    }
+    if (table->cap == 0 || table->storage == NULL) {
+        *cursor = 0;
+        return 0;
+    }
+    uint64_t key_offset = 0;
+    uint64_t value_offset = 0;
+    uint64_t bytes = 0;
+    uint64_t align = 1;
+    yom_table_layout(table->cap, key_size, key_align, value_size, value_align,
+                     0, 0, &key_offset, &value_offset, &bytes, &align);
+    uint64_t index = (uint64_t)*cursor;
+    while (index < table->cap) {
+        if (table->storage[index] != 1) {
+            index += 1;
+            continue;
+        }
+        uint8_t *key_slot = table->storage + key_offset + index * key_size;
+        if (out_key != NULL) {
+            memcpy(out_key, key_slot, (size_t)key_size);
+        }
+        if (mode == 2) {
+            uint8_t *value_slot = table->storage + value_offset +
+                                  index * value_size;
+            if (value_desc != NULL && value_desc_len > 0) {
+                yom_collection_slot_drop(value_slot, value_desc,
+                                         value_desc_len);
+            }
+            memset(key_slot, 0, (size_t)key_size);
+            memset(value_slot, 0, (size_t)value_size);
+            table->storage[index] = 0;
+            if (table->len > 0) {
+                table->len -= 1;
+            }
+        }
+        if (slot_out != NULL) {
+            *slot_out = (int64_t)index;
+        }
+        *cursor = (int64_t)(index + 1);
+        (void)bytes;
+        (void)align;
+        (void)key_desc;
+        (void)key_desc_len;
+        return 1;
+    }
+    *cursor = (int64_t)table->cap;
+    (void)bytes;
+    (void)align;
+    (void)key_desc;
+    (void)key_desc_len;
+    return 0;
+}
+
+int64_t yom_set_iter_next(YomTable *table, int64_t *cursor, int64_t mode,
+                          void *out_elem, int64_t *slot_out,
+                          uint64_t elem_size, uint64_t elem_align,
+                          const uint8_t *elem_desc, uint32_t elem_desc_len) {
+    if (table == NULL || cursor == NULL || *cursor < 0) {
+        return 0;
+    }
+    if (table->cap == 0 || table->storage == NULL) {
+        *cursor = 0;
+        return 0;
+    }
+    uint64_t key_offset = 0;
+    uint64_t value_offset = 0;
+    uint64_t bytes = 0;
+    uint64_t align = 1;
+    yom_table_layout(table->cap, elem_size, elem_align, 0, 1, 0, 0,
+                     &key_offset, &value_offset, &bytes, &align);
+    uint64_t index = (uint64_t)*cursor;
+    while (index < table->cap) {
+        if (table->storage[index] != 1) {
+            index += 1;
+            continue;
+        }
+        uint8_t *slot = table->storage + key_offset + index * elem_size;
+        if (out_elem != NULL) {
+            memcpy(out_elem, slot, (size_t)elem_size);
+        }
+        if (mode == 2) {
+            memset(slot, 0, (size_t)elem_size);
+            table->storage[index] = 0;
+            if (table->len > 0) {
+                table->len -= 1;
+            }
+        }
+        if (slot_out != NULL) {
+            *slot_out = (int64_t)index;
+        }
+        *cursor = (int64_t)(index + 1);
+        (void)bytes;
+        (void)align;
+        (void)elem_desc;
+        (void)elem_desc_len;
+        return 1;
+    }
+    *cursor = (int64_t)table->cap;
+    (void)bytes;
+    (void)align;
+    (void)elem_desc;
+    (void)elem_desc_len;
+    (void)value_offset;
+    return 0;
+}
+
+static void yom_iter_write_back_bytes(uint8_t *slot, const void *value,
+                                      uint64_t elem_size,
+                                      const uint8_t *elem_desc,
+                                      uint32_t elem_desc_len) {
+    if (slot == NULL || value == NULL) {
+        return;
+    }
+    if (memcmp(slot, value, (size_t)elem_size) == 0) {
+        return;
+    }
+    if (elem_desc != NULL && elem_desc_len > 0) {
+        yom_collection_slot_drop(slot, elem_desc, elem_desc_len);
+    }
+    memcpy(slot, value, (size_t)elem_size);
+}
+
+void yom_array_write_back(void *array, int64_t length, int64_t slot_index,
+                          const void *value, uint64_t elem_size,
+                          const uint8_t *elem_desc,
+                          uint32_t elem_desc_len) {
+    if (array == NULL || length < 0 || slot_index < 0 ||
+        (uint64_t)slot_index >= (uint64_t)length) {
+        return;
+    }
+    uint8_t *slot = (uint8_t *)array + (uint64_t)slot_index * elem_size;
+    yom_iter_write_back_bytes(slot, value, elem_size, elem_desc,
+                              elem_desc_len);
+}
+
+void yom_list_write_back(YomList *list, int64_t slot_index,
+                         const void *value, uint64_t elem_size,
+                         const uint8_t *elem_desc, uint32_t elem_desc_len) {
+    if (list == NULL || list->data == NULL || slot_index < 0 ||
+        (uint64_t)slot_index >= list->len) {
+        return;
+    }
+    uint8_t *slot = list->data + (uint64_t)slot_index * elem_size;
+    yom_iter_write_back_bytes(slot, value, elem_size, elem_desc,
+                              elem_desc_len);
+}
+
 /*
  * Phase 2 self-contained type descriptors for recursive drop/clone.
  *
