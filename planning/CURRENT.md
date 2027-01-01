@@ -16,14 +16,14 @@ ranges, byte/file controls and structured results are in progress in three
 isolated worktrees after individual and combined design ACCEPT `38630da`.
 These are separate from public runtime adoption.
 Owner authorized six parallel workstreams with balanced agent allocation.
-Thirty-three bounded foundation assignments completed, not thirty-three capabilities.
-[F03-05A](native/F03-05A.json) is in review at `33ceeb9` after independent design ACCEPT on
-the accepted `e84a943` baseline. Replace recursive MIR metadata walks for
+Thirty-four bounded foundation assignments completed, not thirty-four capabilities.
+[F03-05A](native/F03-05A.json) independently accepted at `33ceeb9` on
+the `e84a943` baseline. Replaced recursive MIR metadata walks for
 Copy, resource and Child containment and cycle checks. Test-only `f1f03cb`
 reproduced stack overflow on a valid 8,192-declaration chain on YomYNI01.
 All 11 candidate rbuild jobs passed, including 2,190 workspace tests and
 the same chain in debug and release. [Dual-host CI and comparison](https://github.com/yom-lang/yom-lang/actions/runs/53085839664)
-passed. Independent acceptance pending.
+passed. Independent review found no blockers.
 Alpha acknowledged the integration pin (A5-015); A5-016 reports Stage 7
 application acceptance without a production compiler delta.
 [Parallel preparation](native/foundation/value-wave.md) accepted from
