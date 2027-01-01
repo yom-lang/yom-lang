@@ -801,12 +801,13 @@ fn finish_verified_analysis(
             .flatten(),
     )
     .with_result_symbols(result_symbols);
-    match yom_mir::verify_module_with_aggregate_facts(
+    match yom_mir::verify_module_with_signature_facts(
         mir,
         env_grants.as_ref(),
         &foreign_grants,
         &identities.collections,
         &identities.aggregates,
+        &identities.signatures,
     ) {
         Ok(verified) => Analysis {
             sources,
@@ -2507,6 +2508,26 @@ mod collection_project_tests {
     }
 
     #[test]
+    fn direct_signature_file_error_projects() {
+        let helper = "pub fn number() -> Result[int, FileError]:\n    return Result.Ok(3)\n";
+        let main = "fn main():
+    match number():
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(error):
+            assert false
+";
+        run_project("signature-local", None, &format!("{helper}\n{main}"), "3\n");
+        let app = format!(
+            "import lists\n\n{}",
+            main.replace("number()", "lists.number()")
+        );
+        run_project("signature-separate", Some(helper), &app, "3\n");
+        let merged = format!("{helper}\npub struct Size:\n    width: int\n");
+        run_project("signature-merged", Some(&merged), &app, "3\n");
+    }
+
+    #[test]
     fn source_result_interpreter_applications() {
         let relay = include_str!("../tests/support/relay.yom");
         let exercise = include_str!("../tests/support/exercise.yom").replace("relay.", "lists.");
@@ -3061,6 +3082,7 @@ mod driver_signed_grant_tail {
                 enum_keys: merged_keys,
                 collections: Default::default(),
                 aggregates: Default::default(),
+                signatures: Default::default(),
             },
             &mir,
         )
@@ -3168,27 +3190,58 @@ mod driver_signed_grant_tail {
         assert_identity_rejection(
             collections,
             Default::default(),
+            Default::default(),
             "conflicting collection identity facts",
+        );
+    }
+
+    fn check(source: &str) -> yom_types::TypeInfo {
+        let mut sources = SourceMap::new();
+        let id = sources.add_file("holder.yom", source);
+        let lexed = lex(sources.file(id).unwrap());
+        let parsed = parse(&lexed.tokens);
+        let resolved = resolve_module(&parsed.module);
+        let checked = check_module(&parsed.module, &resolved.resolution);
+        assert!(checked.diagnostics.is_empty());
+        checked.info
+    }
+
+    #[test]
+    fn direct_signature_rejection_preserves_warnings_and_blocks_emission() {
+        use yom_mir::{SignatureFacts, SignatureRow};
+
+        let info = check("fn probe(x: int):\n    print(x)\n");
+        let symbol = valid_call_module().functions[0].symbol.unwrap();
+        let mut rows = SignatureRow::from_checked(&info);
+        rows[0].remap(&|_| symbol, &|_| {});
+        assert_identity_rejection(
+            Default::default(),
+            Default::default(),
+            SignatureFacts::from_rows(rows.clone()),
+            &format!(
+                "internal compiler error: invalid MIR: function signature mismatch for symbol {symbol}"
+            ),
+        );
+        let other = check("fn probe(x: bool):\n    print(x)\n");
+        let mut conflict = SignatureRow::from_checked(&other);
+        conflict[0].remap(&|_| symbol, &|_| {});
+        rows.extend(conflict);
+        assert_identity_rejection(
+            Default::default(),
+            Default::default(),
+            SignatureFacts::from_rows(rows),
+            "conflicting function signature facts",
         );
     }
 
     #[test]
     fn aggregate_identity_rejection_preserves_warnings_and_blocks_emission() {
-        let check = |source: &str| {
-            let mut sources = SourceMap::new();
-            let id = sources.add_file("holder.yom", source);
-            let lexed = lex(sources.file(id).unwrap());
-            let parsed = parse(&lexed.tokens);
-            let resolved = resolve_module(&parsed.module);
-            let checked = check_module(&parsed.module, &resolved.resolution);
-            assert!(checked.diagnostics.is_empty());
-            checked.info
-        };
         let info = check("struct Holder:\n    value: int\n");
         let symbol = info.struct_by_name("Holder").unwrap().symbol;
         assert_identity_rejection(
             Default::default(),
             yom_mir::AggregateFacts::from_checked(&info),
+            Default::default(),
             &format!(
                 "internal compiler error: invalid MIR: aggregate identity mismatch for struct symbol {symbol} (`Holder`)"
             ),
@@ -3200,6 +3253,7 @@ mod driver_signed_grant_tail {
         assert_identity_rejection(
             Default::default(),
             yom_mir::AggregateFacts::from_rows(conflict),
+            Default::default(),
             "conflicting aggregate identity facts",
         );
     }
@@ -3207,6 +3261,7 @@ mod driver_signed_grant_tail {
     fn assert_identity_rejection(
         collections: yom_mir::CollectionFacts,
         aggregates: yom_mir::AggregateFacts,
+        signatures: yom_mir::SignatureFacts,
         expected: &str,
     ) {
         let signature = ForeignSignature::signed(&[Primitive::String]).unwrap();
@@ -3222,6 +3277,7 @@ mod driver_signed_grant_tail {
                 enum_keys: trusted_result_keys(RESULT_SYMBOL),
                 collections,
                 aggregates,
+                signatures,
             },
             &valid_call_module(),
         );
