@@ -1,5 +1,6 @@
 {
-  "id":"STR-02","phase":4,"required_phase_gate":"P3","status":"in_progress","owner":"Lead","review_required":true,
+  "id":"STR-02","phase":4,"required_phase_gate":"P3","status":"testing","owner":"Lead","review_required":true,
+  "candidate":"9f3803c066fce00e034c32d4df51f70416084040 joined at 555420a2d11c4fba91d28e5b67f2ae58c28d6477 on ni/ref-wave, see foundation/reference-wave.md.",
   "checkpoint":"Clean a8cbf2ed7c9c87f8a5d3a1b9698b7f78e96dc26b, checker unchanged, exact string_ordering_concrete on YomYNI01 20270101T042201Z-5dc4943d93e2 ran one test and failed with exactly four E2007 as expected. Builder resumed implementation.",
   "dispatch":"Compiler builder: checking.rs checkpoint before implementation. Lead validates privately then qualifies joined candidate per foundation/reference-wave.md.",
   "design_review":"Independent ACCEPT 2c77d8c with ADR-042 6e98582. P3 and dependencies confirmed. Keep numeric literal inference unchanged.",

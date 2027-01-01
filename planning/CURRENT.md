@@ -11,10 +11,10 @@ compiler baseline, not Alpha adoption. Review and owner gates still apply.
 **Native priority on `ni/yni`:** New integrations paused for foundation work.
 Owner approved [STR-02](native/STR-02.json) direct counted string ordering;
 ADR-042 is on `ni/str-02` at `6e98582`. Design accepted; `a8cbf2e` reproduced
-four E2007 rejections and implementation is underway. The
+four E2007 rejections. `9f3803c` is testing jointly at `555420a` with the
 [parallel references](native/foundation/reference-wave.md) for integer
-ranges, byte/file controls and structured results are testing on `ni/ref-wave`
-at `3bcaafd` after individual and combined design ACCEPT `38630da`.
+ranges, byte/file controls and structured results on `ni/ref-wave`
+from `3bcaafd` after individual and combined design ACCEPT `38630da`.
 All three focused reference commands passed (3,103/25/21 cases), pending
 combined qualification and review. These are separate from public runtime adoption.
 Owner authorized six parallel workstreams with balanced agent allocation.
