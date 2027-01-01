@@ -1,9 +1,15 @@
 # Yom: start here
 
+**Unified lead:** The owner designated the current YNI lead to coordinate
+Alpha 5 and YNI priorities, assignments, integration and owner reporting.
+Alpha handoff requested under YNI-036. Preserve active assignments and
+workspace ownership until reconciled. `e84a943` is the qualified shared
+compiler baseline, not Alpha adoption. Review and owner gates still apply.
+
 **Native priority on `ni/yni`:** New integrations paused for foundation work.
 Owner authorized six parallel workstreams with balanced agent allocation.
 Thirty-three bounded foundation assignments completed, not thirty-three capabilities.
-[F03-05A](native/F03-05A.json) is in progress after independent design ACCEPT on
+[F03-05A](native/F03-05A.json) is testing `e80ed9d` after independent design ACCEPT on
 the accepted `e84a943` baseline. Replace recursive MIR metadata walks for
 Copy, resource and Child containment and cycle checks. Test-only `f1f03cb`
 reproduced stack overflow on a valid 8,192-declaration chain on YomYNI01.
