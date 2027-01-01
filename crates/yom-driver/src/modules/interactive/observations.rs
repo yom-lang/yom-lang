@@ -108,6 +108,103 @@ fn observation_two_module_wrong_result_traps_at_defining_clause() {
     );
 }
 
+const FORWARD_LIB: &str = concat!(
+    "pub fn forward[T](take value: Result[T, int]) -> Result[T, int]:\n",
+    "    return value\n",
+);
+
+const FORWARD_MAIN: &str = concat!(
+    "import relay\n",
+    "\n",
+    "fn run(mut b: buffer, fail: bool) -> Result[int, int]:\n",
+    "    ensures Result.Ok: old(buffer_len(b)) == 2 and buffer_len(b) == 3\n",
+    "    ensures Result.Err: buffer_len(b) == 2\n",
+    "    if fail:\n",
+    "        return relay.forward(Result.Err(7))\n",
+    "    buffer_push(b, 65)\n",
+    "    return relay.forward(Result.Ok(buffer_len(b)))\n",
+    "fn filled() -> buffer:\n",
+    "    var bytes = buffer_new()\n",
+    "    buffer_push(bytes, 0)\n",
+    "    buffer_push(bytes, 255)\n",
+    "    return bytes\n",
+    "fn main():\n",
+    "    var ok_bytes = filled()\n",
+    "    match run(mut ok_bytes, false):\n",
+    "        case Result.Ok(value):\n",
+    "            print(value)\n",
+    "        case Result.Err(error):\n",
+    "            print(0 - error)\n",
+    "    var err_bytes = filled()\n",
+    "    match run(mut err_bytes, true):\n",
+    "        case Result.Ok(value):\n",
+    "            print(value)\n",
+    "        case Result.Err(error):\n",
+    "            print(0 - error)\n",
+);
+
+#[test]
+fn observation_generic_forwarding_guarded_both_backends() {
+    // 05d: Ok and Err forwarded through the imported generic
+    // helper into an ordinary guarded wrapper; each inactive
+    // clause's predicate is false on the other path and is
+    // skipped without inspecting the buffer.
+    let root = TempDir::new("observation-generic-forwarding");
+    let app = write_project(&root, FORWARD_LIB, FORWARD_MAIN);
+    let (_, verified) = analyze_ok(&app);
+    let native = build_native_program("observation-generic-forwarding", &app);
+    assert_both_backends(
+        "observation-generic-forwarding",
+        &verified,
+        &native,
+        b"",
+        "3\n-7\n",
+    );
+}
+
+#[test]
+fn observation_generic_forwarding_active_failure_traps_at_clause() {
+    let wrong_main = FORWARD_MAIN.replacen("buffer_len(b) == 3", "buffer_len(b) == 4", 1);
+    let line = wrong_main
+        .lines()
+        .position(|text| text.contains("ensures Result.Ok:"))
+        .expect("guarded clause present")
+        + 1;
+    let root = TempDir::new("observation-generic-forwarding-trap");
+    let app = write_project(&root, FORWARD_LIB, &wrong_main);
+    let (sources, verified) = analyze_ok(&app);
+
+    let interpreted = Interpreter::new().run_main(&verified);
+    assert_eq!(interpreted.stdout, "", "interpreter stdout");
+    match interpreted.outcome {
+        ExecutionOutcome::Trapped { kind, span } => {
+            assert_eq!(kind, yom_mir::TrapKind::PostconditionFailed);
+            let span = span.expect("trap span");
+            let file = sources.file(span.file()).expect("span file");
+            assert_eq!(
+                file.line_column(span.start()),
+                yom_source::LineColumn::new(line, 5)
+            );
+        }
+        other => panic!("expected postcondition trap, got {other:?}"),
+    }
+
+    let native = build_native_program("observation-generic-forwarding-trap", &app);
+    let output = native.run_with_input(b"");
+    assert!(
+        output.status.code() != Some(0),
+        "native should abort: {output:?}"
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "", "native stdout");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let first = stderr.lines().next().unwrap_or("");
+    assert!(
+        first.contains("postcondition failed")
+            && first.contains(&format!("line {line}, column 5")),
+        "native fatal line {first:?} should name the guarded clause at line {line}"
+    );
+}
+
 #[test]
 fn observation_public_example_both_backends() {
     let path =

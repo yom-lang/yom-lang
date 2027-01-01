@@ -75,6 +75,7 @@ struct CaptureRow {
     function: SymbolId,
     old_span: SourceSpan,
     call_span: SourceSpan,
+    clause_span: SourceSpan,
     target: CallTarget,
     param_index: usize,
     fields: Vec<(SymbolId, usize)>,
@@ -93,16 +94,30 @@ enum LiveRoot {
     Result,
 }
 
+/// Trusted provenance of a live observation's operand, bound
+/// from checked HIR for every operand shape: a plain
+/// parameter/`result` field path, a string literal's bytes, an
+/// integer constant, an indexing of two bound operands, or an
+/// opaque computed operand (bound by occurrence identity and
+/// trap dependency alone).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LiveOperand {
+    Place(LiveRoot, Vec<(SymbolId, usize)>),
+    Literal(Vec<u8>),
+    Int(i128),
+    Index(Box<LiveOperand>, Box<LiveOperand>),
+    Computed,
+}
+
 /// One trusted live (post-state) length observation in a
 /// guarded predicate: its call span and resolved target, plus
-/// its place where the operand is a plain parameter/`result`
-/// field path. Eager `old(...)` captures are bound separately
-/// by capture rows and never appear here.
+/// its operand provenance. Eager `old(...)` captures are bound
+/// separately by capture rows and never appear here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct LiveOccurrence {
     call_span: SourceSpan,
     target: CallTarget,
-    place: Option<(LiveRoot, Vec<(SymbolId, usize)>)>,
+    operand: LiveOperand,
 }
 
 /// One trusted guarded-clause obligation for a clause whose
@@ -154,6 +169,7 @@ impl ObservationFacts {
                         function.symbol,
                         &param_symbols,
                         &body_spans,
+                        clause.span,
                         &mut facts,
                     );
                 }
@@ -326,13 +342,15 @@ fn collect_live_observations(
     match &expr.kind {
         HirExprKind::Call { target, args } => {
             if matches!(target, CallTarget::BufferLen | CallTarget::StringLen) {
-                let place = (args.len() == 1)
-                    .then(|| classify_live_place(&args[0], param_symbols, result_symbol))
-                    .flatten();
+                let operand = if args.len() == 1 {
+                    classify_live_operand(&args[0], param_symbols, result_symbol)
+                } else {
+                    LiveOperand::Computed
+                };
                 out.push(LiveOccurrence {
                     call_span: expr.span,
                     target: *target,
-                    place,
+                    operand,
                 });
             }
             for arg in args {
@@ -382,26 +400,27 @@ fn collect_live_observations(
     }
 }
 
-/// Classifies a live observation operand as a plain parameter
-/// or `result` field path, or `None` for computed operands
-/// (literals, indexing, constructions), whose binding rests on
-/// span, target and exactly-once presence alone.
-fn classify_live_place(
+/// Classifies a live observation operand's trusted
+/// provenance from checked HIR for every operand shape:
+/// plain parameter/`result` field paths, string-literal bytes,
+/// integer constants (including negated literals), indexing of
+/// two classified operands, and opaque computed operands.
+fn classify_live_operand(
     expr: &HirExpr,
     param_symbols: &[SymbolId],
     result_symbol: Option<SymbolId>,
-) -> Option<(LiveRoot, Vec<(SymbolId, usize)>)> {
+) -> LiveOperand {
     match &expr.kind {
         HirExprKind::Local(symbol) => {
             if let Some(index) = param_symbols
                 .iter()
                 .position(|candidate| candidate == symbol)
             {
-                Some((LiveRoot::Param(index), Vec::new()))
+                LiveOperand::Place(LiveRoot::Param(index), Vec::new())
             } else if result_symbol == Some(*symbol) {
-                Some((LiveRoot::Result, Vec::new()))
+                LiveOperand::Place(LiveRoot::Result, Vec::new())
             } else {
-                None
+                LiveOperand::Computed
             }
         }
         HirExprKind::Member {
@@ -409,12 +428,33 @@ fn classify_live_place(
             struct_symbol,
             field_index,
             ..
-        } => {
-            let (root, mut fields) = classify_live_place(object, param_symbols, result_symbol)?;
-            fields.push((*struct_symbol, *field_index));
-            Some((root, fields))
+        } => match classify_live_operand(object, param_symbols, result_symbol) {
+            LiveOperand::Place(root, mut fields) => {
+                fields.push((*struct_symbol, *field_index));
+                LiveOperand::Place(root, fields)
+            }
+            _ => LiveOperand::Computed,
+        },
+        HirExprKind::Literal(yom_types::ConstValue::String(value)) => {
+            LiveOperand::Literal(value.as_bytes().to_vec())
         }
-        _ => None,
+        HirExprKind::Literal(yom_types::ConstValue::Int(value)) => LiveOperand::Int(*value as i128),
+        HirExprKind::Literal(yom_types::ConstValue::Uint(value)) => {
+            i128::try_from(*value).map_or(LiveOperand::Computed, LiveOperand::Int)
+        }
+        HirExprKind::Unary { op, operand } => {
+            match classify_live_operand(operand, param_symbols, result_symbol) {
+                LiveOperand::Int(value) if *op == yom_hir::UnaryOp::Neg => {
+                    LiveOperand::Int(-value)
+                }
+                _ => LiveOperand::Computed,
+            }
+        }
+        HirExprKind::Index { object, index } => LiveOperand::Index(
+            Box::new(classify_live_operand(object, param_symbols, result_symbol)),
+            Box::new(classify_live_operand(index, param_symbols, result_symbol)),
+        ),
+        _ => LiveOperand::Computed,
     }
 }
 
@@ -425,6 +465,7 @@ fn collect_captures(
     function: SymbolId,
     param_symbols: &[SymbolId],
     body_spans: &[SourceSpan],
+    clause_span: SourceSpan,
     facts: &mut ObservationFacts,
 ) {
     match &expr.kind {
@@ -444,6 +485,7 @@ fn collect_captures(
                     function,
                     old_span: expr.span,
                     call_span: inner.span,
+                    clause_span,
                     target: *target,
                     param_index,
                     fields,
@@ -453,47 +495,47 @@ fn collect_captures(
             }
         }
         HirExprKind::Unary { operand, .. } => {
-            collect_captures(operand, function, param_symbols, body_spans, facts)
+            collect_captures(operand, function, param_symbols, body_spans, clause_span, facts)
         }
         HirExprKind::Binary { left, right, .. } => {
-            collect_captures(left, function, param_symbols, body_spans, facts);
-            collect_captures(right, function, param_symbols, body_spans, facts);
+            collect_captures(left, function, param_symbols, body_spans, clause_span, facts);
+            collect_captures(right, function, param_symbols, body_spans, clause_span, facts);
         }
         HirExprKind::Call { args, .. } => {
             for arg in args {
-                collect_captures(arg, function, param_symbols, body_spans, facts);
+                collect_captures(arg, function, param_symbols, body_spans, clause_span, facts);
             }
         }
         HirExprKind::Member { object, .. } => {
-            collect_captures(object, function, param_symbols, body_spans, facts)
+            collect_captures(object, function, param_symbols, body_spans, clause_span, facts)
         }
         HirExprKind::Index { object, index } => {
-            collect_captures(object, function, param_symbols, body_spans, facts);
-            collect_captures(index, function, param_symbols, body_spans, facts);
+            collect_captures(object, function, param_symbols, body_spans, clause_span, facts);
+            collect_captures(index, function, param_symbols, body_spans, clause_span, facts);
         }
         HirExprKind::StructLit { fields, .. } => {
             for (_, value) in fields {
-                collect_captures(value, function, param_symbols, body_spans, facts);
+                collect_captures(value, function, param_symbols, body_spans, clause_span, facts);
             }
         }
         HirExprKind::EnumLit { args, .. } => {
             for arg in args {
-                collect_captures(arg, function, param_symbols, body_spans, facts);
+                collect_captures(arg, function, param_symbols, body_spans, clause_span, facts);
             }
         }
         HirExprKind::ArrayLit(elements) => {
             for element in elements {
-                collect_captures(element, function, param_symbols, body_spans, facts);
+                collect_captures(element, function, param_symbols, body_spans, clause_span, facts);
             }
         }
         HirExprKind::ArrayRepeat { value, .. } => {
-            collect_captures(value, function, param_symbols, body_spans, facts)
+            collect_captures(value, function, param_symbols, body_spans, clause_span, facts)
         }
         HirExprKind::MutArg(inner) | HirExprKind::MoveArg(inner) => {
-            collect_captures(inner, function, param_symbols, body_spans, facts)
+            collect_captures(inner, function, param_symbols, body_spans, clause_span, facts)
         }
         HirExprKind::Propagate { operand, .. } => {
-            collect_captures(operand, function, param_symbols, body_spans, facts)
+            collect_captures(operand, function, param_symbols, body_spans, clause_span, facts)
         }
         HirExprKind::Literal(_) | HirExprKind::Local(_) | HirExprKind::FunctionRef(_) => {}
     }
@@ -692,6 +734,22 @@ impl<'a> FunctionAnalysis<'a> {
         } else {
             self.dominates(earlier.0, later.0)
         }
+    }
+
+    /// Whether `block` lies on a reachable directed cycle
+    /// (including a self-edge): some successor of `block` can
+    /// reach `block` again, computed by one reverse walk from
+    /// `block` over the shared predecessor lists. An entry
+    /// capture block is never on a cycle in valid lowering,
+    /// even when the body contains loops downstream of it.
+    fn block_on_cycle(&self, block: usize) -> bool {
+        if block >= self.function.blocks.len() || !self.reachable[block] {
+            return false;
+        }
+        let ancestors = self.blocks_that_can_reach(block);
+        terminator_successors(&self.function.blocks[block].terminator)
+            .iter()
+            .any(|successor| *successor < ancestors.len() && ancestors[*successor])
     }
 }
 
@@ -941,6 +999,348 @@ fn may_execute_before(
     can_reach_capture[pos.0]
 }
 
+/// Blocks whose terminator is this clause's postcondition
+/// trap (ordinary or contract-detail form).
+fn trap_blocks_for(function: &MirFunction, clause_span: SourceSpan) -> HashSet<usize> {
+    function
+        .blocks
+        .iter()
+        .enumerate()
+        .filter(|(_, block)| {
+            block.terminator.span == clause_span
+                && matches!(
+                    &block.terminator.kind,
+                    TerminatorKind::Trap {
+                        kind: TrapKind::PostconditionFailed,
+                    } | TerminatorKind::ContractTrap {
+                        kind: TrapKind::PostconditionFailed,
+                        ..
+                    }
+                )
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// Whether `value` actually feeds the trap predicate: a
+/// backward slice from the trap's condition (the preceding
+/// branch condition, plus contract-detail operands) following
+/// only definitions that may reach each use — dominating
+/// definitions when they exist, otherwise may-reach
+/// definitions at control joins (short-circuit predicates) —
+/// through operand uses and field/index store-load roundtrips.
+/// A merely reachable use elsewhere (a decoy copy in the body
+/// or the shared exit) never enters this slice.
+fn value_feeds_trap(
+    analysis: &FunctionAnalysis<'_>,
+    value: LocalId,
+    trap_blocks: &HashSet<usize>,
+) -> bool {
+    let function = analysis.function;
+    let mut stack: Vec<(LocalId, (usize, usize))> = Vec::new();
+    for trap_block in trap_blocks {
+        let block = &function.blocks[*trap_block];
+        if let TerminatorKind::ContractTrap {
+            left,
+            right,
+            inputs,
+            ..
+        } = &block.terminator.kind
+        {
+            for operand in std::iter::once(left)
+                .chain(std::iter::once(right))
+                .chain(inputs.iter().map(|input| &input.operand))
+            {
+                if let Some(local) = operand_local(operand) {
+                    stack.push((local, (*trap_block, block.instructions.len())));
+                }
+            }
+        }
+        // Control dependence: every branch condition on a path
+        // to the trap seeds the slice, so short-circuit logical
+        // predicates (whose left operand steers the join that
+        // defines the final condition) are handled.
+        let can_reach_trap = analysis.blocks_that_can_reach(*trap_block);
+        for (block_index, block) in function.blocks.iter().enumerate() {
+            if can_reach_trap[block_index]
+                && let TerminatorKind::Branch { condition, .. } = &block.terminator.kind
+                && let Some(local) = operand_local(condition)
+            {
+                stack.push((local, (block_index, block.instructions.len())));
+            }
+        }
+    }
+    let mut visited: HashSet<(LocalId, (usize, usize))> = HashSet::new();
+    while let Some((local, use_pos)) = stack.pop() {
+        if local == value {
+            return true;
+        }
+        if !visited.insert((local, use_pos)) {
+            continue;
+        }
+        // Definitions of `local` that may reach this use:
+        // dominating definitions when any exist, otherwise
+        // may-reach definitions (logical-join destinations).
+        let mut dominating_defs = Vec::new();
+        let mut may_defs = Vec::new();
+        let mut may_marks: Option<Vec<bool>> = None;
+        for (block_index, block) in function.blocks.iter().enumerate() {
+            for (instruction_index, instruction) in block.instructions.iter().enumerate() {
+                let def_pos = (block_index, instruction_index);
+                if !instruction_defines(&instruction.kind, local) {
+                    continue;
+                }
+                if analysis.precedes(def_pos, use_pos) {
+                    dominating_defs.push((def_pos, &instruction.kind));
+                } else if def_pos.0 != use_pos.0 {
+                    let marks = may_marks
+                        .get_or_insert_with(|| analysis.blocks_that_can_reach(use_pos.0));
+                    if marks[def_pos.0] {
+                        may_defs.push((def_pos, &instruction.kind));
+                    }
+                }
+            }
+        }
+        let defs = if dominating_defs.is_empty() {
+            may_defs
+        } else {
+            dominating_defs
+        };
+        for (def_pos, kind) in defs {
+            let mut operand_locals = Vec::new();
+            collect_instruction_uses(kind, &mut operand_locals);
+            for operand_local in operand_locals {
+                stack.push((operand_local, def_pos));
+            }
+            // Memory roundtrip: a load whose dest feeds the
+            // trap also depends on values stored into the same
+            // object field/element before it.
+            match kind {
+                InstructionKind::FieldLoad {
+                    dest,
+                    object: Operand::Local(object),
+                    struct_symbol,
+                    field_index,
+                    ..
+                } if *dest == local => {
+                    for (block_index, block) in function.blocks.iter().enumerate() {
+                        for (instruction_index, instruction) in block.instructions.iter().enumerate()
+                        {
+                            let InstructionKind::FieldStore {
+                                object: store_object,
+                                struct_symbol: store_symbol,
+                                field_index: store_field,
+                                value: store_value,
+                            } = &instruction.kind
+                            else {
+                                continue;
+                            };
+                            if *store_object == *object
+                                && *store_symbol == *struct_symbol
+                                && *store_field == *field_index
+                                && let Some(store_local) = operand_local(store_value)
+                            {
+                                stack.push((store_local, (block_index, instruction_index)));
+                            }
+                        }
+                    }
+                }
+                InstructionKind::IndexLoad {
+                    dest,
+                    object: Operand::Local(object),
+                    ..
+                } if *dest == local => {
+                    for (block_index, block) in function.blocks.iter().enumerate() {
+                        for (instruction_index, instruction) in block.instructions.iter().enumerate()
+                        {
+                            let InstructionKind::IndexStore {
+                                object: store_object,
+                                index: store_index,
+                                value: store_value,
+                            } = &instruction.kind
+                            else {
+                                continue;
+                            };
+                            if *store_object == *object {
+                                if let Some(store_local) = operand_local(store_value) {
+                                    stack.push((store_local, (block_index, instruction_index)));
+                                }
+                                if let Some(index_local) = operand_local(store_index) {
+                                    stack.push((index_local, (block_index, instruction_index)));
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
+/// The unique instruction defining `local` strictly before
+/// `bound` (dominating def), if exactly one exists.
+fn single_preceding_def<'a>(
+    analysis: &FunctionAnalysis<'a>,
+    local: LocalId,
+    bound: (usize, usize),
+) -> Option<((usize, usize), &'a InstructionKind)> {
+    let function: &'a MirFunction = analysis.function;
+    let mut found = None;
+    for (block_index, block) in function.blocks.iter().enumerate() {
+        for (instruction_index, instruction) in block.instructions.iter().enumerate() {
+            let def_pos = (block_index, instruction_index);
+            if instruction_defines(&instruction.kind, local)
+                && analysis.precedes(def_pos, bound)
+            {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some((def_pos, &instruction.kind));
+            }
+        }
+    }
+    found
+}
+
+/// Resolves an integer operand (constant, or a unique
+/// dominating copy/move/negation chain) to its value.
+fn resolve_int_operand(
+    analysis: &FunctionAnalysis<'_>,
+    operand: &Operand,
+    bound: (usize, usize),
+) -> Option<i128> {
+    match operand {
+        Operand::Const(yom_types::ConstValue::Int(value)) => Some(i128::from(*value)),
+        Operand::Const(yom_types::ConstValue::Uint(value)) => i128::try_from(*value).ok(),
+        Operand::Local(local) => {
+            let (def_pos, kind) = single_preceding_def(analysis, *local, bound)?;
+            match kind {
+                InstructionKind::Const {
+                    value: yom_types::ConstValue::Int(value),
+                    ..
+                } => Some(i128::from(*value)),
+                InstructionKind::Const {
+                    value: yom_types::ConstValue::Uint(value),
+                    ..
+                } => i128::try_from(*value).ok(),
+                InstructionKind::Copy { source, .. } | InstructionKind::Move { .. } => {
+                    let source_operand = match kind {
+                        InstructionKind::Copy { source, .. } => source.clone(),
+                        InstructionKind::Move { source, .. } => Operand::Local(*source),
+                        _ => unreachable!("copy/move arms"),
+                    };
+                    resolve_int_operand(analysis, &source_operand, def_pos)
+                }
+                InstructionKind::Unary {
+                    op: crate::ir::UnaryOp::Neg,
+                    operand,
+                    ..
+                } => resolve_int_operand(analysis, operand, def_pos).map(|value| -value),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Whether a candidate operand matches trusted live-operand
+/// provenance: places trace to their root, literals trace
+/// through copies/moves to their `MakeString` bytes, integer
+/// constants resolve, indexing traces to its load and recurses
+/// on both operands, and computed operands bind by occurrence
+/// identity alone (span, target, exactly-once and trap
+/// dependency are checked by the caller).
+fn operand_matches(
+    analysis: &FunctionAnalysis<'_>,
+    operand: &Operand,
+    expected: &LiveOperand,
+    bound: (usize, usize),
+    result_local: LocalId,
+) -> bool {
+    match expected {
+        LiveOperand::Computed => true,
+        LiveOperand::Place(root, fields) => operand_local(operand).is_some_and(|local| {
+            trace_live_place(analysis, local, bound, result_local)
+                .is_some_and(|(traced_root, traced_fields)| {
+                    traced_root == *root && traced_fields == *fields
+                })
+        }),
+        LiveOperand::Literal(bytes) => {
+            let Some(mut local) = operand_local(operand) else {
+                return false;
+            };
+            let mut bound = bound;
+            loop {
+                let Some((def_pos, kind)) = single_preceding_def(analysis, local, bound) else {
+                    return false;
+                };
+                match kind {
+                    InstructionKind::MakeString { value, .. } => {
+                        return value.as_bytes() == bytes.as_slice();
+                    }
+                    InstructionKind::Copy { source, .. } => {
+                        let Some(next) = operand_local(source) else {
+                            return false;
+                        };
+                        local = next;
+                        bound = def_pos;
+                    }
+                    InstructionKind::Move { source, .. } => {
+                        local = *source;
+                        bound = def_pos;
+                    }
+                    _ => return false,
+                }
+            }
+        }
+        LiveOperand::Int(value) => resolve_int_operand(analysis, operand, bound) == Some(*value),
+        LiveOperand::Index(object_expected, index_expected) => {
+            let Some(mut local) = operand_local(operand) else {
+                return false;
+            };
+            let mut bound = bound;
+            loop {
+                let Some((def_pos, kind)) = single_preceding_def(analysis, local, bound) else {
+                    return false;
+                };
+                match kind {
+                    InstructionKind::IndexLoad {
+                        object, index, ..
+                    } => {
+                        return operand_matches(
+                            analysis,
+                            object,
+                            object_expected,
+                            def_pos,
+                            result_local,
+                        ) && operand_matches(
+                            analysis,
+                            index,
+                            index_expected,
+                            def_pos,
+                            result_local,
+                        );
+                    }
+                    InstructionKind::Copy { source, .. } => {
+                        let Some(next) = operand_local(source) else {
+                            return false;
+                        };
+                        local = next;
+                        bound = def_pos;
+                    }
+                    InstructionKind::Move { source, .. } => {
+                        local = *source;
+                        bound = def_pos;
+                    }
+                    _ => return false,
+                }
+            }
+        }
+    }
+}
+
 fn verify_capture(analysis: &FunctionAnalysis<'_>, row: &CaptureRow, verifier: &mut Verifier) {
     let function = analysis.function;
 
@@ -1142,6 +1542,20 @@ fn verify_capture(analysis: &FunctionAnalysis<'_>, row: &CaptureRow, verifier: &
         capture_fail(verifier, row, "the capture copy is in an unreachable block");
         return;
     }
+    // An entry capture block is never on a reachable cycle in
+    // valid lowering (loops live downstream of it): an intact
+    // call+copy pair moved into a loop header (including a
+    // self-edge) would observe post-effect state on later
+    // iterations and is rejected here.
+    if analysis.block_on_cycle(call_block) {
+        capture_fail(
+            verifier,
+            row,
+            "the capture block is on a reachable cycle; an entry capture moved \
+             into a loop header does not observe entry state",
+        );
+        return;
+    }
     // The capture local likewise is written exactly once — by
     // that entry copy — and is a plain non-mutable temporary, so
     // no later body effect can rewrite the entry value the
@@ -1284,6 +1698,25 @@ fn verify_capture(analysis: &FunctionAnalysis<'_>, row: &CaptureRow, verifier: &
             row,
             "a use of the capture local is not dominated by its entry copy",
         );
+        return;
+    }
+    // The captured value must actually feed this clause's
+    // postcondition trap predicate (backward slice from the
+    // trap condition), not merely be used somewhere reachable:
+    // a constant-substituted predicate with a decoy copy in
+    // the body or the shared exit does not satisfy this row.
+    // When no normal exit is reachable the postcondition never
+    // runs and this check is vacuous.
+    if any_reachable_exit {
+        let trap_blocks = trap_blocks_for(function, row.clause_span);
+        if trap_blocks.is_empty() || !value_feeds_trap(analysis, capture_local, &trap_blocks) {
+            capture_fail(
+                verifier,
+                row,
+                "the captured value does not feed its postcondition trap predicate; \
+                 the predicate does not observe the entry capture",
+            );
+        }
     }
 }
 
@@ -1496,24 +1929,7 @@ fn verify_guard(analysis: &FunctionAnalysis<'_>, row: &GuardRow, verifier: &mut 
         guard_fail(verifier, row, "a dispatch edge targets a missing block");
         return;
     }
-    let trap_blocks: HashSet<usize> = function
-        .blocks
-        .iter()
-        .enumerate()
-        .filter(|(_, block)| {
-            block.terminator.span == row.clause_span
-                && matches!(
-                    &block.terminator.kind,
-                    TerminatorKind::Trap {
-                        kind: TrapKind::PostconditionFailed,
-                    } | TerminatorKind::ContractTrap {
-                        kind: TrapKind::PostconditionFailed,
-                        ..
-                    }
-                )
-        })
-        .map(|(index, _)| index)
-        .collect();
+    let trap_blocks = trap_blocks_for(function, row.clause_span);
     if trap_blocks.is_empty() {
         guard_fail(
             verifier,
@@ -1571,8 +1987,9 @@ fn verify_guard(analysis: &FunctionAnalysis<'_>, row: &GuardRow, verifier: &mut 
     // Every trusted live occurrence must be present exactly
     // once (by trusted span and target, never by a candidate
     // span alone), in a reachable block dominated by the
-    // selected edge, reading its trusted place where it has
-    // one. Deleting, duplicating, retargeting or bypassing a
+    // selected edge, reading its trusted operand provenance
+    // and feeding the trap predicate. Deleting, duplicating,
+    // retargeting or bypassing a
     // live observation — under a capture span or any forged
     // span — therefore fails here, while eager `old(...)`
     // captures stay bound (and entry-evaluated) separately.
@@ -1625,23 +2042,36 @@ fn verify_guard(analysis: &FunctionAnalysis<'_>, row: &GuardRow, verifier: &mut 
             );
             return;
         }
-        if let Some((root, fields)) = &occurrence.place {
-            let place_ok = call_args.len() == 1
-                && operand_local(&call_args[0]).is_some_and(|arg_local| {
-                    trace_live_place(analysis, arg_local, (call_block, call_index), result_local)
-                        .is_some_and(|(traced_root, traced_fields)| {
-                            traced_root == *root && traced_fields == *fields
-                        })
-                });
-            if !place_ok {
-                guard_fail(
-                    verifier,
-                    row,
-                    "a live length observation reads a different place than its \
-                     trusted operand",
-                );
-                return;
-            }
+        let operand_ok = call_args.len() == 1
+            && operand_matches(
+                analysis,
+                &call_args[0],
+                &occurrence.operand,
+                (call_block, call_index),
+                result_local,
+            );
+        if !operand_ok {
+            guard_fail(
+                verifier,
+                row,
+                "a live length observation reads a different operand than its \
+                 trusted provenance",
+            );
+            return;
+        }
+        // The observed value must actually feed this clause's
+        // trap predicate (backward slice from the trap
+        // condition), not merely exist under the selected edge:
+        // a dead live call whose result the predicate replaces
+        // with a constant does not satisfy this row.
+        if !value_feeds_trap(analysis, call_dest, &trap_blocks) {
+            guard_fail(
+                verifier,
+                row,
+                "a live length observation result does not feed the guarded \
+                 predicate trap; the predicate does not observe it",
+            );
+            return;
         }
     }
 
