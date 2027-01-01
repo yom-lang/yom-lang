@@ -41,7 +41,7 @@ and comparison passed, including the positive FileError and negative JSON
 cases in debug and release on both hosts. Independent F02, F03 and combined
 review accepted without blockers. Integrated unchanged.
 [F03-07A](native/F03-07A.json) checkpoint `27a363c` confirmed legacy
-acceptance of a substituted parameter type. Production fix in progress.
+acceptance of a substituted parameter type. Candidate `42dcb32` is testing.
 [F04-04A](native/F04-04A.json) through both backends and the owner's
 `255` application: design accepted at `d01c003` after B1-B5. Isolated
 catalog join `55251ad` awaits F03-07A acceptance before implementation.
