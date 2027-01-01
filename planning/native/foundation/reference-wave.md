@@ -53,7 +53,10 @@ Clean checkout-index on YomYNI01, only dedicated config substituted.
 [Dual-host run](https://github.com/yom-lang/yom-lang/actions/runs/53088536711)
 passed on `f055a1aded41574859a685b0eddc72e29c4ee63e`: Windows
 164394480428, Linux 164394480698, comparison 164399934808. Main-only
-164394482298 skipped by design. Independent review pending.
+164394482298 skipped by design. Independent ACCEPT for all four orders
+and combined diff from `33ceeb9`, no blockers. Shared lane fast-forwarded
+to the exact candidate. Optional generic negative test, contextual span
+comment, richer F06 report and F09 release-order validator deferred.
 
 ## Remote evidence
 

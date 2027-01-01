@@ -1,5 +1,6 @@
 {
-  "id":"F06-02A","phase":4,"required_phase_gate":"P3","status":"review","owner":"Lead","review_required":true,
+  "id":"F06-02A","phase":4,"required_phase_gate":"P3","status":"completed","owner":"Lead","review_required":true,
+  "acceptance":"Independent individual and combined ACCEPT f055a1a, no blockers. Overlap, modeled growth and scripted failure traces only, not OS qualification.",
   "validation":"f055a1a: 25 cases and 7 controls passed on Linux; combined gates and CI in foundation/reference-wave.md.",
   "implementation":"b608bc108f3123faa322a86394c6fc3e9474132c joined in 3bcaafdb36de88ddbc5473848b24c52b951af59b on accepted verifier 33ceeb9.",
   "design_review":"Individual and combined ACCEPT at 38630da with append/reserve controls. P3 and dependencies confirmed.",

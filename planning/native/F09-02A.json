@@ -1,5 +1,6 @@
 {
-  "id":"F09-02A","phase":4,"required_phase_gate":"P3","status":"review","owner":"Lead","review_required":true,
+  "id":"F09-02A","phase":4,"required_phase_gate":"P3","status":"completed","owner":"Lead","review_required":true,
+  "acceptance":"Independent individual and combined ACCEPT f055a1a, no blockers. Logical one-call outcomes and reverse cleanup only, not executable ABI.",
   "validation":"f055a1a: 21 cases and 9 controls passed on Linux; combined gates and CI in foundation/reference-wave.md.",
   "implementation":"856ecb33cca0f5d21616ac81cf8c8e7ff75a1906 joined in 3bcaafdb36de88ddbc5473848b24c52b951af59b on accepted verifier 33ceeb9.",
   "design_review":"Individual and combined ACCEPT at 38630da after remaining fixture bounds clarified. P3 and dependencies confirmed.",
