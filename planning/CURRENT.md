@@ -15,6 +15,8 @@ and structured C/Rust returns. Owner explicitly approved F04 D1-D12:
 one catalog. ADR-043 on `ni/integer-catalog` at `58a2315`; no float or ABI approval.
 [F04-03A](native/F04-03A.json) scopes the compiler integer catalog for
 design review. No language activation or shared integration before G1.
+[F06-03A](native/F06-03A.json) scopes private bounded binary transfers;
+public I/O waits for F04/F05. Structured native returns still need G4.
 [F03-06A](native/F03-06A.json) pairs the F02 checker projection with
 production MIR admission for ordinary fields and variants. Design accepted
 after B1-B5 resolution at `8f8b2d9`. Test-only `90130f6` confirmed the
