@@ -10,10 +10,10 @@ compiler baseline, not Alpha adoption. Review and owner gates still apply.
 
 **Native priority on `ni/yni`:** New integrations paused for foundation work.
 Owner approved [F05-04A](native/F05-04A.json) length observations and
-scalar captures. Testing `6eb5453` on `ni/contract-observations`
-(40 focused, 3 release library and 45 release driver tests passed;
-MIR fixture lint correction pending)
-from `447d002` with ADR-045 `dc16798`; G1 still gates landing.
+scalar captures. Independent review of `1ca7167` on `ni/contract-observations`
+after 40 focused, 2,293 workspace and release tests plus
+[dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/53167863451) passed.
+Base `447d002` with ADR-045 `dc16798`; G1 still gates landing.
 Owner deferred shorter error-handling syntax. Keep `match` and `?` unchanged.
 Owner approved a separate [EH-01](native/EH-01.json) comparison and
 follow-up design workstream in `ni/error-handling` from Alpha `82e3188`.
