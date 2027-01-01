@@ -5,9 +5,11 @@ Alpha 5 and YNI priorities, assignments, integration and owner reporting.
 Alpha confirmed the handoff (YNI-036 / A5-017 / YNI-037); future Alpha
 dispatch routes through this lead. Preserve checkout ownership and
 unrelated local edits, and never copy dirty files between workspaces.
-`447d002` is the qualified shared compiler baseline, not Alpha adoption
-by itself: adoption still requires the INT-03 candidate below to pass
-validation of its exact revision and independent review.
+`dx/alpha5` is the unified development branch. [INT-03](native/INT-03.json)
+adopted `447d002` with Stage 7 at `f04f423` after independent review,
+server validation and [dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/53206971116).
+G1/D12 remains open. F05 observations and the private binary engine
+are accepted separately, not available in this compiler.
 
 **Coordination ledger:** Alpha and YNI share the separate checkout
 `../Yom-coordination` on `coordination/alpha5-yni` (locate with
@@ -154,7 +156,7 @@ Final gate and focused release passed; Windows/Linux native conformance
 passed in https://github.com/yom-lang/yom-lang/actions/runs/52919039670
 (Linux 163834455384, Windows 163834455052, comparison 163838398512).
 
-**INT-03 unification (in progress; not yet qualified or adopted):** Owner
+**INT-03 unification (completed):** Owner
 approved [INT-03](native/INT-03.json) before F06, with new library
 integrations paused. The candidate on `dx/alpha5-int03` has Alpha
 `82e3188` (Stage 7 `fdd4a07`, Stage 6 `cb6af3e`) as first parent and the
@@ -165,8 +167,8 @@ tree plus the Stage 7 task-manager overlay from `82e3188`, its
 (no deletions). [INT-01](native/INT-01.json),
 [INT-02](native/INT-02.json), [F02-03B](native/F02-03B.json) and
 [F04-04A](native/F04-04A.json) are the accepted dependencies in that
-record; the declaration-key adoption in `ed065f7` still needs its
-separate assessment (A5-012/YNI-017) in the integration review.
+record; declaration-key adoption from `ed065f7` passed its separate
+post-Stage-6 assessment (A5-012/YNI-017) in the integration review.
 [F05-04A](native/F05-04A.json) is included as isolated-acceptance
 metadata only (`2117f6f`): its compiler delta is not in this candidate
 and G1 still gates landing or shared availability. [EH-01](native/EH-01.json)
@@ -176,9 +178,8 @@ EH-02–04 remain unapproved, shorter error-handling syntax is deferred,
 and `match`/`?` are unchanged. `std.convert` (`to_int`/`try_u8`) is in
 the `447d002` baseline; broader G1/D12 coverage and the private binary
 runtime landing remain gated, and structured native returns still
-require F06/F08 and an approved wire contract. Fast-forwarding
-`dx/alpha5` still requires in-order validation of the exact candidate,
-dual-host CI and independent review; no P4 gate, release or F06
+require F06/F08 and an approved wire contract. `dx/alpha5` fast-forwarded
+to the reviewed merge unchanged. No P4 gate, release or F06
 implementation is approved by INT-03. Owner rules retained: remove
 arbitrary restrictions at their source with general type, ownership
 and capability rules (keeping safety checks and contracts), and
