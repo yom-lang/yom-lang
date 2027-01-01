@@ -1,5 +1,6 @@
 {
-  "id":"F09-02A","phase":4,"required_phase_gate":"P3","status":"pending","owner":"Lead","review_required":true,
+  "id":"F09-02A","phase":4,"required_phase_gate":"P3","status":"ready","owner":"Lead","review_required":true,
+  "design_review":"Individual and combined ACCEPT at 38630da after remaining fixture bounds clarified. P3 and dependencies confirmed.",
   "title":"Executable logical structured-result trace oracle for future C and Rust qualification",
   "dependencies":["F01-01","F08-02B","F09-01","INT-02"],
   "contract":"foundation/reference-wave.md is binding for base, isolation, gates, scope, validation, rollback and reporting. F09.md steps 1–3 logical vectors only; outcome-schema.md sections 1–3 define all expected outcomes and events.",

@@ -1,5 +1,6 @@
 {
-  "id":"F06-02A","phase":4,"required_phase_gate":"P3","status":"pending","owner":"Lead","review_required":true,
+  "id":"F06-02A","phase":4,"required_phase_gate":"P3","status":"ready","owner":"Lead","review_required":true,
+  "design_review":"Individual and combined ACCEPT at 38630da with append/reserve controls. P3 and dependencies confirmed.",
   "title":"Executable overlapping byte copy and injected binary file controls (06b/c)",
   "dependencies":["F01-01","F06-01","INT-02"],
   "contract":"foundation/reference-wave.md is binding for base, isolation, gates, scope, validation, rollback and reporting. Parent F06.md steps 2/3 fixture portion only.",
