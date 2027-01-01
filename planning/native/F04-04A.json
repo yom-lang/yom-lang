@@ -1,5 +1,6 @@
 {
-  "id":"F04-04A","phase":4,"required_phase_gate":"P3","status":"in_progress","owner":"Lead","review_required":true,
+  "id":"F04-04A","phase":4,"required_phase_gate":"P3","status":"testing","owner":"Lead","review_required":true,
+  "implementation":"6f277377f73f296abae205636e0cec2a34994958 atop d120f1a. 32 authorized files, including four new modules/tests, owner example unchanged.",
   "resumption":"Same compiler-builder resumed after owner continuation request; 28 tracked edits and four new files preserved. No validation of those edits yet.",
   "interruption":"Builder usage limit after d120f1a; uncommitted implementation preserved in ni/convert-e2e. Owner requested continuation. Resume same assignment before validation.",
   "dispatch":"Sole compiler-builder on ni/convert-e2e resumed full isolated implementation after confirmed red.",
