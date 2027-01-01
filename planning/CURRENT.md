@@ -10,7 +10,7 @@ compiler baseline, not Alpha adoption. Review and owner gates still apply.
 
 **Native priority on `ni/yni`:** New integrations paused for foundation work.
 [F03-06A](native/F03-06A.json) pairs the F02 checker projection with
-production MIR admission for ordinary fields and variants. Design pending
+production MIR admission for ordinary fields and variants. B1-B5 clarified for design re-review
 on `33ceeb9`; independent of the string and reference join.
 Owner approved [STR-02](native/STR-02.json) direct counted string ordering;
 ADR-042 is on `ni/str-02` at `6e98582`. Design accepted; `a8cbf2e` reproduced
