@@ -712,6 +712,58 @@ fn manual_copy_and_clone_implementations_are_rejected() {
 }
 
 #[test]
+fn string_ordering_direct_parity() {
+    let source = concat!(
+        "fn compare(a: string, b: string):\n",
+        "    print(a < b)\n",
+        "    print(a <= b)\n",
+        "    print(a > b)\n",
+        "    print(a >= b)\n",
+        "fn left() -> string:\n",
+        "    print(1)\n",
+        "    return \"a\"\n",
+        "fn right() -> string:\n",
+        "    print(2)\n",
+        "    return \"b\"\n",
+        "fn main():\n",
+        "    compare(\"\", \"\")\n",
+        "    compare(\"\", \"a\")\n",
+        "    let first = \"apple\"\n",
+        "    let second = \"banana\"\n",
+        "    print(first < second)\n",
+        "    print(first <= second)\n",
+        "    print(first > second)\n",
+        "    print(first >= second)\n",
+        "    compare(second, first)\n",
+        "    compare(\"a\", \"a\\0\")\n",
+        "    compare(\"a\\0b\", \"a\\0c\")\n",
+        "    compare(\"a\\0c\", \"a\\0b\")\n",
+        "    compare(\"a\\0b\", \"a\\0b\")\n",
+        "    compare(\"z\", \"é\")\n",
+        "    compare(\"é\", \"e\u{0301}\")\n",
+        "    print(left() < right())\n",
+    );
+    let less = "true\ntrue\nfalse\nfalse\n";
+    let equal = "false\ntrue\nfalse\ntrue\n";
+    let greater = "false\nfalse\ntrue\ntrue\n";
+    let expected = [
+        equal,   // both empty
+        less,    // empty prefix
+        less,    // apple before banana
+        greater, // reversed
+        less,    // trailing zero
+        less,    // difference after zero
+        greater, // reversed
+        equal,   // identical embedded zero
+        less,    // ASCII before non-ASCII
+        greater, // composed vs decomposed
+        "1\n2\ntrue\n",
+    ]
+    .concat();
+    assert_eq!(run_parity("string_ordering_direct", source), expected);
+}
+
+#[test]
 fn counted_string_ordering_matches_interpreter() {
     let source = concat!(
         "fn ordered[T: Ordered](a: T, b: T) -> bool:\n",

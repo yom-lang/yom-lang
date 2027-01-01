@@ -10024,7 +10024,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         let valid = if equality {
             is_equality_comparable(left_ty)
         } else {
-            left_ty.is_numeric()
+            left_ty.is_numeric() || left_ty == Type::Primitive(Primitive::String)
         };
         if !valid {
             let left_display = self.display_type(left_ty);
