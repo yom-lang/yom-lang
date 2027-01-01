@@ -1,9 +1,21 @@
 //! Alpha 5 Stage 7 task-manager acceptance application.
 
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+use task_manager_fixture::{
+    make_readonly, permission_failure_is_enforced, restore_permissions, run_task_manager_scenario,
+};
+
+mod task_manager_fixture {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../yom-driver/tests/fixtures/task_manager.rs"
+    ));
+}
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -42,13 +54,40 @@ fn executable_name() -> &'static str {
     }
 }
 
-fn run_command(executable: &Path, dir: &Path, args: &[&str], expected: &str) {
-    let output = Command::new(executable)
-        .current_dir(dir)
-        .env("TASK_MANAGER_FILE", "雪 tasks.csv")
-        .args(args)
-        .output()
-        .expect("task manager runs");
+#[cfg(unix)]
+fn invalid_env_value() -> OsString {
+    use std::os::unix::ffi::OsStringExt;
+    OsString::from_vec(vec![0xff])
+}
+
+#[cfg(windows)]
+fn invalid_env_value() -> OsString {
+    use std::os::windows::ffi::OsStringExt;
+    OsString::from_wide(&[0xd800])
+}
+
+fn run_program(executable: &Path, dir: &Path, env_file: Option<&OsStr>, args: &[&str]) -> Output {
+    let mut command = Command::new(executable);
+    command.current_dir(dir).args(args);
+    match env_file {
+        Some(value) => {
+            command.env("TASK_MANAGER_FILE", value);
+        }
+        None => {
+            command.env_remove("TASK_MANAGER_FILE");
+        }
+    }
+    command.output().expect("task manager runs")
+}
+
+fn run_command(
+    executable: &Path,
+    dir: &Path,
+    env_file: Option<&OsStr>,
+    args: &[&str],
+    expected: &str,
+) {
+    let output = run_program(executable, dir, env_file, args);
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -65,6 +104,47 @@ fn run_command(executable: &Path, dir: &Path, args: &[&str], expected: &str) {
         output.stderr.is_empty(),
         "args {args:?}: {:?}",
         String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn build_project(yom: &str, main: &Path, dir: &Path, name: &str) -> PathBuf {
+    let executable = dir.join(name);
+    let build = Command::new(yom)
+        .args(["build", "-o"])
+        .arg(&executable)
+        .arg(main)
+        .output()
+        .expect("yom build runs");
+    assert_eq!(
+        build.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert!(build.stderr.is_empty(), "{build:?}");
+    executable
+}
+
+fn scenario_with_env_file(executable: &Path, dir: &Path) {
+    fs::create_dir_all(dir).expect("scenario dir creates");
+    let store = dir.join("雪 tasks.csv");
+    run_task_manager_scenario(
+        |args| {
+            let output = run_program(executable, dir, Some(OsStr::new("雪 tasks.csv")), args);
+            assert_eq!(
+                output.status.code(),
+                Some(0),
+                "args {args:?}: {:?}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                output.stderr.is_empty(),
+                "args {args:?}: {:?}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).expect("utf8 stdout")
+        },
+        &store,
     );
 }
 
@@ -92,179 +172,117 @@ fn task_manager_project_checks_tests_builds_and_persists() {
     let test_stdout = String::from_utf8(tests.stdout).expect("utf8 test stdout");
     assert!(test_stdout.contains("2 passed"), "{test_stdout:?}");
 
-    let first_exe = temp.path.join(executable_name());
-    let second_exe = temp.path.join("second-task-manager");
-    for output in [&first_exe, &second_exe] {
-        let build = Command::new(yom)
-            .args(["build", "-o"])
-            .arg(output)
-            .arg(&main)
-            .output()
-            .expect("yom build runs");
-        assert_eq!(build.status.code(), Some(0), "{build:?}");
-        assert!(build.stderr.is_empty(), "{build:?}");
-    }
+    let first_exe = build_project(yom, &main, &temp.path, executable_name());
+    let second_exe = build_project(yom, &main, &temp.path, "second-task-manager");
 
-    let store = temp.path.join("雪 tasks.csv");
+    scenario_with_env_file(&first_exe, &temp.path.join("first"));
+    scenario_with_env_file(&second_exe, &temp.path.join("second"));
+
+    let cross_dir = temp.path.join("cross");
+    fs::create_dir_all(&cross_dir).unwrap();
+    let shared = Some(OsStr::new("雪 tasks.csv"));
     run_command(
         &first_exe,
-        &temp.path,
-        &["list"],
-        "No tasks.\n0 open, 0 done\n",
-    );
-    assert!(!store.exists(), "listing must not create the data file");
-
-    run_command(
-        &first_exe,
-        &temp.path,
-        &["add", "Write release notes", "2"],
+        &cross_dir,
+        shared,
+        &["add", "Shared task", "2"],
         "Added task 1.\n",
     );
     run_command(
-        &first_exe,
-        &temp.path,
-        &["add", "Ship \"v1\", carefully", "3"],
-        "Added task 2.\n",
+        &second_exe,
+        &cross_dir,
+        shared,
+        &["done", "1"],
+        "Completed task 1.\n",
     );
     run_command(
         &first_exe,
-        &temp.path,
-        &["add", "Buy milk", "1"],
-        "Added task 3.\n",
+        &cross_dir,
+        shared,
+        &["list"],
+        "#1 [x] P2 Shared task\n0 open, 1 done\n",
     );
     assert_eq!(
-        fs::read_to_string(&store).expect("store readable"),
-        "1,Write release notes,0,2\n2,\"Ship \"\"v1\"\", carefully\",0,3\n3,Buy milk,0,1"
+        fs::read_to_string(cross_dir.join("雪 tasks.csv")).unwrap(),
+        "1,Shared task,1,2"
     );
 
+    let default_dir = temp.path.join("default");
+    fs::create_dir_all(&default_dir).unwrap();
     run_command(
         &first_exe,
-        &temp.path,
-        &["add", "   ", "2"],
-        "A task title is required.\n",
+        &default_dir,
+        None,
+        &["list"],
+        "No tasks.\n0 open, 0 done\n",
     );
+    assert!(!default_dir.join("tasks.csv").exists());
     run_command(
         &first_exe,
-        &temp.path,
-        &["add", "Bad priority", "4"],
-        "Priority must be an integer from 1 to 3.\n",
+        &default_dir,
+        None,
+        &["add", "Default task", "1"],
+        "Added task 1.\n",
     );
     assert_eq!(
-        fs::read_to_string(&store).expect("store readable"),
-        "1,Write release notes,0,2\n2,\"Ship \"\"v1\"\", carefully\",0,3\n3,Buy milk,0,1"
+        fs::read_to_string(default_dir.join("tasks.csv")).unwrap(),
+        "1,Default task,0,1"
+    );
+    run_command(
+        &first_exe,
+        &default_dir,
+        None,
+        &["list"],
+        "#1 [ ] P1 Default task\n1 open, 0 done\n",
     );
 
+    let empty_env_dir = temp.path.join("empty-env");
+    fs::create_dir_all(&empty_env_dir).unwrap();
     run_command(
         &first_exe,
-        &temp.path,
+        &empty_env_dir,
+        Some(OsStr::new("")),
         &["list"],
-        concat!(
-            "#1 [ ] P2 Write release notes\n",
-            "#2 [ ] P3 Ship \"v1\", carefully\n",
-            "#3 [ ] P1 Buy milk\n",
-            "3 open, 0 done\n"
-        ),
+        "Invalid task file path.\n",
     );
-    run_command(
-        &first_exe,
-        &temp.path,
-        &["done", "99"],
-        "Task 99 not found.\n",
-    );
-    run_command(
-        &first_exe,
-        &temp.path,
-        &["done", "abc"],
-        "Task ID must be a positive integer.\n",
-    );
-    run_command(
-        &first_exe,
-        &temp.path,
-        &["done", "2"],
-        "Completed task 2.\n",
-    );
+    assert!(!empty_env_dir.join("tasks.csv").exists());
+
+    let invalid_env_dir = temp.path.join("invalid-env");
+    fs::create_dir_all(&invalid_env_dir).unwrap();
+    let invalid_env = invalid_env_value();
     assert_eq!(
-        fs::read_to_string(&store).expect("store readable"),
-        "1,Write release notes,0,2\n2,\"Ship \"\"v1\"\", carefully\",1,3\n3,Buy milk,0,1"
+        run_program(&first_exe, &invalid_env_dir, Some(&invalid_env), &["list"]).stdout,
+        b"Could not read TASK_MANAGER_FILE.\n"
     );
-    run_command(
-        &first_exe,
-        &temp.path,
-        &["done", "2"],
-        "Task 2 is already done.\n",
-    );
-    run_command(
-        &first_exe,
-        &temp.path,
-        &["search", "milk"],
-        "#3 [ ] P1 Buy milk\n1 match(es).\n",
-    );
-    run_command(
-        &first_exe,
-        &temp.path,
-        &["search", "Ship"],
-        "#2 [x] P3 Ship \"v1\", carefully\n1 match(es).\n",
-    );
-    run_command(&first_exe, &temp.path, &["search", "zzz"], "0 match(es).\n");
+    assert!(!invalid_env_dir.join("tasks.csv").exists());
 
-    let stats = concat!(
-        "Tasks: 3 total, 2 open, 1 done\n",
-        "P1: 1\n",
-        "P2: 1\n",
-        "P3: 1\n",
-        "Unique titles: 3\n",
-        "Priority key sum: 6\n",
-        "Highest priority: 3\n"
-    );
-    run_command(&first_exe, &temp.path, &["stats"], stats);
-    run_command(&second_exe, &temp.path, &["stats"], stats);
+    if permission_failure_is_enforced(&temp.path.join("readonly-probe")) {
+        let readonly_dir = temp.path.join("readonly");
+        fs::create_dir_all(&readonly_dir).unwrap();
+        let store = readonly_dir.join("雪 tasks.csv");
+        run_command(
+            &first_exe,
+            &readonly_dir,
+            shared,
+            &["add", "Keep me", "2"],
+            "Added task 1.\n",
+        );
+        let permissions = make_readonly(&store);
+        let output = run_program(&first_exe, &readonly_dir, shared, &["remove", "1"]);
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            "Cannot access the task file.\n"
+        );
+        assert_eq!(fs::read_to_string(&store).unwrap(), "1,Keep me,0,2");
+        restore_permissions(&store, permissions);
+    }
 
-    run_command(
-        &first_exe,
-        &temp.path,
-        &["remove", "1"],
-        "Removed task 1: Write release notes\n",
-    );
-    run_command(
-        &first_exe,
-        &temp.path,
-        &["list"],
-        concat!(
-            "#2 [x] P3 Ship \"v1\", carefully\n",
-            "#3 [ ] P1 Buy milk\n",
-            "1 open, 1 done\n"
-        ),
-    );
-    run_command(
-        &first_exe,
-        &temp.path,
-        &["remove", "99"],
-        "Task 99 not found.\n",
-    );
-    run_command(
-        &first_exe,
-        &temp.path,
-        &["unknown"],
-        "Usage: task add TITLE PRIORITY | list | done ID | remove ID | search TEXT | stats\n",
-    );
-    run_command(
-        &first_exe,
-        &temp.path,
-        &[],
-        "Usage: task add TITLE PRIORITY | list | done ID | remove ID | search TEXT | stats\n",
-    );
-
-    fs::write(&store, "bad").expect("corrupt store writes");
-    run_command(
-        &first_exe,
-        &temp.path,
-        &["list"],
-        "Invalid saved task file.\n",
-    );
-    assert_eq!(fs::read_to_string(&store).expect("store readable"), "bad");
-
+    let run_dir = temp.path.join("yom-run");
+    fs::create_dir_all(&run_dir).unwrap();
+    fs::write(run_dir.join("雪 tasks.csv"), "bad").unwrap();
     let run = Command::new(yom)
-        .current_dir(&temp.path)
+        .current_dir(&run_dir)
         .env("TASK_MANAGER_FILE", "雪 tasks.csv")
         .args(["run"])
         .arg(&main)

@@ -32,12 +32,14 @@ task search TEXT
 task stats
 ```
 
-`TITLE` must be non-empty after trimming and cannot contain a newline.
-`PRIORITY` is an integer from 1 (low) to 3 (high). Commands print recoverable
-messages for invalid input and exit with status 0.
+`TITLE` must be non-empty after trimming and cannot contain an LF newline;
+Yom source string literals cannot spell CR directly, and the line format is
+LF-separated. `PRIORITY` is an integer from 1 (low) to 3 (high). `search`
+trims its query and matches titles case-sensitively. Commands print
+recoverable messages for invalid input and exit with status 0.
 
-Tasks are stored one CSV record per line in `tasks.csv` in the working
-directory, or in the file named by `TASK_MANAGER_FILE`:
+Tasks are stored one CSV record per LF-separated line in `tasks.csv` in the
+working directory, or in the file named by `TASK_MANAGER_FILE`:
 
 ```text
 1,Write release notes,0,2
@@ -46,9 +48,18 @@ directory, or in the file named by `TASK_MANAGER_FILE`:
 ```
 
 The title is quoted by `std.csv.quote_field`; commas and double quotes round
-trip exactly. The status is `0` for open and `1` for done. The app validates
-the whole file before changing it and reports `Invalid saved task file.` for
-malformed content without overwriting the file.
+trip exactly, while embedded newlines are rejected on add and the line format
+is LF-only. The status is `0` for open and `1` for done. Task IDs must be
+between 1 and 9223372036854775806; adding beyond that range reports `Task ID
+limit reached.` without changing the file. The app validates the whole file
+before changing it, including duplicate IDs and malformed CSV records, and
+reports `Invalid saved task file.` for malformed content without overwriting
+the file. File access/encoding failures report their specific file error, and
+`remove` prints its success message only after the updated file was written.
+An unset `TASK_MANAGER_FILE` uses `tasks.csv`; an empty value is treated as a
+path and reports `Invalid task file path.`, while an unreadable native
+environment value reports `Could not read TASK_MANAGER_FILE.` without touching
+any file. Listing a missing file reports no tasks and does not create it.
 
 ## Example session
 

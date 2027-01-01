@@ -14,16 +14,16 @@ fn arg_at(args: Arguments, index: int) -> string:
         case Option.None:
             return ""
 
-fn task_file_path() -> string:
+fn task_file_path() -> Result[string, string]:
     match env.get("TASK_MANAGER_FILE"):
         case Result.Ok(found):
             match found:
                 case Option.Some(path):
-                    return path
+                    return Result.Ok(path)
                 case Option.None:
-                    return "tasks.csv"
+                    return Result.Ok("tasks.csv")
         case Result.Err(error):
-            return "tasks.csv"
+            return Result.Err("Could not read TASK_MANAGER_FILE.")
 
 fn parse_id(text: string) -> Result[int, string]:
     match convert.parse_int(text):
@@ -51,14 +51,17 @@ fn check_title(title: string) -> Result[void, string]:
     return Result.Ok()
 
 fn load_into(path: string, mut tasks: List[task_core.Task]) -> Result[void, string]:
+    var seen_ids: Set[int] = Set[int]()
     match fs.read_text(path):
         case Result.Ok(text):
             if not string.is_empty(text):
                 let records = string.count(text, "\n") + 1
-                for index in 0..records:
+                for index in 0 .. records:
                     match string.split_at(text, "\n", index):
                         case Option.Some(record):
                             let task = task_core.decode_task(record)?
+                            if not seen_ids.insert(task.id):
+                                return Result.Err("Invalid saved task file.")
                             tasks.push(move task)
                         case Option.None:
                             return Result.Err("Invalid saved task file.")
@@ -110,7 +113,7 @@ fn add_task(path: string, title: string, priority_text: string) -> Result[void, 
     let priority = parse_priority(priority_text)?
     var tasks: List[task_core.Task] = List()
     load_into(path, mut tasks)?
-    let id = task_core.next_task_id(tasks)
+    let id = task_core.next_task_id(tasks)?
     let owned_title = clone(title)
     let task = task_core.make_task(id, move owned_title, priority, false)
     tasks.push(move task)
@@ -161,8 +164,8 @@ fn remove_task(path: string, id_text: string) -> Result[void, string]:
         return Result.Err("Task " + to_string(id) + " not found.")
     match tasks.remove_at(index):
         case Option.Some(removed):
-            print("Removed task " + to_string(removed.id) + ": " + removed.title)
             save_tasks(path, tasks)?
+            print("Removed task " + to_string(removed.id) + ": " + removed.title)
         case Option.None:
             return Result.Err("Task " + to_string(id) + " not found.")
     return Result.Ok()
@@ -205,7 +208,7 @@ fn stats_tasks(path: string) -> Result[void, string]:
         let key = clone(task.title)
         if unique_titles.insert(move key):
             unique_count += 1
-    for priority in 1..4:
+    for priority in 1 .. 4:
         match counts.get_copy(priority):
             case Option.Some(count):
                 print("P" + to_string(priority) + ": " + to_string(count))
@@ -261,9 +264,13 @@ fn execute(args: Arguments, path: string) -> Result[void, string]:
 fn main():
     match env.args():
         case Result.Ok(args):
-            match execute(args, task_file_path()):
-                case Result.Ok():
-                    let finished = 0
+            match task_file_path():
+                case Result.Ok(path):
+                    match execute(args, path):
+                        case Result.Ok():
+                            let finished = 0
+                        case Result.Err(error):
+                            print(error)
                 case Result.Err(error):
                     print(error)
         case Result.Err(error):
@@ -291,8 +298,21 @@ test "generic priority and collections":
     let second_title = "Second"
     let second = task_core.make_task(4, move second_title, 3, true)
     tasks.push(move second)
-    assert task_core.next_task_id(tasks) == 5
+    match task_core.next_task_id(tasks):
+        case Result.Ok(id):
+            assert id == 5
+        case Result.Err(error):
+            assert false
     assert task_core.completed_count(tasks) == 1
     assert task_core.highest_priority(tasks) == 3
     assert task_core.task_index(tasks, 4) == 1
     assert task_core.task_index(tasks, 9) == -1
+    var near_limit: List[task_core.Task] = List()
+    let near_title = "Near limit"
+    let near_task = task_core.make_task(9223372036854775806, move near_title, 1, false)
+    near_limit.push(move near_task)
+    match task_core.next_task_id(near_limit):
+        case Result.Ok(id):
+            assert false
+        case Result.Err(error):
+            assert error == "Task ID limit reached."

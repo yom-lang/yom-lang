@@ -8,6 +8,7 @@ pub struct Task:
     done: bool
     priority: int
     invariant self.id > 0
+    invariant self.id < 9223372036854775807
     invariant self.priority >= 1
     invariant self.priority <= 3
     pub fn complete(mut self):
@@ -30,6 +31,7 @@ impl Display for Task:
 
 pub fn make_task(id: int, take title: string, priority: int, done: bool) -> Task:
     requires id > 0
+    requires id < 9223372036854775807
     requires priority >= 1
     requires priority <= 3
     return Task { id: id, title: title, done: done, priority: priority }
@@ -37,13 +39,19 @@ pub fn make_task(id: int, take title: string, priority: int, done: bool) -> Task
 pub fn format_task(task: Task) -> string:
     return to_string(task)
 
-pub fn next_task_id(tasks: List[Task]) -> int:
-    ensures result > 0
-    var next = 1
+pub fn max_task_id(tasks: List[Task]) -> int:
+    ensures result >= 0
+    var highest = 0
     for task in tasks:
-        if task.id >= next:
-            next = task.id + 1
-    return next
+        if task.id > highest:
+            highest = task.id
+    return highest
+
+pub fn next_task_id(tasks: List[Task]) -> Result[int, string]:
+    let highest = max_task_id(tasks)
+    if highest >= 9223372036854775806:
+        return Result.Err("Task ID limit reached.")
+    return Result.Ok(highest + 1)
 
 pub fn task_index(tasks: List[Task], id: int) -> int:
     ensures result >= -1
@@ -111,6 +119,6 @@ pub fn decode_task(record: string) -> Result[Task, string]:
     else if flag != "0":
         return Result.Err("Invalid saved task file.")
     let priority = parse_int_field(record, 3)?
-    if id < 1 or priority < 1 or priority > 3:
+    if id < 1 or id >= 9223372036854775807 or priority < 1 or priority > 3:
         return Result.Err("Invalid saved task file.")
     return Result.Ok(make_task(id, move title, priority, done))

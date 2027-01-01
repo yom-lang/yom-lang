@@ -2103,6 +2103,25 @@ mod task_manager_acceptance_tests {
     use std::ffi::OsString;
     use yom_mir::{ExecutionOutcome, Interpreter};
 
+    mod task_manager_fixture {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/task_manager.rs"
+        ));
+    }
+
+    #[cfg(unix)]
+    fn invalid_env_value() -> OsString {
+        use std::os::unix::ffi::OsStringExt;
+        OsString::from_vec(vec![0xff])
+    }
+
+    #[cfg(windows)]
+    fn invalid_env_value() -> OsString {
+        use std::os::windows::ffi::OsStringExt;
+        OsString::from_wide(&[0xd800])
+    }
+
     #[test]
     fn task_manager_application_runs_in_interpreter() {
         let main =
@@ -2119,20 +2138,21 @@ mod task_manager_acceptance_tests {
         );
         let verified = analysis.verified.expect("verified MIR");
         let root = std::env::temp_dir().join(format!(
-            "yom-task-manager-interpreter-{}",
-            std::process::id()
+            "yom-task-manager-interpreter-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let store = root.join("雪 tasks.csv");
-        let environment = [(
-            OsString::from("TASK_MANAGER_FILE"),
-            store.as_os_str().to_owned(),
-        )];
-        let run = |args: &[&str]| {
+
+        let run_with_environment = |args: &[&str], environment: &[(OsString, OsString)]| {
             let arguments: Vec<OsString> = args.iter().map(OsString::from).collect();
             let result =
-                Interpreter::new().run_main_with_environment(&verified, &arguments, &environment);
+                Interpreter::new().run_main_with_environment(&verified, &arguments, environment);
             assert_eq!(
                 result.outcome,
                 ExecutionOutcome::Exited { code: 0 },
@@ -2142,61 +2162,45 @@ mod task_manager_acceptance_tests {
             result.stdout
         };
 
-        assert_eq!(run(&["list"]), "No tasks.\n0 open, 0 done\n");
-        assert!(!store.exists());
-        assert_eq!(run(&["add", "Write release notes", "2"]), "Added task 1.\n");
-        assert_eq!(
-            run(&["add", "Ship \"v1\", carefully", "3"]),
-            "Added task 2.\n"
+        let environment = [(
+            OsString::from("TASK_MANAGER_FILE"),
+            store.as_os_str().to_owned(),
+        )];
+        task_manager_fixture::run_task_manager_scenario(
+            |args| run_with_environment(args, &environment),
+            &store,
         );
-        assert_eq!(run(&["add", "Buy milk", "1"]), "Added task 3.\n");
+
+        let empty_environment = [(OsString::from("TASK_MANAGER_FILE"), OsString::new())];
         assert_eq!(
-            fs::read_to_string(&store).unwrap(),
-            "1,Write release notes,0,2\n2,\"Ship \"\"v1\"\", carefully\",0,3\n3,Buy milk,0,1"
+            run_with_environment(&["list"], &empty_environment),
+            "Invalid task file path.\n"
         );
-        assert_eq!(run(&["done", "2"]), "Completed task 2.\n");
+        let invalid_environment = [(OsString::from("TASK_MANAGER_FILE"), invalid_env_value())];
         assert_eq!(
-            run(&["list"]),
-            concat!(
-                "#1 [ ] P2 Write release notes\n",
-                "#2 [x] P3 Ship \"v1\", carefully\n",
-                "#3 [ ] P1 Buy milk\n",
-                "2 open, 1 done\n"
-            )
+            run_with_environment(&["list"], &invalid_environment),
+            "Could not read TASK_MANAGER_FILE.\n"
         );
-        assert_eq!(
-            run(&["stats"]),
-            concat!(
-                "Tasks: 3 total, 2 open, 1 done\n",
-                "P1: 1\n",
-                "P2: 1\n",
-                "P3: 1\n",
-                "Unique titles: 3\n",
-                "Priority key sum: 6\n",
-                "Highest priority: 3\n"
-            )
-        );
-        assert_eq!(
-            run(&["search", "Ship"]),
-            "#2 [x] P3 Ship \"v1\", carefully\n1 match(es).\n"
-        );
-        assert_eq!(
-            run(&["remove", "1"]),
-            "Removed task 1: Write release notes\n"
-        );
-        assert_eq!(run(&["done", "99"]), "Task 99 not found.\n");
-        assert_eq!(
-            run(&["list"]),
-            concat!(
-                "#2 [x] P3 Ship \"v1\", carefully\n",
-                "#3 [ ] P1 Buy milk\n",
-                "1 open, 1 done\n"
-            )
-        );
-        assert_eq!(
-            run(&["unknown"]),
-            "Usage: task add TITLE PRIORITY | list | done ID | remove ID | search TEXT | stats\n"
-        );
+
+        if task_manager_fixture::permission_failure_is_enforced(&root.join("readonly-probe")) {
+            let readonly_store = root.join("readonly tasks.csv");
+            fs::write(&readonly_store, "1,Keep me,0,2").unwrap();
+            let permissions = task_manager_fixture::make_readonly(&readonly_store);
+            let readonly_environment = [(
+                OsString::from("TASK_MANAGER_FILE"),
+                readonly_store.as_os_str().to_owned(),
+            )];
+            assert_eq!(
+                run_with_environment(&["remove", "1"], &readonly_environment),
+                "Cannot access the task file.\n"
+            );
+            assert_eq!(
+                fs::read_to_string(&readonly_store).unwrap(),
+                "1,Keep me,0,2"
+            );
+            task_manager_fixture::restore_permissions(&readonly_store, permissions);
+        }
+
         let _ = fs::remove_dir_all(root);
     }
 }
