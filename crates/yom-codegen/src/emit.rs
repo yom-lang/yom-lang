@@ -985,6 +985,67 @@ impl<'a> CodegenContext<'a> {
                 };
                 store_local(builder, *dest, slots, cloned)
             }
+            InstructionKind::Convert { source, destination, mode, operand, dest } => {
+                let input = self.emit_operand(
+                    builder, &Operand::Local(*operand), Type::Primitive(*source), function, slots,
+                )?;
+                let signed = source.is_signed_integer();
+                let wide = to_i64(builder, input, signed);
+                let machine = machine_type_for_target(self.target, Type::Primitive(*destination))
+                    .ok_or_else(|| CodegenError::Unsupported("invalid conversion type".into()))?;
+                let convert = |builder: &mut FunctionBuilder| {
+                    if machine == types::I64 {
+                        wide
+                    } else {
+                        builder.ins().ireduce(machine, wide)
+                    }
+                };
+                if *mode == yom_types::ConversionMode::Total {
+                    let value = convert(builder);
+                    return store_local(builder, *dest, slots, value);
+                }
+
+                // Compare in the original sign domain. Only materialize limits
+                // strictly inside the source interval, so they fit that domain.
+                let (lo, hi) = source.integer_range().expect("verified source");
+                let (min, max) = destination.integer_range().expect("verified destination");
+                let mut valid = builder.ins().iconst(types::I8, 1);
+                if lo < min {
+                    valid = builder.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, wide, min as i64);
+                }
+                if hi > max {
+                    let cc = if signed {
+                        IntCC::SignedLessThanOrEqual
+                    } else {
+                        IntCC::UnsignedLessThanOrEqual
+                    };
+                    let limit = builder.ins().iconst(types::I64, max as i64);
+                    let upper = builder.ins().icmp(cc, wide, limit);
+                    valid = builder.ins().band(valid, upper);
+                }
+                let shell = mir_enum_for_type(self.mir, local_type(function, *dest)?, "conversion")?;
+                let layout = shell.layout;
+                let ok_offset = shell.variants[0].payload[0].offset;
+                let err = &shell.variants[1].payload[0];
+                let err_offset = err.offset;
+                let error_layout = mir_enum_for_type(self.mir, err.ty, "conversion error")?.layout;
+                let ok = builder.create_block();
+                let fail = builder.create_block();
+                let join = builder.create_block();
+                builder.ins().brif(valid, ok, &[], fail, &[]);
+                builder.switch_to_block(ok);
+                let value = convert(builder);
+                let result = self.emit_result_with_payload(builder, layout, 0, ok_offset, value, span)?;
+                store_local(builder, *dest, slots, result)?;
+                builder.ins().jump(join, &[]);
+                builder.switch_to_block(fail);
+                let error = self.emit_tagged_shell(builder, error_layout, 0, span)?;
+                let result = self.emit_result_with_payload(builder, layout, 1, err_offset, error, span)?;
+                store_local(builder, *dest, slots, result)?;
+                builder.ins().jump(join, &[]);
+                builder.switch_to_block(join);
+                Ok(())
+            }
             InstructionKind::Unary { dest, op, operand } => {
                 let ty = local_type(function, *dest)?;
                 let value = self.emit_operand(builder, operand, ty, function, slots)?;
@@ -1901,6 +1962,7 @@ impl<'a> CodegenContext<'a> {
                 );
                 Ok(())
             }
+            CallTarget::Convert(_) => Err(CodegenError::Unsupported("unlowered conversion".into())),
             CallTarget::Clone => {
                 let Some(arg) = args.first() else {
                     return Err(CodegenError::Unsupported(
@@ -8006,6 +8068,7 @@ fn collect_string_literals(mir: &MirModule) -> Vec<String> {
                         push_operand_string(value, &mut seen, &mut strings);
                     }
                     InstructionKind::Move { .. }
+                    | InstructionKind::Convert { .. }
                     | InstructionKind::Drop { .. }
                     | InstructionKind::Borrow { .. }
                     | InstructionKind::BorrowMut { .. }

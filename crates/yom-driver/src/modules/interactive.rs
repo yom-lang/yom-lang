@@ -31,6 +31,9 @@ use yom_resolve::{
 use yom_source::{SourceMap, SourceSpan};
 use yom_types::{CanonicalType, Layout, Primitive, Type, check_module};
 
+#[cfg(test)]
+mod conversion_matrix;
+
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn fixtures_dir() -> PathBuf {
@@ -167,7 +170,7 @@ fn assert_both_backends(
         ExecutionOutcome::Exited { code: 0 },
         "{label}: interpreter outcome"
     );
-    assert_eq!(interpreted.stdout, expected, "{label}: interpreter stdout");
+    assert_lines(label, "interpreter", &interpreted.stdout, expected);
     let output = native.run_with_input(input);
     assert_eq!(
         output.status.code(),
@@ -180,11 +183,15 @@ fn assert_both_backends(
         "",
         "{label}: native stderr"
     );
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
-        expected,
-        "{label}: native stdout"
-    );
+    assert_lines(label, "native", std::str::from_utf8(&output.stdout).unwrap(), expected);
+}
+
+fn assert_lines(label: &str, backend: &str, actual: &str, expected: &str) {
+    let mut lines = actual.split_inclusive('\n');
+    for (index, line) in expected.split_inclusive('\n').enumerate() {
+        assert_eq!(lines.next(), Some(line), "{label}: {backend} output index {index}");
+    }
+    assert_eq!(lines.next(), None, "{label}: {backend} extra output");
 }
 
 #[test]
@@ -1290,16 +1297,16 @@ fn merge_allocates_fresh_ids_for_missing_synthetic_keys() {
                         result_local,
                         CanonicalType::Result(
                             Box::new(CanonicalType::Primitive(Primitive::Int)),
-                            Box::new(CanonicalType::InputError),
+                            Box::new(CanonicalType::Nominal(yom_types::CompilerNominal::InputError)),
                         ),
                     ),
-                    (input_local, CanonicalType::InputError),
+                    (input_local, CanonicalType::Nominal(yom_types::CompilerNominal::InputError)),
                 ],
             ),
             bundled(
                 vec!["std".to_owned(), "convert".to_owned()],
                 empty_module(vec![unit_variants(SymbolId::from_index(70))]),
-                vec![(SymbolId::from_index(70), CanonicalType::InputError)],
+                vec![(SymbolId::from_index(70), CanonicalType::Nominal(yom_types::CompilerNominal::InputError))],
             ),
         ],
         &std::collections::HashMap::new(),

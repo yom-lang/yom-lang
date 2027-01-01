@@ -3633,6 +3633,43 @@ impl<'a, 'i> Runner<'a, 'i> {
             } => {
                 self.exec_iter_write_back(locals, *value, *root, *slot, *source, span)?;
             }
+            InstructionKind::Convert { destination, mode, operand, dest, .. } => {
+                let value = match self.read_operand(locals, &Operand::Local(*operand))? {
+                    Value::Int(n) => i128::from(n),
+                    Value::Uint(n) => i128::from(n),
+                    _ => return Err(RunError::Internal("noninteger conversion operand".into())),
+                };
+                let (min, max) = destination.integer_range()
+                    .ok_or_else(|| RunError::Internal("noninteger destination".into()))?;
+                let converted = (min..=max).contains(&value).then(|| {
+                    if destination.is_signed_integer() {
+                        Value::Int(value as i64)
+                    } else {
+                        Value::Uint(value as u64)
+                    }
+                });
+                let result = if *mode == yom_types::ConversionMode::Total {
+                    converted.ok_or_else(|| RunError::Internal("invalid total conversion".into()))?
+                } else {
+                    let Type::Enum(ty) = function.locals[dest.index()].ty else {
+                        return Err(RunError::Internal("missing conversion result".into()));
+                    };
+                    let (variant_index, payload) = if let Some(n) = converted {
+                        (0, n)
+                    } else {
+                        let shell = self.module.enums.iter().find(|e| e.symbol == ty)
+                            .ok_or_else(|| RunError::Internal("missing result shell".into()))?;
+                        let Type::Enum(error) = shell.variants[1].payload[0].ty else {
+                            return Err(RunError::Internal("missing conversion error".into()));
+                        };
+                        let id = self.allocate(HeapObject::Enum { variant_index: 0, fields: vec![] });
+                        (1, Value::Enum { id, ty: error })
+                    };
+                    let id = self.allocate(HeapObject::Enum { variant_index, fields: vec![payload] });
+                    Value::Enum { id, ty }
+                };
+                Self::write_local(locals, *dest, result)?;
+            }
             InstructionKind::Unary { dest, op, operand } => {
                 let value = self.read_operand(locals, operand)?;
                 let dest_ty = function
@@ -3739,6 +3776,9 @@ impl<'a, 'i> Runner<'a, 'i> {
                     CallTarget::AssertEqInt | CallTarget::AssertNeInt => {
                         let not_equal = matches!(*target, CallTarget::AssertNeInt);
                         self.exec_testing_assertion(&values, span, not_equal)?;
+                    }
+                    CallTarget::Convert(_) => {
+                        return Err(RunError::Internal("unlowered conversion".into()));
                     }
                     CallTarget::Clone => {
                         // Clone is emitted as InstructionKind::Clone by the

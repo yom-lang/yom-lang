@@ -27,7 +27,7 @@ use yom_source::{SourceError, SourceFile, SourceId, SourceMap, SourceSpan};
 
 use crate::editor::project::ProjectSnapshots;
 use yom_types::{
-    ArrayElement, CanonicalType, EnvOp, ExternalFunctionInfo, HANDLE_LAYOUT, INPUT_ERROR_VARIANTS,
+    ArrayElement, CanonicalType, EnvOp, ExternalFunctionInfo, HANDLE_LAYOUT,
     Primitive, Type, align_up, slot_layout,
 };
 
@@ -2459,6 +2459,7 @@ impl CollectionBindings {
     pub(crate) fn checked(info: &yom_types::TypeInfo) -> Self {
         let mut aggregates = yom_mir::AggregateRow::from_checked(info);
         aggregates.extend(yom_mir::AggregateRow::from_results(info));
+        aggregates.extend(yom_mir::AggregateRow::from_conversions(info));
         Self {
             aggregates,
             signatures: yom_mir::SignatureRow::from_checked(info),
@@ -2705,7 +2706,7 @@ fn canonical_copyable(canonical: &CanonicalType) -> bool {
             primitive,
             Primitive::String | Primitive::Buffer | Primitive::Void
         ),
-        CanonicalType::InputError | CanonicalType::Os(_) | CanonicalType::JsonError => true,
+        CanonicalType::Nominal(_) | CanonicalType::Os(_) | CanonicalType::JsonError => true,
         CanonicalType::Arguments
         | CanonicalType::Child
         | CanonicalType::ProcessOutput
@@ -2744,7 +2745,7 @@ fn merged_type_for_canonical(
         CanonicalType::ProcessOutput => Type::ProcessOutput,
         CanonicalType::Child => Type::Child,
         CanonicalType::JsonValue => Type::JsonValue,
-        CanonicalType::InputError
+        CanonicalType::Nominal(_)
         | CanonicalType::Os(_)
         | CanonicalType::JsonError
         | CanonicalType::Option(_)
@@ -2833,7 +2834,8 @@ fn build_canonical_enum(
 ) -> HirEnum {
     use yom_hir::{HirEnumField, HirEnumVariant};
     let variants: Vec<(&'static str, u32, Vec<CanonicalType>)> = match canonical {
-        CanonicalType::InputError => INPUT_ERROR_VARIANTS
+        CanonicalType::Nominal(kind) => kind
+            .variants()
             .iter()
             .enumerate()
             .map(|(tag, name)| (*name, tag as u32, Vec::new()))
@@ -2946,6 +2948,10 @@ fn remap_template(block: &mut yom_hir::TemplateBlock, map: &dyn Fn(SymbolId) -> 
     fn remap_value(value: &mut TemplateValue, map: &dyn Fn(SymbolId) -> SymbolId) {
         match value {
             TemplateValue::Fixed(expr) => remap_expr(expr, map),
+            TemplateValue::Convert(_, _, ty, operand) => {
+                remap_type(ty, map);
+                remap_value(operand, map);
+            }
             TemplateValue::Struct(_, fields) => {
                 for (_, value) in fields {
                     remap_value(value, map);

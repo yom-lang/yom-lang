@@ -516,6 +516,18 @@ impl Lowerer<'_> {
                 Box::new(self.template_value(inner, request)?),
             ));
         }
+        if let Some(row) = self.type_info.conversion(expr.span)
+            && let ExprKind::Call { args, .. } = &expr.kind
+        {
+            let ty = self.type_info.expr_type(expr.span)
+                .ok_or_else(|| self.internal(expr.span, "missing conversion type"))?;
+            return Ok(crate::TemplateValue::Convert(
+                expr.span,
+                row,
+                ty,
+                Box::new(self.template_value(&args[0], request)?),
+            ));
+        }
         if let Some(symbol) = request.constructor(expr.span) {
             let (callee, args) = match &expr.kind {
                 ExprKind::Call { callee, args, .. } => (callee.as_ref(), args.as_slice()),
@@ -1016,6 +1028,7 @@ impl Lowerer<'_> {
                 // specialization by name prefix.
                 let name_matches = |info_name: &str| match ident.name.as_str() {
                     "InputError" => info_name == "InputError",
+                    "ConversionError" => info_name == "ConversionError",
                     "JsonError" => info_name == "JsonError",
                     "Option" => info_name.starts_with("Option["),
                     "Result" => info_name.starts_with("Result["),
@@ -1756,7 +1769,12 @@ impl Lowerer<'_> {
                 right: Box::new(self.lower_expr(right)?),
             },
             ExprKind::Call { callee, args, .. } => {
-                if let Some(call) = self.type_info.collection_call(expr.span).cloned() {
+                if let Some(row) = self.type_info.conversion(expr.span) {
+                    HirExprKind::Call {
+                        target: CallTarget::Convert(row),
+                        args: vec![self.lower_expr(&args[0])?],
+                    }
+                } else if let Some(call) = self.type_info.collection_call(expr.span).cloned() {
                     let mut lowered_args = Vec::new();
                     if call.op != CollectionOp::New {
                         if let ExprKind::Member { object, .. } = &callee.kind {

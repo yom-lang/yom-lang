@@ -2,6 +2,7 @@
 
 mod collections;
 mod contracts;
+mod conversions;
 mod generics;
 mod protocols;
 mod traits;
@@ -256,6 +257,41 @@ fn json_error_variant_arity(variant: &str) -> Option<usize> {
         .map(|tag| json_error_variant_payload(tag).len())
 }
 
+/// Compiler-defined unit enums, distinguished by origin, not layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CompilerNominal {
+    /// Input operations (ADR-020).
+    InputError,
+    /// Checked integer conversions (ADR-043).
+    ConversionError,
+}
+
+impl CompilerNominal {
+    fn lookup(name: &str) -> Option<Self> {
+        match name {
+            "InputError" => Some(Self::InputError),
+            "ConversionError" => Some(Self::ConversionError),
+            _ => None,
+        }
+    }
+
+    /// Source name for diagnostics.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::InputError => "InputError",
+            Self::ConversionError => "ConversionError",
+        }
+    }
+
+    /// Unit variants in discriminant order.
+    pub fn variants(self) -> &'static [&'static str] {
+        match self {
+            Self::InputError => &INPUT_ERROR_VARIANTS,
+            Self::ConversionError => &["OutOfRange"],
+        }
+    }
+}
+
 /// A symbol-independent canonical type descriptor (ADR-020, P3.23):
 /// the semantic identity of a compiler-known type, used to carry a
 /// bundled module's exported signature into its importer without ever
@@ -265,8 +301,8 @@ fn json_error_variant_arity(variant: &str) -> Option<usize> {
 pub enum CanonicalType {
     /// A primitive type (including `void` as a `Result` success).
     Primitive(Primitive),
-    /// The compiler-provided `InputError` unit enum (no payloads).
-    InputError,
+    /// A compiler-provided unit enum.
+    Nominal(CompilerNominal),
     /// One of the four compiler-provided OS enums (ADR-029).
     Os(OsEnum),
     /// The sealed `Arguments` owned handle (ADR-029).
@@ -293,7 +329,7 @@ impl CanonicalType {
     pub fn display_name(&self) -> String {
         match self {
             Self::Primitive(primitive) => primitive.name().to_owned(),
-            Self::InputError => "InputError".to_owned(),
+            Self::Nominal(kind) => kind.name().to_owned(),
             Self::Os(os) => os.name().to_owned(),
             Self::Arguments => "Arguments".to_owned(),
             Self::ProcessOutput => "ProcessOutput".to_owned(),
@@ -983,7 +1019,7 @@ impl EnvOp {
 /// sealed owner, compiler enum, or protocol trait.
 pub fn is_reserved_type_name(name: &str) -> bool {
     name == "Self"
-        || name == "InputError"
+        || CompilerNominal::lookup(name).is_some()
         || name == "JsonError"
         || os_enum_from_name(name).is_some()
         || is_reserved_sealed_type(name)
@@ -1082,7 +1118,7 @@ pub struct EnumInfo {
 enum BuiltinEnum {
     Option(Type),
     Result(Type, Type),
-    InputError,
+    Nominal(CompilerNominal),
     Os(OsEnum),
     JsonError,
 }
@@ -1132,6 +1168,7 @@ pub struct TypeInfo {
     /// Symbol -> constructor and index into `enums`, retained at both exits.
     builtin_enums: HashMap<SymbolId, (BuiltinEnum, usize)>,
     collection_calls: Vec<(SourceSpan, CollectionCallInfo)>,
+    conversions: HashMap<SourceSpan, crate::IntegerConversion>,
     for_sources: Vec<(SourceSpan, ForSourceInfo)>,
     effective_contracts: HashMap<SymbolId, EffectiveContracts>,
     method_targets: Vec<(SourceSpan, SymbolId)>,
@@ -1747,9 +1784,8 @@ struct TypeChecker<'a, 'm> {
     /// specialization symbol. Order matters: `Result[int, string]`
     /// and `Result[string, int]` are distinct specializations.
     result_intern: HashMap<(Type, Type), SymbolId>,
-    /// The one compiler-provided `InputError` enum symbol (ADR-020),
-    /// interned on demand like the specializations above.
-    input_error_symbol: Option<SymbolId>,
+    /// One symbol per compiler-defined unit enum, interned on demand.
+    nominal_symbols: HashMap<CompilerNominal, SymbolId>,
     /// The compiler-provided OS enum symbols (ADR-029), each interned
     /// on demand like `InputError` above; at most one symbol per
     /// [`OsEnum`] identity in this checker.
@@ -1882,7 +1918,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             synthetic_enum_payloads: HashMap::new(),
             option_intern: HashMap::new(),
             result_intern: HashMap::new(),
-            input_error_symbol: None,
+            nominal_symbols: HashMap::new(),
             os_enum_symbols: HashMap::new(),
             json_error_symbol: None,
             collection_intern: HashMap::new(),
@@ -2085,7 +2121,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         // (ADR-029/ADR-030): existing programs declaring such types
         // must rename them.
         if name.name == "Self"
-            || name.name == "InputError"
+            || CompilerNominal::lookup(&name.name).is_some()
             || name.name == "JsonError"
             || os_enum_from_name(&name.name).is_some()
             || is_reserved_sealed_type(&name.name)
@@ -3443,7 +3479,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         // reserved against struct/enum declarations (`E2023` above)
         // before ordinary lookup, so no user type shadows it here.
         // It takes no type arguments.
-        if ty.name.name == "InputError" {
+        if let Some(kind) = CompilerNominal::lookup(&ty.name.name) {
             if let Some(args) = &ty.type_args {
                 for arg in args {
                     let _ = self.resolve_type_with(arg, false, bindings);
@@ -3451,8 +3487,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.error(
                     DiagnosticCode::UNKNOWN_TYPE,
                     format!(
-                        "`InputError` does not take type arguments, found {}; \
-                         write `InputError` as the type",
+                        "`{0}` does not take type arguments, found {1}; \
+                         write `{0}` as the type",
+                        kind.name(),
                         args.len()
                     ),
                     ty.span,
@@ -3462,7 +3499,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             return if bindings.validate_only {
                 Self::validation_enum_type()
             } else {
-                self.intern_input_error(ty.span)
+                self.intern_compiler_nominal(kind, ty.span)
             };
         }
         // Compiler-provided OS enums (ADR-029): available in type
@@ -3705,7 +3742,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         }
         if ty.name.name == "Option"
             || ty.name.name == "Result"
-            || ty.name.name == "InputError"
+            || CompilerNominal::lookup(&ty.name.name).is_some()
             || ty.name.name == "JsonError"
             || os_enum_from_name(&ty.name.name).is_some()
         {
@@ -4280,7 +4317,12 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             );
         }
         if !call_spans.is_empty() || !resource_spans.is_empty() {
-            for (span, is_builtin) in call_spans {
+            for (span, is_builtin, conversion) in call_spans {
+                if let Some(call) = conversion
+                    && self.infer_expr(call, None).is_error()
+                {
+                    continue;
+                }
                 // Builtin calls keep their existing wording exactly;
                 // every other rejected call keeps the same phrase and
                 // names the one exception — checked predicate helpers
@@ -4381,13 +4423,15 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     /// that branch. This bounds traversal without unbounded recursion
     /// and diagnoses each distinct call site once per predicate (general
     /// default-cycle diagnostics belong to P2.24).
-    fn collect_contract_calls(
+    fn collect_contract_calls<'e>(
         &self,
-        expr: &Expr,
-        spans: &mut Vec<(SourceSpan, bool)>,
+        expr: &'e Expr,
+        spans: &mut Vec<(SourceSpan, bool, Option<&'e Expr>)>,
         resource_spans: &mut Vec<SourceSpan>,
         visited: &mut HashSet<(SymbolId, usize)>,
-    ) {
+    ) where
+        'm: 'e,
+    {
         match &expr.kind {
             ExprKind::IntLit(_)
             | ExprKind::FloatLit(_)
@@ -4410,7 +4454,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 // construction or any other callee shape — is
                 // collected at the whole call span.
                 if !self.is_checked_predicate_helper_call(callee) {
-                    spans.push((expr.span, self.is_builtin_callee(callee)));
+                    let conversion = self.conversion_family(callee).map(|_| expr);
+                    spans.push((expr.span, self.is_builtin_callee(callee), conversion));
                 }
                 self.collect_contract_calls(callee, spans, resource_spans, visited);
                 for arg in args {
@@ -4473,7 +4518,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 // it at the whole `operand?` span (`E2013`/`E2020` via
                 // the caller's purity code) and still inspect the
                 // operand for calls/defaults it would evaluate.
-                spans.push((expr.span, false));
+                spans.push((expr.span, false, None));
                 self.collect_contract_calls(inner, spans, resource_spans, visited);
             }
         }
@@ -6251,8 +6296,10 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     && self.option_payload(expected).is_some())
                     || (self.is_result_fallback_name(&arm.enum_name)
                         && self.result_pair(expected).is_some())
-                    || (self.is_input_error_fallback_name(&arm.enum_name)
-                        && self.is_input_error_symbol(expected))
+                    || CompilerNominal::lookup(&arm.enum_name.name).is_some_and(|kind| {
+                        self.is_fallback_name(&arm.enum_name, kind.name())
+                            && self.nominal_symbols.get(&kind) == Some(&expected)
+                    })
                     || (self.is_json_error_fallback_name(&arm.enum_name)
                         && self.is_json_error_symbol(expected))
                     || matches!(
@@ -6911,7 +6958,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     && (self.enum_construction_symbol(object).is_some()
                         || self.option_fallback_ident(object).is_some()
                         || self.result_fallback_ident(object).is_some()
-                        || self.input_error_fallback_ident(object).is_some()
+                        || self.nominal_fallback(object).is_some()
                         || self.os_fallback_enum(object).is_some())
                 {
                     for arg in args {
@@ -7650,7 +7697,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                         _ => None,
                     };
                 }
-                if self.input_error_fallback_ident(object).is_some() {
+                if self.nominal_fallback(object).is_some() {
                     return Some(0);
                 }
                 if self.json_error_fallback_ident(object).is_some() {
@@ -7776,8 +7823,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 if self.result_fallback_ident(object).is_some() {
                     return self.infer_result_construction(object, field, &[], expr.span, expected);
                 }
-                if self.input_error_fallback_ident(object).is_some() {
-                    let enum_symbol = match self.intern_input_error(object.span) {
+                if let Some(kind) = self.nominal_fallback(object) {
+                    let enum_symbol = match self.intern_compiler_nominal(kind, object.span) {
                         Type::Enum(symbol) => symbol,
                         _ => return Type::Error,
                     };
@@ -8162,7 +8209,10 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 );
                 None
             }
-            ExprKind::Call { .. } => {
+            ExprKind::Call { callee, .. } => {
+                if self.conversion_family(callee).is_some() && self.infer_expr(expr, None).is_error() {
+                    return None;
+                }
                 self.error(
                     DiagnosticCode::INVALID_OLD_CAPTURE,
                     "calls are not allowed inside `old(...)`",
@@ -8235,11 +8285,12 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     /// as [`Self::option_fallback_ident`]: a lexical binding named
     /// `InputError` (local, parameter, match binding, module function
     /// or import qualifier) wins and is never reinterpreted.
-    fn input_error_fallback_ident<'b>(&self, object: &'b Expr) -> Option<&'b Ident> {
+    fn nominal_fallback(&self, object: &Expr) -> Option<CompilerNominal> {
         let ExprKind::Name(ident) = &object.kind else {
             return None;
         };
-        self.is_input_error_fallback_name(ident).then_some(ident)
+        let kind = CompilerNominal::lookup(&ident.name)?;
+        self.is_fallback_name(ident, kind.name()).then_some(kind)
     }
 
     /// Returns whether `ident` is the fallback `InputError` name
@@ -8250,14 +8301,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         self.is_fallback_name(ident, "InputError")
     }
 
-    /// Returns whether `symbol` is this module's interned `InputError`.
-    fn is_input_error_symbol(&self, symbol: SymbolId) -> bool {
-        self.input_error_symbol == Some(symbol)
-    }
-
     /// Returns the identifier when `object` is exactly the fallback
     /// `JsonError` name (ADR-030), under the same true-absence rule
-    /// as [`Self::input_error_fallback_ident`]: a lexical binding
+    /// as [`Self::nominal_fallback`]: a lexical binding
     /// named `JsonError` (local, parameter, match binding, module
     /// function or import qualifier) wins and is never reinterpreted.
     fn json_error_fallback_ident<'b>(&self, object: &'b Expr) -> Option<&'b Ident> {
@@ -8282,7 +8328,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
 
     /// Returns the OS enum when `object` is exactly a fallback OS
     /// enum name (ADR-029), under the same true-absence rule as
-    /// [`Self::input_error_fallback_ident`]: a lexical binding named
+    /// [`Self::nominal_fallback`]: a lexical binding named
     /// `FileError`/`EnvError`/`ProcessError`/`Termination` (local,
     /// parameter, match binding, module function or import
     /// qualifier) wins and is never reinterpreted.
@@ -8456,7 +8502,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 .struct_by_symbol(symbol)
                 .is_some_and(|info| info.copyable),
             Type::Enum(symbol) => {
-                if self.is_input_error_symbol(symbol)
+                if self.nominal_symbols.values().any(|&id| id == symbol)
                     || self.is_os_enum_symbol(symbol)
                     || self.is_json_error_symbol(symbol)
                 {
@@ -8709,29 +8755,25 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         ty
     }
 
-    /// Interns the one compiler-provided `InputError` unit enum
-    /// (ADR-020, P3.23): variants `EndOfInput`, `Io`, `InvalidText`,
-    /// `LineTooLong`, `InvalidInteger`, `Overflow` in that order with
-    /// tags 0-5 and no payloads, hence Copy. Synthesized on demand
-    /// alongside `Option`/`Result` specialization metadata; there is
-    /// no source declaration anywhere.
-    fn intern_input_error(&mut self, span: SourceSpan) -> Type {
-        if let Some(symbol) = self.input_error_symbol {
+    /// Intern a compiler-defined unit enum with its own nominal identity.
+    fn intern_compiler_nominal(&mut self, kind: CompilerNominal, span: SourceSpan) -> Type {
+        if let Some(&symbol) = self.nominal_symbols.get(&kind) {
             return Type::Enum(symbol);
         }
-        let variants = INPUT_ERROR_VARIANTS
+        let variants = kind
+            .variants()
             .iter()
             .enumerate()
             .map(|(tag, name)| ((*name).to_owned(), tag as u32, Vec::new()))
             .collect();
         let ty = self.intern_builtin_enum(
-            BuiltinEnum::InputError,
-            "InputError".to_owned(),
+            BuiltinEnum::Nominal(kind),
+            kind.name().to_owned(),
             variants,
             span,
         );
         if let Type::Enum(symbol) = ty {
-            self.input_error_symbol = Some(symbol);
+            self.nominal_symbols.insert(kind, symbol);
         }
         ty
     }
@@ -8805,7 +8847,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     fn materialize_canonical(&mut self, canonical: &CanonicalType, span: SourceSpan) -> Type {
         match canonical {
             CanonicalType::Primitive(primitive) => Type::Primitive(*primitive),
-            CanonicalType::InputError => self.intern_input_error(span),
+            CanonicalType::Nominal(kind) => self.intern_compiler_nominal(*kind, span),
             CanonicalType::Os(os) => self.intern_os_enum(*os, span),
             CanonicalType::Arguments => Type::Arguments,
             CanonicalType::ProcessOutput => Type::ProcessOutput,
@@ -9733,6 +9775,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     ident.span,
                 );
             }
+            if self.is_fallback_name(ident, "ConversionError") {
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    "construct `ConversionError.OutOfRange` instead of using the type as a value",
+                    ident.span,
+                );
+            }
             if self.is_input_error_fallback_name(ident) {
                 self.error(
                     DiagnosticCode::INVALID_CALL,
@@ -10305,6 +10354,14 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             }
             ExprKind::Member { object, field } => {
                 self.info.record_expr(callee.span, Type::Error);
+                if let Some(family) = self.conversion_family(callee) {
+                    self.info.record_expr(object.span, Type::Error);
+                    let Some(arg) = self.conversion_argument(args, span, type_args.is_some()) else {
+                        return Type::Error;
+                    };
+                    let source = self.infer_expr(arg, None);
+                    return self.select_conversion(family, source, arg.span, callee.span, span);
+                }
                 // `Enum.Variant(args...)` construction, not a method call.
                 if let Some(enum_symbol) = self.enum_construction_symbol(object) {
                     return self.infer_user_variant(
@@ -10335,8 +10392,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 // ordinary unit-enum construction against the one
                 // synthesized enum, so arity is `E2010` and unknown
                 // variants are `E2022` exactly as for a declared enum.
-                if self.input_error_fallback_ident(object).is_some() {
-                    let enum_symbol = match self.intern_input_error(object.span) {
+                if let Some(kind) = self.nominal_fallback(object) {
+                    let enum_symbol = match self.intern_compiler_nominal(kind, object.span) {
                         Type::Enum(symbol) => symbol,
                         _ => return Type::Error,
                     };
@@ -10652,6 +10709,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     "`Result` alone is not callable or a concrete type; write \
                      `Result[T, E]` as a type or `Result.Ok(...)` / \
                      `Result.Err(...)` as a value",
+                    ident.span,
+                );
+            }
+            if self.is_fallback_name(ident, "ConversionError") {
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    "`ConversionError` alone is not callable",
                     ident.span,
                 );
             }
@@ -11122,7 +11186,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     let _ = self.infer_expr(arg, None);
                 }
                 let success_ty = Type::Primitive(Primitive::String);
-                let error_ty = self.intern_input_error(span);
+                let error_ty = self.intern_compiler_nominal(CompilerNominal::InputError, span);
                 self.intern_result(success_ty, error_ty, span)
             }
             "__byte_at" => {
@@ -11223,8 +11287,8 @@ fn canonical_enum(symbol: SymbolId, types: &TypeInfo) -> Option<CanonicalType> {
                 Box::new(types.canonical_type_of(err)?),
             ))
         }
-        BuiltinEnum::InputError => {
-            valid(&INPUT_ERROR_VARIANTS, &|_| Vec::new()).then_some(CanonicalType::InputError)
+        BuiltinEnum::Nominal(kind) => {
+            valid(kind.variants(), &|_| Vec::new()).then_some(CanonicalType::Nominal(kind))
         }
         BuiltinEnum::JsonError => {
             let shape = valid(&JSON_ERROR_VARIANTS, &json_error_variant_payload);
@@ -11394,8 +11458,8 @@ fn enum_layout_from_payloads(
 
 /// Physical layout of a compiler-provided enum without interning metadata.
 fn compiler_enum_layout(name: &str) -> Option<Result<Layout, String>> {
-    let payloads: Vec<Vec<Type>> = if name == "InputError" {
-        vec![Vec::new(); INPUT_ERROR_VARIANTS.len()]
+    let payloads: Vec<Vec<Type>> = if let Some(kind) = CompilerNominal::lookup(name) {
+        vec![Vec::new(); kind.variants().len()]
     } else if name == "JsonError" {
         (0..JSON_ERROR_VARIANTS.len())
             .map(json_error_variant_payload)
@@ -11619,7 +11683,7 @@ mod canonical_identity {
             "enum Maybe:\n    None\n    Some(int)\n",
             "enum Outcome:\n    Ok(int)\n    Err(string)\n",
             "fn inspect(a: Option[int], b: Result[int, string], c: InputError, ",
-            "d: JsonError, e: Termination) -> int:\n    return 0\n",
+            "d: JsonError, e: Termination, f: ConversionError) -> int:\n    return 0\n",
         );
         let file = yom_source::SourceFile::new(SourceId::from_index(0), "test.yom", source);
         let lexed = yom_lexer::lex(&file);
@@ -11640,6 +11704,7 @@ mod canonical_identity {
             "Option[int]",
             "Result[int, string]",
             "InputError",
+            "ConversionError",
             "JsonError",
             "Termination",
         ] {

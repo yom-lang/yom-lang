@@ -22,7 +22,7 @@ pub use collection::{CollectionCallInfo, CollectionInfo, CollectionKind, Collect
 pub use conversion::{ConversionMode, IntegerConversion};
 
 pub use check::{
-    CanonicalType, EffectiveContractClause, EffectiveContracts, EnumInfo, EnumPayloadFieldInfo,
+    CanonicalType, CompilerNominal, EffectiveContractClause, EffectiveContracts, EnumInfo, EnumPayloadFieldInfo,
     EnumVariantInfo, EnvOp, ExternalFunctionInfo, ForSourceInfo, ForSourceKind, FunctionInfo,
     INPUT_ERROR_VARIANTS, JSON_ERROR_VARIANTS, MethodInfo, OsEnum, ProtocolPrimitiveFunction,
     ProtocolPrimitiveOp, StructFieldInfo, StructInfo, TypeCheckResult, TypeInfo, check_module,

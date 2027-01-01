@@ -387,6 +387,7 @@ struct Resolver {
     /// Placeholder cache keyed by (module symbol, exporter-local symbol):
     /// repeated qualified uses of one export share one placeholder.
     external_placeholders: HashMap<(SymbolId, SymbolId), SymbolId>,
+    conversion_placeholders: HashMap<(SymbolId, u8), SymbolId>,
     /// Lazily created fallback builtin symbols for `len` and
     /// `to_string` (ADR-011). Unlike the older reserved builtins these
     /// names are not predeclared in the module scope: a use resolves
@@ -433,6 +434,7 @@ impl Resolver {
                 .collect(),
             declared_imports: Vec::new(),
             external_placeholders: HashMap::new(),
+            conversion_placeholders: HashMap::new(),
             fallback_builtins: HashMap::new(),
             trusted_ops: Vec::new(),
             trusted_op_symbols: HashMap::new(),
@@ -776,6 +778,22 @@ impl Resolver {
         export: &ModuleExport,
         field: &Ident,
     ) -> SymbolId {
+        if let ModuleExportKind::IntegerConversion { family } = export.kind {
+            let key = (module_symbol, family);
+            if let Some(symbol) = self.conversion_placeholders.get(&key) {
+                return *symbol;
+            }
+            let symbol = self.resolution.symbols_mut().insert(
+                export.name.clone(),
+                SymbolKind::Function,
+                false,
+                Some(field.span),
+                1,
+            );
+            self.conversion_placeholders.insert(key, symbol);
+            self.resolution.record_conversion(symbol, family);
+            return symbol;
+        }
         let key = (module_symbol, export.symbol);
         if let Some(symbol) = self.external_placeholders.get(&key) {
             return *symbol;
@@ -1455,6 +1473,7 @@ impl Resolver {
             None if ident.name == "Option"
                 || ident.name == "Result"
                 || ident.name == "InputError"
+                || ident.name == "ConversionError"
                 || ident.name == "FileError"
                 || ident.name == "EnvError"
                 || ident.name == "ProcessError"

@@ -464,7 +464,7 @@ fn may_apply(
         | InstructionKind::Binary { dest, .. } => {
             may_set(ctx, function, state, *dest, BTreeSet::new())
         }
-        InstructionKind::EnumAlloc { dest, .. } => {
+        InstructionKind::EnumAlloc { dest, .. } | InstructionKind::Convert { dest, .. } => {
             may_set(ctx, function, state, *dest, BTreeSet::from([Bit::Tracked]));
         }
         InstructionKind::Copy { dest, source } | InstructionKind::Clone { dest, source } => {
@@ -882,6 +882,16 @@ impl<'a> Analyzer<'a> {
                     instruction,
                     &mut state,
                 );
+                vec![state]
+            }
+            InstructionKind::Convert { dest, .. } => {
+                let mut state = state;
+                self.retire(origin, &mut state, *dest, span);
+                self.clear_flag(&mut state, *dest);
+                if info.is_site(OriginKind::Constructor, block_index, instruction_index, Some(*dest)) {
+                    self.spawn(origin, &mut state, *dest, span);
+                }
+                self.update_source_class(origin, block_index, instruction_index, instruction, &mut state);
                 vec![state]
             }
             InstructionKind::EnumAlloc {
@@ -1613,7 +1623,7 @@ impl<'a> Analyzer<'a> {
                     state.source_class = BTreeSet::from([Bit::Tracked]);
                 }
             }
-            InstructionKind::EnumAlloc { dest, .. } => {
+            InstructionKind::EnumAlloc { dest, .. } | InstructionKind::Convert { dest, .. } => {
                 if *dest == source_local {
                     state.source_class = BTreeSet::from([Bit::Tracked]);
                 }
@@ -2161,6 +2171,7 @@ fn dest_locals(kind: &InstructionKind) -> Vec<LocalId> {
         | InstructionKind::MakeString { dest, .. }
         | InstructionKind::StructAlloc { dest, .. }
         | InstructionKind::EnumAlloc { dest, .. }
+        | InstructionKind::Convert { dest, .. }
         | InstructionKind::FieldLoad { dest, .. }
         | InstructionKind::ArrayAlloc { dest, .. }
         | InstructionKind::IndexLoad { dest, .. }
@@ -2247,6 +2258,7 @@ fn enumerate_origins(ctx: &ModuleCtx, function: &MirFunction) -> Vec<OriginInfo>
             };
             match &instruction.kind {
                 InstructionKind::EnumAlloc { dest, .. }
+                | InstructionKind::Convert { dest, .. }
                     if ctx.is_result_type(local_ty(function, *dest)) =>
                 {
                     push(
@@ -2458,6 +2470,9 @@ fn collect_read_locals(function: &MirFunction) -> HashSet<LocalId> {
                     read.insert(*source);
                 }
                 InstructionKind::Unary { operand: inner, .. } => operand(&mut read, inner),
+                InstructionKind::Convert { operand, .. } => {
+                    read.insert(*operand);
+                }
                 InstructionKind::Binary { lhs, rhs, .. } => {
                     operand(&mut read, lhs);
                     operand(&mut read, rhs);

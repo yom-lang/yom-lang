@@ -508,7 +508,7 @@ fn completions_at(
     for id in visible_symbol_ids(module, resolution, cursor) {
         // Import placeholders are qualified-call targets, never
         // bare-name declarations in this module.
-        if resolution.external_function(id).is_some() {
+        if resolution.external_function(id).is_some() || resolution.conversion_family(id).is_some() {
             continue;
         }
         let Some(symbol) = resolution.symbols().get(id) else {
@@ -536,6 +536,9 @@ fn hover_and_definition_at(
     let Some(symbol) = symbol_at_cursor(parsed, resolution, info, cursor) else {
         return (None, None);
     };
+    if resolution.conversion_family(symbol.id).is_some() {
+        return (None, None);
+    }
     let definition = symbol
         .span
         .and_then(|span| (span.end() <= text.len()).then(|| span.start()..span.end()));

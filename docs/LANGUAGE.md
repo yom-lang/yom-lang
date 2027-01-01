@@ -21,6 +21,44 @@ test "addition":
 
 Native requires, ensures, invariant and assert follow CONTRACTS.md; contract violations follow the abort-only initial panic policy. A predicate may call a checked predicate helper (P3.19): a same-module function like `fn positive(x: int) -> bool: return x > 0` whose whole body is that one comparison return — so `requires positive(x)` replaces repeating `x > 0` — while every other call (builtins, methods, imports, or helpers with extra statements, arithmetic or effects) stays `E2013` in contracts and `E2020` in invariants.
 
+## Explicit integer conversions (ADR-043)
+
+Import `std.convert`. Use `to_T` when **every** value of the source
+type fits in `T`. Otherwise use `try_T` and handle the `Result` with
+`match` or `?`. Both operations read the argument once and leave the
+original available. There is no implicit cast.
+
+Before, widening a byte by counting meant writing a loop:
+
+```yom
+var number = 0
+var current: u8 = 0
+while current < byte:
+    current += 1
+    number += 1
+```
+
+After, the destination is visible at the call:
+
+```yom
+import std.convert
+
+fn main():
+    let byte: u8 = 255
+    let number = convert.to_int(byte)
+    print(number)
+    match convert.try_u8(number):
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(error):
+            print("Out of range")
+```
+
+The [example](../examples/integer_conversions.yom) prints `255` twice.
+`convert.try_u8(-1)` and `convert.try_u8(256)` return
+`Result.Err(ConversionError.OutOfRange)` instead of wrapping.
+This uses existing import, call and result-handling rules, not new syntax.
+
 ## String ordering
 
 Where you previously wrote `a.less_than(b)` for two strings, you can now

@@ -4121,6 +4121,34 @@ impl<'a> FunctionLowerer<'a> {
             operands.push(self.lower_operand_snapshot(arg)?);
         }
         match target {
+            CallTarget::Convert(row) => {
+                let [source] = operands.as_slice() else {
+                    return Err(self.internal(span, "conversion requires one operand"));
+                };
+                let operand = match source {
+                    Operand::Local(id) => *id,
+                    _ => {
+                        let dest = self.temp_local(Type::Primitive(row.source()), span, "integer");
+                        self.emit(InstructionKind::Copy { dest, source: source.clone() }, span);
+                        dest
+                    }
+                };
+                let dest = self.temp_local(result_ty, span, "conversion");
+                self.emit(
+                    InstructionKind::Convert {
+                        source: row.source(),
+                        destination: row.destination(),
+                        mode: row.mode(),
+                        operand,
+                        dest,
+                    },
+                    span,
+                );
+                if needs_drop_type(result_ty) {
+                    self.set_flag(dest, true, span);
+                }
+                Ok(Some(Operand::Local(dest)))
+            }
             CallTarget::Collection { .. } => {
                 unreachable!("collection calls use lower_call_with_modes")
             }

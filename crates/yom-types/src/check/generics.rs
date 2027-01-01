@@ -3167,7 +3167,31 @@ impl<'m> TypeChecker<'_, 'm> {
         }
         let variant = self.template_variant(value);
         let compiler_variant = self.template_compiler_variant(value);
-        let actual = if self.fixed_expression(value, None) {
+        let actual = if let ExprKind::Call { callee, args, type_args } = &value.kind
+            && let Some(family) = self.conversion_family(callee)
+        {
+            let arg = self.conversion_argument(args, value.span, type_args.is_some())?;
+            let slot = self.template_operand(f, body, arg, None)?;
+            let Some(source) = slot.resolve(&[]) else {
+                self.error(
+                    DiagnosticCode::INVALID_GENERIC,
+                    "integer conversion needs a concrete source type at definition",
+                    arg.span,
+                );
+                return None;
+            };
+            let ty = self.select_conversion(family, source, arg.span, callee.span, value.span);
+            self.info.record_expr(value.span, ty);
+            match ty {
+                Type::Primitive(p) => GenericSlot::Fixed(p),
+                Type::Enum(symbol) => {
+                    let (ok, err) = self.result_pair(symbol)?;
+                    Pattern::Result(Box::new(Pattern::Known(ok)), Box::new(Pattern::Known(err)))
+                        .slot(&mut body.layouts)?
+                }
+                _ => return None,
+            }
+        } else if self.fixed_expression(value, None) {
             let ty = self.infer_expr(value, expected.and_then(|s| s.resolve(&[])));
             GenericSlot::from_pattern(&Pattern::Known(ty))?
         } else if let Some(call) = compiler_variant {

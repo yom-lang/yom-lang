@@ -31,6 +31,28 @@ pub struct IntegerConversion {
 }
 
 impl IntegerConversion {
+    /// Ordered synthetic exports. Only publish families with concrete rows.
+    pub fn families() -> impl Iterator<Item = (Primitive, ConversionMode)> {
+        INTEGERS.into_iter().flat_map(|dest| {
+            [ConversionMode::Total, ConversionMode::Checked]
+                .into_iter()
+                .filter_map(move |mode| {
+                    Self::catalog()
+                        .any(|row| row.destination == dest && row.mode == mode)
+                        .then_some((dest, mode))
+                })
+        })
+    }
+
+    /// Public member name for a classified destination.
+    pub fn member(dest: Primitive, mode: ConversionMode) -> String {
+        let prefix = match mode {
+            ConversionMode::Total => "to",
+            ConversionMode::Checked => "try",
+        };
+        format!("{prefix}_{dest}")
+    }
+
     /// Classifies the pair, returning `None` if either type is not an integer.
     pub fn new(source: Primitive, destination: Primitive) -> Option<Self> {
         let (source_min, source_max) = source.integer_range()?;

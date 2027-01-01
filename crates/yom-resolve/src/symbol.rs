@@ -159,6 +159,12 @@ pub struct ResolvedName {
 /// The kind of public declaration exported by a module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ModuleExportKind {
+    /// Compiler declaration family. The export symbol is a family-local
+    /// ordinal, never a reference into the exporting symbol table.
+    IntegerConversion {
+        /// Index in the ordered conversion family catalog.
+        family: u8,
+    },
     /// A module-level function.
     Function,
     /// A struct declaration.
@@ -173,7 +179,7 @@ impl ModuleExportKind {
     /// Returns the corresponding importer placeholder symbol kind.
     pub const fn symbol_kind(self) -> SymbolKind {
         match self {
-            Self::Function => SymbolKind::Function,
+            Self::Function | Self::IntegerConversion { .. } => SymbolKind::Function,
             Self::Struct => SymbolKind::Struct,
             Self::Enum => SymbolKind::Enum,
             Self::Trait => SymbolKind::Trait,
@@ -250,6 +256,7 @@ pub struct Resolution {
     names: Vec<ResolvedName>,
     imports: Vec<ResolvedImport>,
     external_functions: Vec<ExternalFunction>,
+    conversion_families: HashMap<SymbolId, u8>,
 }
 
 impl Resolution {
@@ -260,6 +267,7 @@ impl Resolution {
             names: Vec::new(),
             imports: Vec::new(),
             external_functions: Vec::new(),
+            conversion_families: HashMap::new(),
         }
     }
 
@@ -316,6 +324,15 @@ impl Resolution {
             .find(|external| external.symbol == symbol)
     }
 
+    /// The conversion family selected by a resolved importer placeholder.
+    pub fn conversion_family(&self, symbol: SymbolId) -> Option<u8> {
+        self.conversion_families.get(&symbol).copied()
+    }
+
+    pub(crate) fn record_conversion(&mut self, symbol: SymbolId, family: u8) {
+        self.conversion_families.insert(symbol, family);
+    }
+
     pub(crate) fn record(&mut self, span: SourceSpan, symbol: SymbolId) {
         self.names.push(ResolvedName { span, symbol });
     }
@@ -357,6 +374,9 @@ impl Resolution {
                     .copied()
                     .unwrap_or_else(|| SymbolId::from_index(base + symbol.index()))
             };
+            for (&symbol, &family) in &part.resolution.conversion_families {
+                merged.record_conversion(map(symbol), family);
+            }
             for name in &part.resolution.names {
                 merged.names.push(ResolvedName {
                     span: name.span,

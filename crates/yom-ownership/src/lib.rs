@@ -767,6 +767,7 @@ fn dest_local(kind: &InstructionKind) -> Option<LocalId> {
         | InstructionKind::Clone { dest, .. }
         | InstructionKind::Copy { dest, .. }
         | InstructionKind::Unary { dest, .. }
+        | InstructionKind::Convert { dest, .. }
         | InstructionKind::Binary { dest, .. } => Some(*dest),
         InstructionKind::Call { dest, .. } => *dest,
         InstructionKind::IterNext { dest, .. } => Some(*dest),
@@ -1454,6 +1455,17 @@ fn apply_instruction(
                 entry.bool_value = None;
                 entry.aggregate = aggregate;
             }
+        }
+        InstructionKind::Convert { dest, operand, .. } => {
+            read_operand(
+                function,
+                state,
+                &Operand::Local(*operand),
+                diagnostics.as_deref_mut(),
+                span,
+                "integer conversion",
+            );
+            set_live(function, state, *dest, None);
         }
         InstructionKind::Unary { dest, operand, .. } => {
             read_operand(

@@ -17,6 +17,28 @@ while the signature supplies `string`. A nested constructor contributes
 only its active payload; other slots can be fixed by sibling arguments.
 The completed type still goes through ordinary resource storage checks.
 
+### Integer conversions (ADR-043)
+
+The bundled `std.convert` families classify ordered pairs of `i8`,
+`i16`, `i32`, `i64`, `int`, `u8`, `u16`, `u32`, `u64` and `usize`.
+On supported x64 targets `int` and `usize` have the ranges of `i64`
+and `u64` respectively, but retain distinct type identities. Range
+containment selects `to_T(S) -> T` (41 pairs, including identity);
+all other pairs select `try_T(S) -> Result[T, ConversionError]` (59).
+Only the selected spelling is legal. The argument receives no destination
+context: `convert.to_u8(255)` is E2007 because the literal is `int`.
+Nonintegers are E2005, incorrect arity or explicit modes E2010.
+A generic body must know a concrete integer source at definition
+time (E2032 for an unconstrained type parameter).
+
+`ConversionError` is a compiler-defined nominal enum with one unit
+variant `OutOfRange` (tag 0, size/alignment 4/4). It needs no import.
+Struct and enum declarations cannot reuse the name (E2023); ordinary
+value bindings still shadow fallback names. Identical layout is not
+identical type. Checked calls use ordinary Result transport, propagation,
+ownership and mandatory handling. Neither family is pure in contracts,
+and neither grants a foreign ABI or permits implicit or floating casts.
+
 ### First executable specializations (P4.03, in progress)
 
 Instead of declaring separate `NumberPair` and `LabelPair` structs,

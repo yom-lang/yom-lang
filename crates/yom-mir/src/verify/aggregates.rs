@@ -12,10 +12,18 @@ use crate::{MirEnum, MirModule, MirStruct};
 /// never keys. Relocate before combining rows from different graphs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AggregateRow {
+    origin: Origin,
     symbol: SymbolId,
     // Synthesized Result display names are not declaration identities.
     name: Option<String>,
     members: Members,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Origin {
+    Declaration,
+    Result(Type, Type),
+    ConversionError,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,11 +43,13 @@ impl AggregateRow {
     /// Project ordinary structs then ordinary enums, in checked order.
     pub fn from_checked(info: &TypeInfo) -> Vec<Self> {
         let structs = info.declared_structs().map(|s| Self {
+            origin: Origin::Declaration,
             symbol: s.symbol,
             name: Some(s.name.clone()),
             members: Members::Struct(s.fields.iter().map(|f| (f.name.clone(), f.ty)).collect()),
         });
         let enums = info.declared_enums().map(|e| Self {
+            origin: Origin::Declaration,
             symbol: e.symbol,
             name: Some(e.name.clone()),
             members: Members::Enum(
@@ -61,6 +71,7 @@ impl AggregateRow {
     pub fn from_results(info: &TypeInfo) -> Vec<Self> {
         info.result_bindings()
             .map(|(symbol, ok, err)| Self {
+                origin: Origin::Result(ok, err),
                 symbol,
                 name: None,
                 members: Members::Enum(vec![
@@ -79,10 +90,36 @@ impl AggregateRow {
             .collect()
     }
 
+    /// Bind only compiler-provided error identities, never a user lookalike.
+    pub fn from_conversions(info: &TypeInfo) -> Vec<Self> {
+        use yom_types::{CanonicalType, CompilerNominal};
+        info.enums()
+            .iter()
+            .filter(|e| {
+                info.canonical_type_of(Type::Enum(e.symbol))
+                    == Some(CanonicalType::Nominal(CompilerNominal::ConversionError))
+            })
+            .map(|e| Self {
+                symbol: e.symbol,
+                origin: Origin::ConversionError,
+                name: Some("ConversionError".into()),
+                members: Members::Enum(vec![Variant {
+                    name: "OutOfRange".into(),
+                    discriminant: 0,
+                    payload: vec![],
+                }]),
+            })
+            .collect()
+    }
+
     /// Apply the driver's declaration map and its corresponding type remapper
     /// once per field, including references to types outside this projection.
     pub fn remap(&mut self, map: &dyn Fn(SymbolId) -> SymbolId, remap_type: &dyn Fn(&mut Type)) {
         self.symbol = map(self.symbol);
+        if let Origin::Result(ok, err) = &mut self.origin {
+            remap_type(ok);
+            remap_type(err);
+        }
         match &mut self.members {
             Members::Struct(fields) => {
                 for (_, ty) in fields {
@@ -111,7 +148,8 @@ impl AggregateRow {
                         .eq(s.fields.iter().map(|f| (&f.name, f.ty)))
             }
             (Members::Enum(variants), Declaration::Enum(e)) => {
-                self.name.as_ref().is_none_or(|name| name == &e.name)
+                (self.origin != Origin::ConversionError || (e.layout.size == 4 && e.layout.align == 4))
+                    && self.name.as_ref().is_none_or(|name| name == &e.name)
                     && variants.len() == e.variants.len()
                     && variants.iter().zip(&e.variants).all(|(expected, v)| {
                         expected.name == v.name
@@ -137,6 +175,8 @@ enum Declaration<'a> {
 /// Independent checker declarations in first insertion order.
 #[derive(Clone, Debug, Default)]
 pub struct AggregateFacts {
+    pub(super) conversion_error: Option<SymbolId>,
+    pub(super) results: HashMap<(Type, Type), SymbolId>,
     rows: Vec<AggregateRow>,
     pub(super) invalid: bool,
 }
@@ -157,6 +197,15 @@ impl AggregateFacts {
                 facts.invalid |= facts.rows[index] != row;
             } else {
                 indices.insert(row.symbol, facts.rows.len());
+                match row.origin {
+                    Origin::Declaration => {}
+                    Origin::ConversionError => {
+                        facts.invalid |= facts.conversion_error.replace(row.symbol).is_some();
+                    }
+                    Origin::Result(ok, err) => {
+                        facts.invalid |= facts.results.insert((ok, err), row.symbol).is_some();
+                    }
+                }
                 facts.rows.push(row);
             }
         }

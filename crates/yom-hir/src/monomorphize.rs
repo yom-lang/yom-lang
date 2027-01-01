@@ -17,6 +17,14 @@ fn specialize_value(
 ) -> Option<HirExpr> {
     use crate::TemplateValue;
     match value {
+        TemplateValue::Convert(span, row, ty, operand) => Some(HirExpr {
+            kind: HirExprKind::Call {
+                target: CallTarget::Convert(*row),
+                args: vec![specialize_value(operand, instance, params, results)?],
+            },
+            ty: *ty,
+            span: *span,
+        }),
         TemplateValue::Struct(span, fields) => {
             let ty = instance.resolve(*instance.literals.get(span)?)?;
             let Type::Struct(struct_symbol) = ty else {

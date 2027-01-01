@@ -21,6 +21,7 @@ use crate::ir::{
 mod aggregates;
 mod borrow_lifetimes;
 mod collections;
+mod conversions;
 mod env_calls;
 mod iteration;
 mod nominal;
@@ -351,6 +352,7 @@ pub fn verify_module_with_signature_facts(
     verifier.verify(module);
     aggregates.verify(module, &mut verifier);
     signatures.verify(module, &mut verifier);
+    conversions::verify(module, aggregates, &mut verifier);
     if verifier.diagnostics.is_empty() {
         Ok(VerifiedMir {
             module: module.clone(),
@@ -2666,6 +2668,16 @@ impl Verifier {
                 self.check_operand(function, source, dest_ty, initialized, span, "clone");
                 self.check_value_complete(function, source, initialized, span, "clone source");
             }
+            InstructionKind::Convert { operand, dest, .. } => {
+                self.local_type(function, *dest, span);
+                self.check_operand_exists(
+                    function,
+                    &Operand::Local(*operand),
+                    initialized,
+                    span,
+                    "integer conversion",
+                );
+            }
             InstructionKind::Unary { dest, op, operand } => {
                 let Some(dest_ty) = self.local_type(function, *dest, span) else {
                     return;
@@ -3204,6 +3216,7 @@ impl Verifier {
                         );
                     }
                 }
+                CallTarget::Convert(_) => self.error(span, "conversion must be a Convert instruction"),
                 CallTarget::Clone => {
                     if args.len() != 1 {
                         self.error(
@@ -4814,6 +4827,7 @@ fn instruction_dest(kind: &InstructionKind) -> Option<LocalId> {
         | InstructionKind::Clone { dest, .. }
         | InstructionKind::Copy { dest, .. }
         | InstructionKind::Unary { dest, .. }
+        | InstructionKind::Convert { dest, .. }
         | InstructionKind::Binary { dest, .. } => Some(*dest),
         InstructionKind::Call { dest, .. } => *dest,
         InstructionKind::IterNext { dest, .. } => Some(*dest),

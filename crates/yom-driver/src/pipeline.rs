@@ -387,7 +387,7 @@ fn host_grants(
 
     fn collect_enums(canonical: &CanonicalType, into: &mut HashSet<CanonicalType>) {
         match canonical {
-            CanonicalType::InputError
+            CanonicalType::Nominal(_)
             | CanonicalType::Os(_)
             | CanonicalType::JsonError
             | CanonicalType::Option(_)
@@ -514,6 +514,22 @@ fn public_exports(prepared: &PreparedModule) -> Vec<ModuleExport> {
                     declaration.name.span,
                     ModuleExportKind::Trait,
                 );
+            }
+            if prepared.loaded.bundled
+                && prepared.loaded.identity
+                    == crate::modules::ModuleIdentity::Bundled("std:std.convert".into())
+            {
+                use yom_types::IntegerConversion;
+                for (index, (dest, mode)) in IntegerConversion::families().enumerate() {
+                    exports.push(ModuleExport {
+                        name: IntegerConversion::member(dest, mode),
+                        symbol: SymbolId::from_index(index),
+                        span: module.span,
+                        kind: ModuleExportKind::IntegerConversion {
+                            family: index as u8,
+                        },
+                    });
+                }
             }
             exports
         }
@@ -2388,7 +2404,7 @@ fn result_component(ty: &CanonicalType) -> bool {
     use CanonicalType as C;
     match ty {
         C::Primitive(p) => *p != Primitive::Void,
-        C::InputError | C::Os(_) | C::JsonError => true,
+        C::Nominal(_) | C::Os(_) | C::JsonError => true,
         C::Array(element, _) => matches!(**element, C::Primitive(p) if p != Primitive::Void),
         C::Option(inner) => result_component(inner),
         C::Result(ok, err) => {
@@ -2424,7 +2440,7 @@ fn source_signature_type(ty: &CanonicalType, is_return: bool) -> bool {
             | (C::ProcessOutput, C::Os(OsEnum::ProcessError)) => is_return,
             _ => result_component(ty),
         },
-        C::Array(..) | C::InputError => false,
+        C::Array(..) | C::Nominal(_) => false,
     }
 }
 
