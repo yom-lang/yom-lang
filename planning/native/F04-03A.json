@@ -1,5 +1,6 @@
 {
-  "id":"F04-03A","phase":4,"required_phase_gate":"P3","status":"testing","owner":"Lead","review_required":true,
+  "id":"F04-03A","phase":4,"required_phase_gate":"P3","status":"review","owner":"Lead","review_required":true,
+  "ci":"0253ac38796e826cbeb15ee6b3c17b169629d04a https://github.com/yom-lang/yom-lang/actions/runs/53102974633 passed Linux 164439865863 Windows 164439866129 comparison 164445093049. integer_catalog_matrix confirmed debug and release on both hosts. Main-only 164439867295 skipped.",
   "implementation":"f71bd5ce9eb764e4679cb46fd1c09f661f378d24 on 58a2315, three allowed files only. Compiler classifier, not callable Yom conversions.",
   "candidate":"834ba3813f1cb463c4d2bd2996fd1f3184413cf7 assertion wrap only. Clean YomYNI01 config only: rbuild --profile fmt 20270101T063530Z-527696913bf3 passed, rbuild --no-sync cargo test --locked --release -p yom-types --test conversion 20270101T063617Z-92614e6c0f90 passed all 5 including matrix. Combined qualification pending.",
   "first_attempt":"Clean f71bd5ce9eb764e4679cb46fd1c09f661f378d24 YomYNI01 config only: rbuild --profile fmt 20270101T063321Z-ee7ccf309306 failed single assertion wrap, returned to builder. rbuild --no-sync cargo test --locked -p yom-types --test conversion 20270101T063418Z-794347cb5189 passed all 5 including integer_catalog_matrix. rbuild --no-sync cargo clippy --locked -p yom-types --test conversion -- -D warnings 20270101T063436Z-9fabb7ca050b passed.",

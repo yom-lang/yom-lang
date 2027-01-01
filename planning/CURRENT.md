@@ -31,13 +31,12 @@ Owner approved general source results (ADR-044 `d86a65b`, `ni/source-results`),
 superseding ADR-029/039 source result lists, not host permissions.
 [F02-05A](native/F02-05A.json) pairs application-level source package
 calls and independent MIR result verification for design review.
-[F04-03A](native/F04-03A.json) integer catalog is testing. Five debug
-tests and focused Clippy passed; `834ba38` fixed the assertion wrap
-and passed formatting and five release tests. Combined qualification pending.
+[F04-03A](native/F04-03A.json) integer catalog `834ba38` and
 [F06-03A](native/F06-03A.json) private bounded binary transfers `9a5a459`
-are testing jointly at `0253ac3` on `ni/g2-private`. All nine remote jobs
+are in joint review at `0253ac3` on `ni/g2-private`. All nine remote jobs
 passed including 2,213 workspace tests. [Dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/53102974633)
-and independent review pending. No shared landing before G1;
+and comparison passed, both named tests confirmed in debug and release
+on both hosts. No shared landing before G1;
 public I/O waits for F04/F05. Structured native returns still need G4.
 [F03-06A](native/F03-06A.json) pairs the F02 checker projection with
 production MIR admission for ordinary fields and variants. Design accepted
