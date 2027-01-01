@@ -1,3 +1,7 @@
+//! MIR verification of ordinary aggregate declarations against checker facts.
+
+use std::slice::from_ref;
+
 use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_mir::{
     AggregateFacts, AggregateRow, CollectionFacts, ForeignGrants, MirModule, VerifiedMir,
@@ -130,11 +134,11 @@ enum Choice:
     };
     assert_eq!(*element, ArrayElement::Struct(original.structs[0].symbol));
     *element = ArrayElement::Struct(original.structs[1].symbol);
-    assert_eq!(verify(&array, &facts).unwrap_err(), [field_error.clone()]);
+    assert_eq!(verify(&array, &facts).unwrap_err(), from_ref(&field_error));
 
     let mut renamed = original.clone();
     renamed.structs[2].fields[0].name = "other".into();
-    assert_eq!(verify(&renamed, &facts).unwrap_err(), [field_error.clone()]);
+    assert_eq!(verify(&renamed, &facts).unwrap_err(), from_ref(&field_error));
     let mut reordered = original.clone();
     let fields = &mut reordered.structs[2].fields;
     fields.swap(0, 1);
@@ -156,7 +160,7 @@ enum Choice:
     for change in changes {
         let mut changed = original.clone();
         change(&mut changed.enums[0]);
-        assert_eq!(verify(&changed, &facts).unwrap_err(), [enum_error.clone()]);
+        assert_eq!(verify(&changed, &facts).unwrap_err(), from_ref(&enum_error));
     }
 }
 
@@ -174,7 +178,7 @@ fn bound_rows_must_be_unique_present_and_of_the_expected_kind() {
     let e_error = mismatch("enum", e, "E");
     let mut missing = original.clone();
     missing.structs.clear();
-    assert_eq!(verify(&missing, &facts).unwrap_err(), [a_error.clone()]);
+    assert_eq!(verify(&missing, &facts).unwrap_err(), from_ref(&a_error));
 
     let mut duplicate = original.clone();
     duplicate.structs.push(original.structs[0].clone());
@@ -214,10 +218,8 @@ fn conflicts_are_sticky_across_kinds_and_precede_traversal() {
     verify(&module, &duplicate).unwrap();
     module.structs[0].layout.align = 0;
     assert!(verify_module(&module).is_err());
-    let collections = CollectionFacts::from_pairs(
-        [(symbol, Type::int()), (symbol, Type::Struct(symbol))],
-        [],
-    );
+    let collections =
+        CollectionFacts::from_pairs([(symbol, Type::int()), (symbol, Type::Struct(symbol))], []);
     for source in ["struct A:\n    other: int\n", "enum A:\n    Empty\n"] {
         let (_, other) = lower(&format!("struct Prefix:\n    x: int\n{source}"));
         let mut different = AggregateRow::from_checked(&other).pop().unwrap();
@@ -286,7 +288,11 @@ fn probe(x: Box[int], xs: List[int], y: Option[int]) -> int:
     );
     assert!(module.structs.iter().any(|s| s.destruction_hook.is_some()));
     assert!(module.structs.iter().any(|s| s.collection.is_some()));
-    let instance = info.structs().iter().find(|s| s.template.is_some()).unwrap();
+    let instance = info
+        .structs()
+        .iter()
+        .find(|s| s.template.is_some())
+        .unwrap();
     assert!(module.structs.iter().any(|s| s.symbol == instance.symbol));
     assert!(!module.enums.is_empty());
     assert_eq!(AggregateRow::from_checked(&info).len(), 1);

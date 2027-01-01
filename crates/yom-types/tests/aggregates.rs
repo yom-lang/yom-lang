@@ -1,3 +1,5 @@
+//! Checker projection of ordinary aggregate declarations and their nominal types.
+
 use std::collections::HashMap;
 
 use yom_source::{SourceFile, SourceId};
@@ -130,9 +132,11 @@ fn exclude_builtin_enums_at_both_checker_exits() {
     );
     for info in [check(&local, &[]), check(base, &keys)] {
         for key in &keys {
-            assert!(info.enums().iter().any(|e| {
-                info.canonical_type_of(Type::Enum(e.symbol)).as_ref() == Some(key)
-            }));
+            assert!(
+                info.enums().iter().any(|e| {
+                    info.canonical_type_of(Type::Enum(e.symbol)).as_ref() == Some(key)
+                })
+            );
         }
         assert!(info.declared_enums().map(|e| e.name.as_str()).eq(["Color"]));
     }

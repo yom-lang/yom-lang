@@ -149,7 +149,10 @@ impl AggregateFacts {
             .structs
             .iter()
             .map(|s| (s.symbol, Declaration::Struct(s)));
-        let enums = module.enums.iter().map(|e| (e.symbol, Declaration::Enum(e)));
+        let enums = module
+            .enums
+            .iter()
+            .map(|e| (e.symbol, Declaration::Enum(e)));
         let mut declarations = HashMap::new();
         for (symbol, declaration) in structs.chain(enums) {
             declarations
@@ -158,7 +161,10 @@ impl AggregateFacts {
                 .or_insert(declaration);
         }
         for row in &self.rows {
-            if declarations.get(&row.symbol).is_some_and(|d| row.matches(d)) {
+            if declarations
+                .get(&row.symbol)
+                .is_some_and(|d| row.matches(d))
+            {
                 continue;
             }
             let kind = match row.members {
