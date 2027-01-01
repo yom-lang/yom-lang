@@ -456,20 +456,20 @@ impl Verifier {
         }
         match op {
             CollectionOp::ListGetCopy | CollectionOp::ListSetCopy => {
-                if let Some(element) = element {
-                    if !self.mir_copyable(element) {
-                        self.error(
-                            span,
-                            "collection copy operation requires a Copy element type",
-                        );
-                    }
+                if let Some(element) = element
+                    && !self.mir_copyable(element)
+                {
+                    self.error(
+                        span,
+                        "collection copy operation requires a Copy element type",
+                    );
                 }
             }
             CollectionOp::MapGetCopy => {
-                if let Some(value) = value {
-                    if !self.mir_copyable(value) {
-                        self.error(span, "Map.get_copy requires a Copy value type");
-                    }
+                if let Some(value) = value
+                    && !self.mir_copyable(value)
+                {
+                    self.error(span, "Map.get_copy requires a Copy value type");
                 }
             }
             _ => {}
