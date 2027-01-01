@@ -3,6 +3,7 @@
   "title":"Stack-independent MIR aggregate verification and shared ownership facts",
   "phase":4,"required_phase_gate":"P3","status":"in_progress","owner":"Lead","review_required":true,
   "dispatch":"Single builder in ../Yom-f03-layout. Test-only phase2.rs checkpoint before production changes. Lead owns clean revision sync and remote qualification.",
+  "checkpoint":"Clean f1f03cb0aa6564ec125d31a3c6c575580173cb8c, e84a943 plus phase2.rs only. YomYNI01 release verifier_scaling job 20270101T033329Z-4958288c53cd passed (100/1000/10000 foreign calls: 114265/1110402/11273631 ns median; observational, not aggregate timings). Then --no-sync debug phase2 nominal_graph_deep_chain --exact job 20270101T033500Z-5eccea4b1dfd ran one test, stack overflow SIGABRT exit 101 on the valid 8192-node chain. Same builder assigned iterative fix and remaining fixtures.",
   "design_review":"Independent ACCEPT 4ca5ab4. P3 approved, five dependencies complete. Use sparse-safe graph keys, never allocate by raw symbol index. Record observed checkpoint outcome.",
   "parent":"foundation/F03.md step 2, 03a and nested-resource portion of 03d. Existing structural checks only, not new nominal authority or G1 closure.",
   "base":"e84a943efb87e8d3a4d10f89cce4055c4c9ce2f8 (Alpha cb6af3e replay), ni/f03-layout in ../Yom-f03-layout. YomYNI01 exclusively Lead.",

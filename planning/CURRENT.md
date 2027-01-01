@@ -5,8 +5,8 @@ Owner authorized six parallel workstreams with balanced agent allocation.
 Thirty-three bounded foundation assignments completed, not thirty-three capabilities.
 [F03-05A](native/F03-05A.json) is in progress after independent design ACCEPT on
 the accepted `e84a943` baseline. Replace recursive MIR metadata walks for
-Copy, resource and Child containment and cycle checks. First measure the
-unchanged verifier with an 8,192-declaration chain on YomYNI01.
+Copy, resource and Child containment and cycle checks. Test-only `f1f03cb`
+reproduced stack overflow on a valid 8,192-declaration chain on YomYNI01.
 Alpha acknowledged the integration pin (A5-015); A5-016 reports Stage 7
 application acceptance without a production compiler delta.
 [Parallel preparation](native/foundation/value-wave.md) accepted from
