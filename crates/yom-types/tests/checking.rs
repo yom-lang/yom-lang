@@ -227,19 +227,20 @@ fn string_ordering_invalid() {
         "    let wide: i16 = 2\n",
         "    let x = ",
     );
-    for (comparison, code) in [
-        ("text < number", "E2005"),
-        ("number <= text", "E2005"),
-        ("text > 1", "E2005"),
-        ("1 >= text", "E2005"),
-        ("narrow < wide", "E2005"),
-        ("true < false", "E2007"),
+    for (comparison, code, start_offset) in [
+        ("text < number", "E2005", 0),
+        ("number <= text", "E2005", "number <= ".len()),
+        ("text > 1", "E2005", 0),
+        ("1 >= text", "E2005", 0),
+        ("narrow < wide", "E2005", "narrow < ".len()),
+        ("true < false", "E2007", 0),
     ] {
         let source = format!("{prefix}{comparison}\n");
         let (codes, checked) = all_diagnostics(&source);
         assert_eq!(codes, [code], "{comparison}");
         let span = checked.unwrap().diagnostics[0].span.unwrap();
-        assert_eq!(&source[span.start()..span.end()], comparison);
+        assert_eq!(span.start(), prefix.len() + start_offset, "{comparison}");
+        assert_eq!(span.end(), prefix.len() + comparison.len(), "{comparison}");
     }
 }
 
