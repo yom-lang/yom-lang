@@ -11,6 +11,12 @@ server validation and [dual-host CI](https://github.com/yom-lang/yom-lang/action
 G1/D12 remains open. F05 observations and the private binary engine
 are accepted separately, not available in this compiler.
 
+**Current work:** Owner approved [G1-01](native/G1-01.json) on the unified
+compiler: bind source declaration and generic identities, verify method and
+local types, and align source-project editor queries with the compiler.
+Preserve current public field access and all contract and ownership checks.
+No new native transport or F06 activation in this order.
+
 **Coordination ledger:** Alpha and YNI share the separate checkout
 `../Yom-coordination` on `coordination/alpha5-yni` (locate with
 `git worktree list`). At session start, handoffs and milestones — before
