@@ -24,12 +24,12 @@ The original integration baseline `efc386c` combined `a7d4a91` with Stage 5 repl
 `89509ce` (merge base `38bccb7`). See [INT-01](native/INT-01.json), now
 completed after independent ACCEPT: 2,103 workspace tests and
 [Linux, Windows and comparison](https://github.com/yom-lang/yom-lang/actions/runs/53025043513)
-passed. [INT-02](native/INT-02.json) in review after 13 remote jobs and
+passed. [INT-02](native/INT-02.json) independently accepted after 13 remote jobs and
 [dual-host comparison](https://github.com/yom-lang/yom-lang/actions/runs/53071644690)
 passed on `e84a943` (`ni/int-02`, 2,184 workspace tests) with accepted
 Stage 6 PIN `cb6af3e` (A5-014). Replay only from Stage 5 `a53f01d` on
-`b30241e`; no Alpha adoption until fresh qualification and review, separate
-declaration-key agreement and coordinated handoff.
+`b30241e`. Alpha adoption still requires separate declaration-key review
+(A5-012/YNI-017), coordinated handoff and qualification of the actual delta.
 Accepted: [checker-backed recursive projection](native/F02-04A.json)
 and [native export normalization](native/F08-02A.json) share a qualification
 candidate based on `a15c7cb`. [Stage 5 replay](native/F07-01A.json) stays

@@ -3,7 +3,8 @@
   "title": "Replay and qualify accepted Alpha Stage 6 on the YNI candidate without Alpha adoption",
   "phase": 4,
   "required_phase_gate": "P3",
-  "status": "review",
+  "status": "completed",
+  "acceptance":"Independent ACCEPT, no blockers, e84a943efb87e8d3a4d10f89cce4055c4c9ce2f8. Reviewer confirmed both accepted deltas across 65 paths, ten bounded adaptations, retained scoped-borrow and checker identity checks, test-only E0063 fix, no planning imports, and dual-host CI. Commands listed below correspond to remote_passed in order with additional HIR command after codegen. Unadopted by Alpha; A5-012/YNI-017 remains open.",
   "ci":"https://github.com/yom-lang/yom-lang/actions/runs/53071644690 on e84a943efb87e8d3a4d10f89cce4055c4c9ce2f8 succeeded: Linux 164340298633, Windows 164340298327, comparison 164346348689. Main-only 164340300343 skipped by design. Confirmed via GitHub Actions web summary after API timeout.",
   "remote_passed":{
     "revision":"e84a943efb87e8d3a4d10f89cce4055c4c9ce2f8, YomYNI01, all 13 jobs passed. Commands as validation_commands plus additional_validation_commands, --no-sync after default.",
