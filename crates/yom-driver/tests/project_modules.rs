@@ -102,6 +102,23 @@ fn result_app(root: &TempDir, library: &str, main: &str) -> PathBuf {
     root.write("app/src/lib.yom", &format!("import relay\n\n{main}"))
 }
 
+#[test]
+fn source_result_file_error() {
+    let root = TempDir::new("source-result-file-error");
+    let app = result_app(
+        &root,
+        "pub fn number() -> Result[int, FileError]:\n    return Result.Ok(3)\n",
+        r#"fn main():
+    match relay.number():
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(reason):
+            print(-1)
+"#,
+    );
+    assert_eq!(run_native("source-result-file-error", &app), "3\n");
+}
+
 const RELAY: &str = include_str!("support/relay.yom");
 
 #[test]
