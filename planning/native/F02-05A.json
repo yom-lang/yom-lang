@@ -1,5 +1,6 @@
 {
-  "id":"F02-05A","phase":4,"required_phase_gate":"P3","status":"review","owner":"Lead","review_required":true,
+  "id":"F02-05A","phase":4,"required_phase_gate":"P3","status":"completed","owner":"Lead","review_required":true,
+  "acceptance":"Independent F02, F03 and combined ACCEPT 7fea8e9..8f7f7d4140a8606c08df214559b7e377b2fae169, no blockers. Confirmed recursive composition, definition checks, protected owner restrictions, both execution routes and exact MIR payload correspondence. Shared lane fast-forwarded unchanged. Optional additional diagnostic ordering and nominal relocation controls deferred. Not G1 closure.",
   "ci":"8f7f7d4140a8606c08df214559b7e377b2fae169 https://github.com/yom-lang/yom-lang/actions/runs/53107526818 passed Linux 164453925858, Windows 164453926008, comparison 164459372254. Main-only 164453927098 skipped. Confirmed source_result_file_error and unsupported_local_json_export_is_e2024_without_artifact debug and release on both hosts.",
   "implementation":"206a5b15e00550b2ed21ed7a0488b7b584529a09 atop e585eb0, twelve authorized files. Both source routes, definition-time validation and MIR result correspondence.",
   "candidate":"8f7f7d4140a8606c08df214559b7e377b2fae169 changes only fixture package name and MIR test formatting. Clean YomYNI01 rerun and https://github.com/yom-lang/yom-lang/actions/runs/53107526818 dispatched.",

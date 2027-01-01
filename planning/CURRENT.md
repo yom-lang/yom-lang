@@ -5,7 +5,7 @@ Alpha 5 and YNI priorities, assignments, integration and owner reporting.
 Alpha confirmed the handoff (YNI-036 / A5-017 / YNI-037). Future Alpha
 dispatch routes through this lead. Alpha is idle at `82e3188` with Stage 7
 accepted at `fdd4a07`; preserve checkout ownership and unrelated local edits.
-`7fea8e9` is the qualified shared
+`8f7f7d4` is the qualified shared
 compiler baseline, not Alpha adoption. Review and owner gates still apply.
 
 **Native priority on `ni/yni`:** New integrations paused for foundation work.
@@ -38,7 +38,8 @@ acceptance at `3940dbe` resolving B1-B4. Candidate `206a5b1` now prints
 2,216 workspace tests and 68 release driver tests.
 [Windows/Linux CI](https://github.com/yom-lang/yom-lang/actions/runs/53107526818)
 and comparison passed, including the positive FileError and negative JSON
-cases in debug and release on both hosts. Independent implementation review pending.
+cases in debug and release on both hosts. Independent F02, F03 and combined
+review accepted without blockers. Integrated unchanged.
 Next combined design: [F03-07A](native/F03-07A.json) checker-bound
 signatures then [F04-04A](native/F04-04A.json) through both backends
 and the owner's `255` application. No implementation dispatch until
@@ -73,7 +74,7 @@ debug/release string parity and 3,103/25/21 new reference cases). Dual-host
 CI and comparison passed. Independent review accepted all four individually
 and together. Reference cases are not public runtime adoption.
 Owner authorized six parallel workstreams with balanced agent allocation.
-Forty bounded foundation assignments completed, not forty capabilities. STR-02 is separate.
+Forty-one bounded foundation assignments completed, not forty-one capabilities. STR-02 is separate.
 [F03-05A](native/F03-05A.json) independently accepted at `33ceeb9` on
 the `e84a943` baseline. Replaced recursive MIR metadata walks for
 Copy, resource and Child containment and cycle checks. Test-only `f1f03cb`
