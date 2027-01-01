@@ -4332,6 +4332,7 @@ mod tests {
                 targets: HashMap::new(),
                 constructors: HashMap::new(),
                 collection_calls: HashMap::new(),
+                for_sources: HashMap::new(),
                 locals: Vec::new(),
                 span: span(),
                 call_span: span(),
