@@ -1,5 +1,6 @@
 {
-  "id":"F04-04A","phase":4,"required_phase_gate":"P3","status":"ready","owner":"Lead","review_required":true,
+  "id":"F04-04A","phase":4,"required_phase_gate":"P3","status":"in_progress","owner":"Lead","review_required":true,
+  "dispatch":"Sole compiler-builder on ni/convert-e2e. Owner application and native assertion first; Lead confirms red before compiler edits.",
   "title":"End-to-end explicit integer conversions in ordinary Yom programs",
   "design_review":"54fea88 combined CHANGES_REQUESTED on downstream F04 only. Independent re-review d01c003 ACCEPT F04 and combined interfaces, B1-B5 resolved. F02-05A independently accepted at 8f7f7d4. No change to prerequisite signature API.",
   "staging":"Isolated ni/convert-e2e 55251ad907c0557d51a0ffbe1702c76cf94111b9 joins 8f7f7d4 with only the reviewed F04 parent 834ba38 of 0253ac3. Four files, no conflict edits. Not validated, not shared. Await F03-07A acceptance and reconcile its exact revision before dispatch.",
