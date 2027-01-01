@@ -5,7 +5,7 @@ Alpha 5 and YNI priorities, assignments, integration and owner reporting.
 Alpha confirmed the handoff (YNI-036 / A5-017 / YNI-037). Future Alpha
 dispatch routes through this lead. Alpha is idle at `82e3188` with Stage 7
 accepted at `fdd4a07`; preserve checkout ownership and unrelated local edits.
-`42dcb32` is the qualified shared
+`447d002` is the qualified shared
 compiler baseline, not Alpha adoption. Review and owner gates still apply.
 
 **Native priority on `ni/yni`:** New integrations paused for foundation work.
@@ -70,10 +70,11 @@ ConversionError matching/construction in generic functions. Lead
 corrections `3158e5f` and `447d002` passed all ten remote jobs including
 2,253 workspace tests. [Dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/53151076245)
 and comparison passed, including all conversion regressions in debug and
-release on both hosts. Fresh independent review pending.
-Still isolated until G1 and D12 are satisfied.
-Public binary file and byte operations follow F04/F05;
-structured native returns require F06/F08 and an approved wire contract.
+release on both hosts. Independent review ACCEPT at `447d002`, no blockers;
+shared baseline fast-forwarded unchanged to `447d002`. `std.convert` is now
+available on the shared compiler line. Broader G1/D12 user-nominal and query
+coverage remains separate. Next: F05 contract observations, then public
+binary I/O; structured native returns require F06/F08 and an approved wire contract.
 [F04-03A](native/F04-03A.json) integer catalog `834ba38` and
 [F06-03A](native/F06-03A.json) private bounded binary transfers `9a5a459`
 were independently accepted individually and together at `0253ac3` on `ni/g2-private`. All nine remote jobs
@@ -103,7 +104,7 @@ debug/release string parity and 3,103/25/21 new reference cases). Dual-host
 CI and comparison passed. Independent review accepted all four individually
 and together. Reference cases are not public runtime adoption.
 Owner authorized six parallel workstreams with balanced agent allocation.
-Forty-two bounded foundation assignments completed, not forty-two capabilities. STR-02 is separate.
+Forty-three bounded foundation assignments completed, not forty-three capabilities. STR-02 is separate.
 [F03-05A](native/F03-05A.json) independently accepted at `33ceeb9` on
 the `e84a943` baseline. Replaced recursive MIR metadata walks for
 Copy, resource and Child containment and cycle checks. Test-only `f1f03cb`
