@@ -25,7 +25,7 @@ Clippy and 49 MIR tests. Correction review requested fixes for current
 parameter reads after mutation, fresh aggregate overwrites and dynamic indices.
 `2117f6f` passed formatting, check, Clippy, build, 83 focused tests,
 2,335 workspace tests and 50 release tests. Same reviewer accepted all
-corrections. Isolated acceptance awaits Windows/Linux Actions evidence
+corrections. Isolated acceptance awaits [Windows/Linux CI](https://github.com/yom-lang/yom-lang/actions/runs/53203778951)
 for this SHA. Shared compiler unchanged.
 Base `447d002` with ADR-045 `dc16798`; G1 still gates landing.
 Owner deferred shorter error-handling syntax. Keep `match` and `?` unchanged.
