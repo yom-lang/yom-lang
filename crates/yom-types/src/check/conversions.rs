@@ -40,6 +40,14 @@ impl TypeChecker<'_, '_> {
         Some(&args[0])
     }
 
+    pub(super) fn nonconcrete_conversion(&mut self, span: SourceSpan) {
+        self.error(
+            DiagnosticCode::INVALID_GENERIC,
+            "integer conversion needs a concrete source type at definition",
+            span,
+        );
+    }
+
     pub(super) fn select_conversion(
         &mut self,
         family: u8,

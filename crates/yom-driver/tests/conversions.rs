@@ -38,7 +38,7 @@ fn convert_public_example() {
     assert_eq!(output.stdout, b"255\n255\n");
 }
 
-fn reject(source: &str, code: &str, primary: &str, related: Option<&str>) {
+fn reject(source: &str, code: &str, primary: &str, related: Option<&str>) -> usize {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let index = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("yom-convert-{}-{index}", std::process::id()));
@@ -59,6 +59,35 @@ fn reject(source: &str, code: &str, primary: &str, related: Option<&str>) {
     if let Some(expected) = related {
         let span = diagnostic.related[0].span.unwrap();
         assert_eq!(&source[span.start()..span.end()], expected, "{source}");
+    }
+    span.start()
+}
+
+#[test]
+fn convert_generic_expression_diagnostics() {
+    for (body, code, primary) in [
+        (
+            "if convert.to_int(true) > 0:\n        print(1)",
+            "E2005",
+            "true",
+        ),
+        ("convert.to_u8(n)", "E2007", "convert.to_u8"),
+        ("convert.to_int()", "E2010", "convert.to_int()"),
+        (
+            "print(convert.to_int(n, n))",
+            "E2010",
+            "convert.to_int(n, n)",
+        ),
+        ("convert.to_int(mut n)", "E2010", "mut n"),
+        ("print(convert.to_int(move n))", "E2010", "move n"),
+        ("if convert.to_int(x) > 0:\n        print(1)", "E2032", "x"),
+        ("print(convert.to_int(x) > 0)", "E2032", "x"),
+        ("convert.try_u8(n)", "E2025", "convert.try_u8(n)"),
+    ] {
+        let prefix = "import std.convert\n\nfn probe[T](x: T, n: int):\n    ";
+        let source = format!("{prefix}{body}\n\nfn main():\n    probe(1, 255)\n");
+        let start = reject(&source, code, primary, None);
+        assert_eq!(start, prefix.len() + body.find(primary).unwrap());
     }
 }
 

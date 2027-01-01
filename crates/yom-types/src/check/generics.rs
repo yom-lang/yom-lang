@@ -453,14 +453,16 @@ impl Pattern {
             | Self::Collection(..)
             | Self::Option(_)
             | Self::Result(..)
-            | Self::Array(..) => {
-                let index = layouts.iter().position(|p| p == self).unwrap_or_else(|| {
-                    layouts.push(self.clone());
-                    layouts.len() - 1
-                });
-                Some(GenericSlot::Layout(index))
-            }
+            | Self::Array(..) => Some(self.layout_slot(layouts)),
         }
+    }
+
+    fn layout_slot(&self, layouts: &mut Vec<Pattern>) -> GenericSlot {
+        let index = layouts.iter().position(|p| p == self).unwrap_or_else(|| {
+            layouts.push(self.clone());
+            layouts.len() - 1
+        });
+        GenericSlot::Layout(index)
     }
 
     fn visit_parameters(&self, visit: &mut impl FnMut(usize)) {
@@ -1142,6 +1144,21 @@ impl<'m> TypeChecker<'_, 'm> {
             ExprKind::Call {
                 callee,
                 args,
+                type_args,
+            } if self.conversion_family(callee).is_some() => {
+                // The destination never depends on the surrounding expression.
+                // Send malformed shapes and named operands through the same
+                // call checker so the diagnostic points at the actual call
+                // or argument, not at the template's first type parameter.
+                type_args.is_some()
+                    || args.len() != 1
+                    || argument_mode(&args[0]) != ParamMode::Read
+                    || matches!(args[0].kind, ExprKind::Name(_))
+                    || fixed(&args[0])
+            }
+            ExprKind::Call {
+                callee,
+                args,
                 type_args: None,
             } => {
                 let allowed = if contract.is_some() {
@@ -1231,7 +1248,10 @@ impl<'m> TypeChecker<'_, 'm> {
                     name,
                     value: Some(value),
                     ..
-                } if self.fixed_expression(value, None) => {
+                } if self.fixed_expression(value, None)
+                    && !matches!(&value.kind, ExprKind::Call { callee, .. }
+                        if self.conversion_family(callee).is_some()) =>
+                {
                     let id = self.resolution.symbol_at(name.span)?;
                     self.check_statement(statement);
                     body.locals.push(id);
@@ -1324,7 +1344,9 @@ impl<'m> TypeChecker<'_, 'm> {
                     let print = self.is_builtin_callee(callee)
                         && matches!(&callee.kind, ExprKind::Name(id) if id.name == "print")
                         && args.iter().all(|arg| self.fixed_expression(arg, None));
-                    if print || self.fixed_expression(expr, None) {
+                    if self.conversion_family(callee).is_some() {
+                        self.template_operand(f, body, expr, None)?;
+                    } else if print || self.fixed_expression(expr, None) {
                         self.check_statement(statement);
                     } else if let ExprKind::Member { object, field } = &callee.kind {
                         self.check_template_method_call(
@@ -1644,7 +1666,13 @@ impl<'m> TypeChecker<'_, 'm> {
                 let Some(payload) = payload.get(index) else {
                     break;
                 };
-                let slot = payload.slot(&mut body.layouts)?;
+                // A fixed enum payload (for example a checked conversion's
+                // error) already has an identity. Carry it through the same
+                // relocated layout table as the enclosing Result.
+                let slot = match payload {
+                    Pattern::Known(Type::Enum(_)) => payload.layout_slot(&mut body.layouts),
+                    _ => payload.slot(&mut body.layouts)?,
+                };
                 let symbol = self.resolution.symbol_at(binding.span)?;
                 body.slots.insert(symbol, slot);
                 body.locals.push(symbol);
@@ -3177,11 +3205,7 @@ impl<'m> TypeChecker<'_, 'm> {
             let arg = self.conversion_argument(args, value.span, type_args.is_some())?;
             let slot = self.template_operand(f, body, arg, None)?;
             let Some(source) = slot.resolve(&[]) else {
-                self.error(
-                    DiagnosticCode::INVALID_GENERIC,
-                    "integer conversion needs a concrete source type at definition",
-                    arg.span,
-                );
+                self.nonconcrete_conversion(arg.span);
                 return None;
             };
             let ty = self.select_conversion(family, source, arg.span, callee.span, value.span);

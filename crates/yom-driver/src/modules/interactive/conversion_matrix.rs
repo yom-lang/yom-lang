@@ -193,6 +193,63 @@ fn main():
 }
 
 #[test]
+fn convert_generic_expression_paths() {
+    let root = TempDir::new("generic-expressions");
+    let path = root.write(
+        "main.yom",
+        r#"import std.convert
+
+fn witness(b: u8) -> u8:
+    print("once")
+    return b
+
+fn increment[T](tag: T, b: u8) -> int:
+    return convert.to_int(b) + 1
+
+fn positive[T](tag: T, b: u8) -> bool:
+    return convert.to_int(b) > 0
+
+fn exercise[T](tag: T, b: u8, n: int):
+    convert.to_int(b)
+    convert.to_int(witness(b))
+    print(convert.to_int(b))
+    let next = convert.to_int(b) + 1
+    if convert.to_int(b) > 0:
+        print(next)
+    else:
+        print(0)
+    let outcome = convert.try_u8(n)
+    match outcome:
+        case Result.Ok(value):
+            print(convert.to_int(value))
+        case Result.Err(error):
+            print("OutOfRange")
+
+fn main():
+    let byte: u8 = 255
+    let zero: u8 = 0
+    print(increment(true, byte))
+    print(increment(1, zero))
+    print(positive(true, byte))
+    print(positive(1, zero))
+    exercise(true, byte, 255)
+    exercise(true, zero, -1)
+    exercise(1, byte, 256)
+    exercise(1, zero, 0)
+"#,
+    );
+    run(
+        "generic-expressions",
+        &path,
+        concat!(
+            "256\n1\ntrue\nfalse\n",
+            "once\n255\n256\n255\nonce\n0\n0\nOutOfRange\n",
+            "once\n255\n256\nOutOfRange\nonce\n0\n0\n0\n",
+        ),
+    );
+}
+
+#[test]
 fn convert_generics_and_cleanup() {
     let root = TempDir::new("generic");
     let path = root.write(

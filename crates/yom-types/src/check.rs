@@ -10362,6 +10362,18 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     else {
                         return Type::Error;
                     };
+                    // Nested fixed expressions use ordinary inference. A
+                    // symbolic template binding has no concrete type here;
+                    // never defer its classification until specialization.
+                    if let ExprKind::Name(name) = &arg.kind
+                        && let Some(binding) = self.resolution.symbol_for(name.span)
+                        && matches!(binding.kind, SymbolKind::Parameter | SymbolKind::Local)
+                        && !self.local_types.contains_key(&binding.id)
+                        && self.info.symbol_type(binding.id).is_none()
+                    {
+                        self.nonconcrete_conversion(arg.span);
+                        return Type::Error;
+                    }
                     let source = self.infer_expr(arg, None);
                     return self.select_conversion(family, source, arg.span, callee.span, span);
                 }
