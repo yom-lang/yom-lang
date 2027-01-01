@@ -453,7 +453,7 @@ fn classify_live_operand(
         }
         HirExprKind::Literal(yom_types::ConstValue::Int(value)) => LiveOperand::Int(*value as i128),
         HirExprKind::Literal(yom_types::ConstValue::Uint(value)) => {
-            i128::try_from(*value).map_or(LiveOperand::Opaque, LiveOperand::Int)
+            LiveOperand::Int(i128::from(*value))
         }
         HirExprKind::Literal(yom_types::ConstValue::Bool(value)) => LiveOperand::Bool(*value),
         HirExprKind::Literal(yom_types::ConstValue::Float32(value)) => {
@@ -888,19 +888,6 @@ impl<'a> FunctionAnalysis<'a> {
             .iter()
             .any(|successor| *successor < ancestors.len() && ancestors[*successor])
     }
-
-    /// The immediate dominator of `block`: the strict
-    /// dominator dominated by every other strict dominator.
-    fn immediate_dominator(&self, block: usize) -> Option<usize> {
-        let strict: Vec<usize> = (0..self.function.blocks.len())
-            .filter(|candidate| *candidate != block && self.dominates(*candidate, block))
-            .collect();
-        strict.iter().copied().find(|candidate| {
-            strict
-                .iter()
-                .all(|other| other == candidate || self.dominates(*other, *candidate))
-        })
-    }
 }
 
 /// Reverse reachability from `seeds` over predecessor lists:
@@ -1173,19 +1160,18 @@ fn trap_blocks_for(function: &MirFunction, clause_span: SourceSpan) -> HashSet<u
 }
 
 /// Whether `value` actually feeds the trap predicate: a
-/// backward slice from the branch conditions of the trap's
-/// predicate region — blocks dominated by the immediate
-/// dominator of the final branch block that targets the trap,
-/// so true short-circuit predicate branches (matching,
-/// rhs/short-circuit and join blocks) seed the slice, while
-/// contract-detail operands (diagnostic snapshots, not
-/// predicate uses) and arbitrary body branches that merely
-/// reach the trap never do — following only definitions that
-/// may reach each use (dominating definitions when they exist,
-/// otherwise may-reach definitions at control joins) through
-/// operand uses and field/index store-load roundtrips. A
-/// merely reachable use elsewhere (a decoy copy in the body
-/// or the shared exit) never enters this slice.
+/// backward slice seeded only from the final branch condition
+/// targeting the trap (contract-detail operands are diagnostic
+/// snapshots, not predicate uses, and arbitrary body branches
+/// that merely reach the trap are never seeds), following only
+/// definitions that may reach each use (dominating definitions
+/// when they exist, otherwise may-reach definitions at control
+/// joins, where the slice also expands through the branch
+/// conditions dominating the join arms so true short-circuit
+/// left operands are control dependencies) through operand
+/// uses and field/index store-load roundtrips. A merely
+/// reachable use elsewhere (a decoy copy or reconverging body
+/// branch) never enters this slice.
 fn value_feeds_trap(
     analysis: &FunctionAnalysis<'_>,
     value: LocalId,
@@ -1194,40 +1180,22 @@ fn value_feeds_trap(
     let function = analysis.function;
     let mut stack: Vec<(LocalId, (usize, usize))> = Vec::new();
     for trap_block in trap_blocks {
-        // Predicate region: root at the immediate dominator of
-        // the final branch block targeting this trap. Its
-        // dominated blocks that can reach the trap are exactly
-        // the predicate evaluation blocks (matching, logical
-        // rhs/short-circuit and join blocks); contract-detail
-        // operands and body branches that merely reach the
-        // trap are not seeds.
-        let can_reach_trap = analysis.blocks_that_can_reach(*trap_block);
-        let finals: Vec<usize> = analysis.predecessors[*trap_block]
-            .iter()
-            .copied()
-            .filter(|predecessor| {
-                matches!(
-                    &function.blocks[*predecessor].terminator.kind,
-                    TerminatorKind::Branch {
-                        then_block,
-                        else_block,
-                        ..
-                    } if then_block.index() == *trap_block || else_block.index() == *trap_block
-                )
-            })
-            .collect();
-        for final_block in finals {
-            let region_root = analysis
-                .immediate_dominator(final_block)
-                .unwrap_or(final_block);
-            for (block_index, block) in function.blocks.iter().enumerate() {
-                if can_reach_trap[block_index]
-                    && analysis.dominates(region_root, block_index)
-                    && let TerminatorKind::Branch { condition, .. } = &block.terminator.kind
-                    && let Some(local) = operand_local(condition)
-                {
-                    stack.push((local, (block_index, block.instructions.len())));
-                }
+        // Seed only the final predicate condition: branch
+        // blocks targeting this trap. Short-circuit left
+        // operands enter below through join control expansion.
+        for predecessor in &analysis.predecessors[*trap_block] {
+            if let TerminatorKind::Branch {
+                condition,
+                then_block,
+                else_block,
+            } = &function.blocks[*predecessor].terminator.kind
+                && (then_block.index() == *trap_block || else_block.index() == *trap_block)
+                && let Some(local) = operand_local(condition)
+            {
+                stack.push((
+                    local,
+                    (*predecessor, function.blocks[*predecessor].instructions.len()),
+                ));
             }
         }
     }
@@ -1262,11 +1230,31 @@ fn value_feeds_trap(
                 }
             }
         }
-        let defs = if dominating_defs.is_empty() {
+        let used_may_reach = dominating_defs.is_empty();
+        let defs = if used_may_reach {
             may_defs
         } else {
             dominating_defs
         };
+        if used_may_reach {
+            // Control dependence at a join (short-circuit
+            // predicate): the branch conditions dominating each
+            // may-reach definition block steer which definition
+            // executes, so they are dependencies too. This only
+            // triggers on may-reach (join) definitions — a
+            // simple predicate with a dominating definition
+            // never expands to body branches.
+            for (def_pos, _) in &defs {
+                for (block_index, block) in function.blocks.iter().enumerate() {
+                    if analysis.dominates(block_index, def_pos.0)
+                        && let TerminatorKind::Branch { condition, .. } = &block.terminator.kind
+                        && let Some(local) = operand_local(condition)
+                    {
+                        stack.push((local, (block_index, block.instructions.len())));
+                    }
+                }
+            }
+        }
         for (def_pos, kind) in defs {
             let mut operand_locals = Vec::new();
             collect_instruction_uses(kind, &mut operand_locals);
@@ -1375,7 +1363,7 @@ fn resolve_int_operand(
 ) -> Option<i128> {
     match operand {
         Operand::Const(yom_types::ConstValue::Int(value)) => Some(i128::from(*value)),
-        Operand::Const(yom_types::ConstValue::Uint(value)) => i128::try_from(*value).ok(),
+        Operand::Const(yom_types::ConstValue::Uint(value)) => Some(i128::from(*value)),
         Operand::Local(local) => {
             let (def_pos, kind) = single_preceding_def(analysis, *local, bound)?;
             match kind {
@@ -1386,7 +1374,7 @@ fn resolve_int_operand(
                 InstructionKind::Const {
                     value: yom_types::ConstValue::Uint(value),
                     ..
-                } => i128::try_from(*value).ok(),
+                } => Some(i128::from(*value)),
                 InstructionKind::Copy { source, .. } => {
                     resolve_int_operand(analysis, source, def_pos)
                 }
