@@ -1,5 +1,6 @@
 {
-  "id":"F04-04A","phase":4,"required_phase_gate":"P3","status":"blocked","owner":"Lead","review_required":true,
+  "id":"F04-04A","phase":4,"required_phase_gate":"P3","status":"in_progress","owner":"Lead","review_required":true,
+  "resumption":"Same compiler-builder resumed after owner continuation request; 28 tracked edits and four new files preserved. No validation of those edits yet.",
   "interruption":"Builder usage limit after d120f1a; uncommitted implementation preserved in ni/convert-e2e. Owner requested continuation. Resume same assignment before validation.",
   "dispatch":"Sole compiler-builder on ni/convert-e2e resumed full isolated implementation after confirmed red.",
   "checkpoint":"Clean d120f1a86cd8b22ba3057b1e7aa076ad16834e0a atop a9c8b60, only owner example and driver test, YomYNI01 config only. rbuild cargo test --locked -p yom-driver --test conversions convert_public_example -- --exact job 20270101T085537Z-9826c5885450 failed as expected (101): only E2024 missing exports to_int (79..85) and try_u8 (129..135). No native output yet.",
