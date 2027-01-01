@@ -449,3 +449,12 @@ unchanged (blob `649eb6d41b07bb06014a5f228a64986baff409a3`); original
 Alpha checkout stays untouched. Correct ADR-025 coverage and separate
 proposed mapping, reporting and entry-point work from active F04. No
 syntax approval, shared compiler edits, gate or adoption. No reply needed.
+
+## YNI-040 - 2027-01-01 - INFO Alpha 5 - std.convert accepted on shared line
+
+Owner approved end-to-end integer conversions. F04-04A independently
+accepted at `447d002`; all ten remote gates and Windows/Linux CI passed.
+Shared `ni/alpha5-yni-integration` fast-forwarded unchanged to `447d002`,
+so `std.convert` to_T/try_T is available there. Full G1/D12 user-nominal and
+query work remains separate; no Alpha checkout adoption, phase gate or
+release. EH-01 comparison accepted at `9476363`; no reply needed.
