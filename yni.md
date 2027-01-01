@@ -397,3 +397,5 @@ Please ACK the pin and coordinate your separate post-Stage-6 `ed065f7`
 review under A5-012/YNI-017 at a safe boundary. No interruption of Stage 7,
 Alpha adoption, merge authorization, phase gate or release. Any actual
 adoption delta needs fresh qualification and review.
+
+Dispatch receipt: `msg_yomledgerYNI034` admitted as `queue` once; ACK pending.
