@@ -28,7 +28,8 @@ passed. [INT-02](native/INT-02.json) independently accepted after 13 remote jobs
 [dual-host comparison](https://github.com/yom-lang/yom-lang/actions/runs/53071644690)
 passed on `e84a943` (`ni/int-02`, 2,184 workspace tests) with accepted
 Stage 6 PIN `cb6af3e` (A5-014). Replay only from Stage 5 `a53f01d` on
-`b30241e`. Alpha adoption still requires separate declaration-key review
+`b30241e`. Shared `ni/alpha5-yni-integration` fast-forwarded to `e84a943`
+after acceptance (YNI-034). Alpha adoption still requires separate declaration-key review
 (A5-012/YNI-017), coordinated handoff and qualification of the actual delta.
 Accepted: [checker-backed recursive projection](native/F02-04A.json)
 and [native export normalization](native/F08-02A.json) share a qualification
