@@ -3,6 +3,7 @@
   "implementation":"b608bc108f3123faa322a86394c6fc3e9474132c joined in 3bcaafdb36de88ddbc5473848b24c52b951af59b on accepted verifier 33ceeb9.",
   "design_review":"Individual and combined ACCEPT at 38630da with append/reserve controls. P3 and dependencies confirmed.",
   "title":"Executable overlapping byte copy and injected binary file controls (06b/c)",
+  "focused":"Clean 3bcaafd YomYNI01 --no-sync 20270101T042356Z-3a36c362a143 passed 25 reference cases and 7 mutation controls.",
   "dependencies":["F01-01","F06-01","INT-02"],
   "contract":"foundation/reference-wave.md is binding for base, isolation, gates, scope, validation, rollback and reporting. Parent F06.md steps 2/3 fixture portion only.",
   "allowed_files":["native-lab/foundation/cases/F06/bulk_io.py"],

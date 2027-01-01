@@ -5,16 +5,18 @@ Alpha 5 and YNI priorities, assignments, integration and owner reporting.
 Alpha confirmed the handoff (YNI-036 / A5-017 / YNI-037). Future Alpha
 dispatch routes through this lead. Alpha is idle at `82e3188` with Stage 7
 accepted at `fdd4a07`; preserve checkout ownership and unrelated local edits.
-`e84a943` is the qualified shared
+`33ceeb9` is the qualified shared
 compiler baseline, not Alpha adoption. Review and owner gates still apply.
 
 **Native priority on `ni/yni`:** New integrations paused for foundation work.
 Owner approved [STR-02](native/STR-02.json) direct counted string ordering;
-ADR-042 is on `ni/str-02` at `6e98582`. Design review pending. The
+ADR-042 is on `ni/str-02` at `6e98582`. Design accepted; `a8cbf2e` reproduced
+four E2007 rejections and implementation is underway. The
 [parallel references](native/foundation/reference-wave.md) for integer
-ranges, byte/file controls and structured results are in progress in three
-isolated worktrees after individual and combined design ACCEPT `38630da`.
-These are separate from public runtime adoption.
+ranges, byte/file controls and structured results are testing on `ni/ref-wave`
+at `3bcaafd` after individual and combined design ACCEPT `38630da`.
+All three focused reference commands passed (3,103/25/21 cases), pending
+combined qualification and review. These are separate from public runtime adoption.
 Owner authorized six parallel workstreams with balanced agent allocation.
 Thirty-four bounded foundation assignments completed, not thirty-four capabilities.
 [F03-05A](native/F03-05A.json) independently accepted at `33ceeb9` on

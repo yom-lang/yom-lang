@@ -38,3 +38,11 @@ Require `windows-native.yml` Linux/Windows/comparison on joined SHA;
 it does not run Python references on Windows. Record individual results,
 combined evidence and independent verdicts. No shared-lane advancement
 without reconciling and qualifying any changed base.
+
+Integration record: `e84a943` fast-forwarded to independently accepted
+`33ceeb9` (MIR only) before joining `06a9ba0`, `b608bc1`, `856ecb3`
+unchanged at `3bcaafd`. Run focused references first. For consolidated
+qualification, join the disjoint STR-02 checker, tests and docs after its
+separate red checkpoint. Rerun every task command on the exact combined SHA
+including the references; one workspace and dual-host run, fresh independent
+individual and combined verdicts. No dependency on unaccepted functionality.

@@ -3,6 +3,7 @@
   "implementation":"06a9ba086a4e2f092546108dcc4c995268097ef0 joined in 3bcaafdb36de88ddbc5473848b24c52b951af59b on accepted verifier 33ceeb9.",
   "design_review":"Individual and combined ACCEPT at 38630da after decimal-only expectations and five distinct byte cases clarified. P3 and dependencies confirmed.",
   "title":"Executable integer range and boundary oracle (04a)",
+  "focused":"Clean 3bcaafd YomYNI01 20270101T042312Z-784bbe9d3fab passed 3103 vectors, 41 total/59 checked pairs, 6 mutation controls.",
   "dependencies":["F01-01","F04-01","INT-02"],
   "contract":"foundation/reference-wave.md is binding for base, isolation, gates, scope, validation, rollback and reporting. Parent F04.md step 1 and oracle portion of step 2 only.",
   "allowed_files":["native-lab/foundation/cases/F04/check.py"],
