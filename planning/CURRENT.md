@@ -20,7 +20,8 @@ Review returned cycle, predicate dependency and computed operand findings
 plus a generic forwarding fixture gap. `ef564ba` passed Clippy and 65 focused
 tests, 50 release and 2,318 workspace tests. CI did not start. Review
 accepted cycles and forwarding. B2 correction `7a3baaa` passed formatting
-and 77 focused tests; correction review and remaining checks underway.
+and 77 focused tests. Workspace check passed; Clippy stopped the run on
+two repeated complex types. Builder correcting; review pinned to `7a3baaa`.
 Base `447d002` with ADR-045 `dc16798`; G1 still gates landing.
 Owner deferred shorter error-handling syntax. Keep `match` and `?` unchanged.
 Owner approved a separate [EH-01](native/EH-01.json) comparison and
