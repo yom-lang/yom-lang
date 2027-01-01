@@ -25,7 +25,9 @@ one catalog. ADR-043 on `ni/integer-catalog` at `58a2315`; no float or ABI appro
 tests and focused Clippy passed; `834ba38` fixed the assertion wrap
 and passed formatting and five release tests. Combined qualification pending.
 [F06-03A](native/F06-03A.json) private bounded binary transfers `9a5a459`
-are testing jointly at `0253ac3` on `ni/g2-private`. No shared landing before G1;
+are testing jointly at `0253ac3` on `ni/g2-private`. All nine remote jobs
+passed including 2,213 workspace tests. [Dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/53102974633)
+and independent review pending. No shared landing before G1;
 public I/O waits for F04/F05. Structured native returns still need G4.
 [F03-06A](native/F03-06A.json) pairs the F02 checker projection with
 production MIR admission for ordinary fields and variants. Design accepted
