@@ -1,5 +1,6 @@
 {
-  "id":"F05-04A","phase":4,"required_phase_gate":"P3","status":"changes_requested","owner":"Lead","review_required":true,
+  "id":"F05-04A","phase":4,"required_phase_gate":"P3","status":"testing","owner":"Lead","review_required":true,
+  "third_correction_cycle":"B2 returned together to original builder. Exclusive focused validation in Yom-observe on server; full checks and delta review follow focused pass.",
   "review_3":"ef564ba2812a7c80cd2c7dc7ce946036f140bbfd clean staged snapshot; prior rbuild default 20270101T193406Z-7b60f4110917; release lib 5 20270101T193523Z-88f284313a84; release driver 45 20270101T193711Z-ee4a8bd2fe0c; profile check 2318 20270101T193743Z-27a4cd7c99e7 passed. Wrapper remained in staging directory; Git check failed before CI. Same reviewer CHANGES_REQUESTED: B1 cycles resolved, 05d accepted. B2 reject duplicate/dead trap seeds, reconverging logical branch decoys, unrelated-index and overwritten-field stores, stale mutable index copies/field reads, array literal/repeat misplacement and incorrect load lengths. Add E9000 regressions and valid short circuit controls. No semantics change.",
   "focused_corrections":{
     "commands":"Clean checkout-index snapshots YomYNI01 config only; job IDs in order: rbuild cargo fmt --all; rbuild --no-sync chown -R 1002:1002 /workspace; rbuild --download changed Rust paths; rbuild --no-sync --profile clippy; rbuild --no-sync cargo test --locked --no-fail-fast -p yom-driver -p yom-types -p yom-mir observation. Clippy and tests on remote-formatted contents.",
