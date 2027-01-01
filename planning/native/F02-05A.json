@@ -1,5 +1,6 @@
 {
-  "id":"F02-05A","phase":4,"required_phase_gate":"P3","status":"ready","owner":"Lead","review_required":true,
+  "id":"F02-05A","phase":4,"required_phase_gate":"P3","status":"in_progress","owner":"Lead","review_required":true,
+  "dispatch":"Compiler-builder on ni/source-results, test-only checkpoint before production code.",
   "title":"End-to-end source result composition and checker-bound MIR payload verification",
   "design_review":"052d872 CHANGES_REQUESTED B1-B4; independent re-review 3940dbe ACCEPT, all resolved including combined F02/F03 isolation. P3 approved, five dependencies complete.",
   "B1":"Keep os_json.rs E2024 and no-artifact assertion; change bad_sample/lib.yom to pub fn unsupported(x: Result[JsonValue, int]) -> int returning 1 and bad/main.yom to import sample and call a separate valid pub fn one() -> int returning 1 in same dependency. The disallowed sealed parameter is intentionally unused. Add positive Result[void,JsonError] unit success through real matching in the source_result_ suite.",
