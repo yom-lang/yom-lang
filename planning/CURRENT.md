@@ -10,6 +10,9 @@ compiler baseline, not Alpha adoption. Review and owner gates still apply.
 
 **Native priority on `ni/yni`:** New integrations paused for foundation work.
 Owner deferred shorter error-handling syntax. Keep `match` and `?` unchanged.
+Owner approved a separate [EH-01](native/EH-01.json) comparison and
+follow-up design workstream in `ni/error-handling` from Alpha `82e3188`.
+Document-only scope under design review; no overlapping compiler edits.
 **Owner compiler design rule:** Remove arbitrary restrictions at their
 source. Prefer general type, ownership and capability rules over lists
 of permitted shapes, libraries or spellings. Demonstrate reuse with a
@@ -55,7 +58,9 @@ passed ten remote jobs including 2,249 workspace tests and 66 release
 driver tests. [Dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/53134172115)
 and comparison passed. Both hosts ran the matrix and owner example in debug
 and release. Review requested B1 corrections for nested expressions and
-statements in generic bodies. Corrected `21c2e2e` is testing.
+statements in generic bodies. Corrected `21c2e2e` passed all ten remote
+checks including 2,251 workspace tests. [Dual-host rerun](https://github.com/yom-lang/yom-lang/actions/runs/53140065688)
+and fresh independent review pending.
 Still isolated until G1 and D12 are satisfied.
 Public binary file and byte operations follow F04/F05;
 structured native returns require F06/F08 and an approved wire contract.
