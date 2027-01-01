@@ -250,6 +250,65 @@ fn main():
 }
 
 #[test]
+fn convert_generic_concrete_error_patterns() {
+    let root = TempDir::new("generic-concrete-errors");
+    let path = root.write(
+        "main.yom",
+        r#"import std.convert
+
+fn checked[T](tag: T, n: int) -> Result[u8, ConversionError]:
+    if n < 0:
+        return Result.Err(ConversionError.OutOfRange)
+    return convert.try_u8(n)
+
+fn describe[T](tag: T, n: int) -> int:
+    match convert.try_u8(n):
+        case Result.Ok(value):
+            return convert.to_int(value)
+        case Result.Err(error):
+            match error:
+                case ConversionError.OutOfRange:
+                    return 0
+    return 1
+
+fn nested[T](tag: T, take outcome: Result[u8, ConversionError]) -> Result[u8, ConversionError]:
+    match outcome:
+        case Result.Ok(value):
+            return Result.Ok(value)
+        case Result.Err(error):
+            match error:
+                case ConversionError.OutOfRange:
+                    return Result.Err(ConversionError.OutOfRange)
+
+fn show(take outcome: Result[u8, ConversionError]):
+    match outcome:
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(error):
+            match error:
+                case ConversionError.OutOfRange:
+                    print("OutOfRange")
+
+fn main():
+    show(checked(true, 255))
+    show(checked(1, 256))
+    show(checked(true, -1))
+    print(describe(true, 255))
+    print(describe(1, 256))
+    let ok = checked(true, 7)
+    show(nested(true, move ok))
+    let bad = checked(1, 256)
+    show(nested(true, move bad))
+"#,
+    );
+    run(
+        "generic-concrete-errors",
+        &path,
+        "255\nOutOfRange\nOutOfRange\n255\n0\n7\nOutOfRange\n",
+    );
+}
+
+#[test]
 fn convert_generics_and_cleanup() {
     let root = TempDir::new("generic");
     let path = root.write(

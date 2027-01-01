@@ -64,6 +64,53 @@ fn reject(source: &str, code: &str, primary: &str, related: Option<&str>) -> usi
 }
 
 #[test]
+fn convert_generic_concrete_composite_operands() {
+    let cases = [
+        (
+            "import std.convert\n\nfn probe[T](tag: T, n: int) -> int:\n    let outcome = convert.try_u8(n)\n    return convert.to_int(outcome)\n\nfn main():\n    print(probe(true, 1))\n",
+            "outcome",
+            "convert.to_int",
+        ),
+        (
+            "import std.convert\n\nfn probe[T](tag: T, outcome: Result[u8, ConversionError]) -> int:\n    return convert.to_int(outcome)\n\nfn main():\n    print(1)\n",
+            "outcome",
+            "convert.to_int",
+        ),
+        (
+            "import std.convert\n\nfn probe[T](tag: T, outcome: Result[u8, int]) -> int:\n    print(convert.to_int(outcome))\n\nfn main():\n    print(1)\n",
+            "outcome",
+            "convert.to_int",
+        ),
+        (
+            "import std.convert\n\nfn probe[T](tag: T, outcome: Option[u8]) -> int:\n    return convert.try_int(outcome)\n\nfn main():\n    print(1)\n",
+            "outcome",
+            "convert.try_int",
+        ),
+        (
+            "import std.convert\n\nfn probe[T](tag: T, outcome: [u8; 2]) -> int:\n    convert.to_int(outcome)\n    return 1\n\nfn main():\n    print(1)\n",
+            "outcome",
+            "convert.to_int",
+        ),
+        (
+            "import std.convert\n\nstruct Box[T]:\n    value: T\n\nfn probe[T](tag: T, outcome: Box[u8]) -> int:\n    print(convert.try_int(outcome))\n    return 1\n\nfn main():\n    print(1)\n",
+            "outcome",
+            "convert.try_int",
+        ),
+        (
+            "import std.convert\n\nfn probe[T](tag: T, outcome: List[u8]) -> int:\n    return convert.to_int(outcome)\n\nfn main():\n    print(1)\n",
+            "outcome",
+            "convert.to_int",
+        ),
+    ];
+    for (source, primary, callee) in cases {
+        let start = reject(source, "E2005", primary, Some(callee));
+        let call = source.find(callee).expect("callee present");
+        let expected = call + source[call..].find('(').expect("argument start") + 1;
+        assert_eq!(start, expected, "{source}");
+    }
+}
+
+#[test]
 fn convert_generic_expression_diagnostics() {
     for (body, code, primary) in [
         (

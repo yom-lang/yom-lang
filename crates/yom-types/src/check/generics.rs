@@ -94,6 +94,7 @@ struct TemplateMethodSite<'a> {
 enum CompilerConstructor {
     Option,
     Result,
+    Nominal(CompilerNominal),
 }
 
 struct CompilerConstructorCall<'a> {
@@ -348,6 +349,7 @@ impl Pattern {
             Self::Known(Type::Primitive(p)) if *p != Primitive::Void => {
                 Some(ForwardType::Direct(GenericSlot::Fixed(*p)))
             }
+            Self::Known(Type::Enum(_)) => Some(ForwardType::Direct(self.slot(layouts)?)),
             Self::Known(_) => None,
             Self::Option(inner) => Some(ForwardType::Option(inner.slot(layouts)?)),
             _ => Some(ForwardType::Direct(self.slot(layouts)?)),
@@ -364,6 +366,7 @@ impl Pattern {
         match self {
             Self::Parameter(i) => slots[*i],
             Self::Known(Type::Primitive(p)) => Some(ForwardType::Direct(GenericSlot::Fixed(*p))),
+            Self::Known(Type::Enum(_)) => Some(ForwardType::Direct(self.slot(layouts)?)),
             Self::Known(_) => None,
             Self::Nominal(id, args) => {
                 let args = args
@@ -448,6 +451,7 @@ impl Pattern {
             Self::Known(Type::Primitive(p)) if *p != Primitive::Void => {
                 Some(GenericSlot::Fixed(*p))
             }
+            Self::Known(Type::Enum(_)) => Some(self.layout_slot(layouts)),
             Self::Known(_) => None,
             Self::Nominal(..)
             | Self::Collection(..)
@@ -1282,7 +1286,7 @@ impl<'m> TypeChecker<'_, 'm> {
                     };
                     let _ = self.check_borrowed_loop_move(value, value.span);
                     let slot = self.template_operand(f, body, value, expected)?;
-                    if let Some(ty) = slot.resolve(&[]) {
+                    if let Some(ty) = self.concrete_template_type(body, slot, name.span) {
                         self.local_types.insert(id, ty);
                         self.info.record_symbol(id, ty);
                     }
@@ -1401,7 +1405,7 @@ impl<'m> TypeChecker<'_, 'm> {
                         continue;
                     }
                     let _ = self.check_borrowed_loop_move(expr, expr.span);
-                    if let Some(ty) = body.result.resolve(&[])
+                    if let Some(ty) = self.concrete_template_type(body, body.result, expr.span)
                         && self.fixed_expression(expr, None)
                     {
                         self.infer_expr(expr, Some(ty));
@@ -1545,6 +1549,36 @@ impl<'m> TypeChecker<'_, 'm> {
                     ],
                 )
             }
+            Pattern::Known(Type::Enum(symbol)) => {
+                let Some((name, variants)) = self.info.enum_by_symbol(symbol).map(|info| {
+                    let variants = info
+                        .variants
+                        .iter()
+                        .map(|variant| {
+                            (
+                                variant.name.clone(),
+                                variant
+                                    .payload
+                                    .iter()
+                                    .map(|field| Pattern::Known(field.ty))
+                                    .collect(),
+                            )
+                        })
+                        .collect();
+                    (info.name.clone(), variants)
+                }) else {
+                    self.error(
+                        DiagnosticCode::TYPE_MISMATCH,
+                        format!(
+                            "`match` requires an enum value, found `{}`",
+                            self.display_type(Type::Enum(symbol))
+                        ),
+                        scrutinee.span,
+                    );
+                    return None;
+                };
+                (name, Some(symbol), variants)
+            }
             _ => {
                 self.error(
                     DiagnosticCode::TYPE_MISMATCH,
@@ -1556,7 +1590,7 @@ impl<'m> TypeChecker<'_, 'm> {
         };
         let mut seen: HashMap<usize, SourceSpan> = HashMap::new();
         for arm in arms {
-            let qualifier = self
+            let mut qualifier = self
                 .resolution
                 .symbol_at(arm.enum_name.span)
                 .filter(|symbol| {
@@ -1565,6 +1599,25 @@ impl<'m> TypeChecker<'_, 'm> {
                         .get(*symbol)
                         .is_some_and(|info| info.kind == SymbolKind::Enum)
                 });
+            if qualifier.is_none()
+                && let Some(expected) = template
+                && ((self.is_option_fallback_name(&arm.enum_name)
+                    && self.option_payload(expected).is_some())
+                    || (self.is_result_fallback_name(&arm.enum_name)
+                        && self.result_pair(expected).is_some())
+                    || CompilerNominal::lookup(&arm.enum_name.name).is_some_and(|kind| {
+                        self.is_fallback_name(&arm.enum_name, kind.name())
+                            && self.nominal_symbols.get(&kind) == Some(&expected)
+                    })
+                    || (self.is_json_error_fallback_name(&arm.enum_name)
+                        && self.is_json_error_symbol(expected))
+                    || matches!(
+                        self.os_fallback_enum_name(&arm.enum_name),
+                        Some(os) if self.os_enum_of_symbol(expected) == Some(os)
+                    ))
+            {
+                qualifier = Some(expected);
+            }
             match (template, qualifier) {
                 (Some(expected), Some(symbol)) if symbol == expected => {}
                 (Some(_), Some(symbol)) => {
@@ -1666,17 +1719,11 @@ impl<'m> TypeChecker<'_, 'm> {
                 let Some(payload) = payload.get(index) else {
                     break;
                 };
-                // A fixed enum payload (for example a checked conversion's
-                // error) already has an identity. Carry it through the same
-                // relocated layout table as the enclosing Result.
-                let slot = match payload {
-                    Pattern::Known(Type::Enum(_)) => payload.layout_slot(&mut body.layouts),
-                    _ => payload.slot(&mut body.layouts)?,
-                };
+                let slot = payload.slot(&mut body.layouts)?;
                 let symbol = self.resolution.symbol_at(binding.span)?;
                 body.slots.insert(symbol, slot);
                 body.locals.push(symbol);
-                if let Some(ty) = slot.resolve(&[]) {
+                if let Some(ty) = self.concrete_template_type(body, slot, binding.span) {
                     self.local_types.insert(symbol, ty);
                     self.info.record_symbol(symbol, ty);
                 }
@@ -1726,6 +1773,37 @@ impl<'m> TypeChecker<'_, 'm> {
                 .cloned()
                 .unwrap_or(Pattern::Known(Type::Error)),
         }
+    }
+
+    /// Resolve a pattern that contains no type parameter to its checked type.
+    fn concrete_pattern_type(&mut self, pattern: &Pattern, span: SourceSpan) -> Option<Type> {
+        if !pattern.is_concrete() {
+            return None;
+        }
+        let empty = Bindings {
+            names: &[],
+            values: Vec::new(),
+        };
+        let ty = self.substitute(pattern, &empty, span)?;
+        (!ty.is_error()).then_some(ty)
+    }
+
+    /// Resolve a concrete template slot; parameter-dependent slots remain symbolic.
+    fn concrete_template_type(
+        &mut self,
+        body: &TemplateBody,
+        slot: GenericSlot,
+        span: SourceSpan,
+    ) -> Option<Type> {
+        let pattern = self.template_pattern_from_slot(body, slot);
+        self.concrete_pattern_type(&pattern, span)
+    }
+
+    fn template_slot_has_parameter(&self, body: &TemplateBody, slot: GenericSlot) -> bool {
+        let pattern = self.template_pattern_from_slot(body, slot);
+        let mut found = false;
+        pattern.visit_parameters(&mut |_| found = true);
+        found
     }
 
     fn check_borrowed_loop_move(&mut self, expr: &Expr, span: SourceSpan) -> bool {
@@ -2080,7 +2158,7 @@ impl<'m> TypeChecker<'_, 'm> {
         };
         body.slots.insert(binding_symbol, item_slot);
         body.locals.push(binding_symbol);
-        if let Some(ty) = item_slot.resolve(&[]) {
+        if let Some(ty) = self.concrete_template_type(body, item_slot, name.span) {
             self.local_types.insert(binding_symbol, ty);
             self.info.record_symbol(binding_symbol, ty);
         }
@@ -2181,6 +2259,17 @@ impl<'m> TypeChecker<'_, 'm> {
             result,
             inputs: indices,
         };
+        for (param, &slot) in f.params.iter().zip(&body.inputs) {
+            if let Some(id) = self.resolution.symbol_at(param.name.span)
+                && let Some(ty) = self.concrete_template_type(&body, slot, param.span)
+            {
+                self.local_types.insert(id, ty);
+                self.info.record_symbol(id, ty);
+            }
+        }
+        if let Some(ty) = self.concrete_template_type(&body, result, f.span) {
+            self.current_return = ty;
+        }
         self.check_template_block(&f.body, f, &mut body)?;
         for (&id, slot) in &body.slots {
             if !matches!(slot, GenericSlot::Fixed(_)) {
@@ -2236,6 +2325,8 @@ impl<'m> TypeChecker<'_, 'm> {
             CompilerConstructor::Option
         } else if self.result_fallback_ident(object).is_some() {
             CompilerConstructor::Result
+        } else if let Some(kind) = self.nominal_fallback(object) {
+            CompilerConstructor::Nominal(kind)
         } else {
             return None;
         };
@@ -2415,6 +2506,51 @@ impl<'m> TypeChecker<'_, 'm> {
                         None
                     }
                 }
+            }
+            CompilerConstructor::Nominal(kind) => {
+                let Type::Enum(symbol) = self.intern_compiler_nominal(kind, value.span) else {
+                    return None;
+                };
+                let Some(variant) = self
+                    .info
+                    .enum_by_symbol(symbol)
+                    .and_then(|info| info.variants.iter().find(|v| v.name == field.name).cloned())
+                else {
+                    self.error(
+                        DiagnosticCode::ENUM_ERROR,
+                        format!("enum `{}` has no variant `{}`", kind.name(), field.name),
+                        field.span,
+                    );
+                    return None;
+                };
+                if args.len() != variant.payload.len() {
+                    self.error(
+                        DiagnosticCode::INVALID_CALL,
+                        format!(
+                            "`{}.{}` expects {} payload value(s), found {}",
+                            kind.name(),
+                            field.name,
+                            variant.payload.len(),
+                            args.len()
+                        ),
+                        value.span,
+                    );
+                    return None;
+                }
+                for (arg, payload_field) in args.iter().zip(&variant.payload) {
+                    let payload_expr = unwrap_argument(arg);
+                    if argument_mode(arg) != ParamMode::Read {
+                        self.error(
+                            DiagnosticCode::INVALID_CALL,
+                            "enum payload arguments are plain values; remove `mut` or `move`",
+                            arg.span,
+                        );
+                        return None;
+                    }
+                    let expected = Pattern::Known(payload_field.ty).slot(&mut body.layouts)?;
+                    self.template_operand(f, body, payload_expr, Some(expected))?;
+                }
+                finish(Pattern::Known(Type::Enum(symbol)), body)
             }
         }
     }
@@ -3204,8 +3340,11 @@ impl<'m> TypeChecker<'_, 'm> {
         {
             let arg = self.conversion_argument(args, value.span, type_args.is_some())?;
             let slot = self.template_operand(f, body, arg, None)?;
-            let Some(source) = slot.resolve(&[]) else {
-                self.nonconcrete_conversion(arg.span);
+            let pattern = self.template_pattern_from_slot(body, slot);
+            let Some(source) = self.concrete_pattern_type(&pattern, arg.span) else {
+                if self.template_slot_has_parameter(body, slot) {
+                    self.nonconcrete_conversion(arg.span);
+                }
                 return None;
             };
             let ty = self.select_conversion(family, source, arg.span, callee.span, value.span);
@@ -3221,7 +3360,7 @@ impl<'m> TypeChecker<'_, 'm> {
             }
         } else if self.fixed_expression(value, None) {
             let ty = self.infer_expr(value, expected.and_then(|s| s.resolve(&[])));
-            GenericSlot::from_pattern(&Pattern::Known(ty))?
+            Pattern::Known(ty).slot(&mut body.layouts)?
         } else if let Some(call) = compiler_variant {
             self.template_compiler_constructor(f, body, value, call, expected)?
         } else if matches!(value.kind, ExprKind::StructLit { .. }) || variant.is_some() {
@@ -3341,7 +3480,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 fixed => fixed,
             };
             body.projections.insert(value.span, (index, slot));
-            if let Some(ty) = slot.resolve(&[]) {
+            if let Some(ty) = self.concrete_template_type(body, slot, value.span) {
                 self.info.record_expr(value.span, ty);
             } else {
                 self.symbolic_projections.insert(value.span);

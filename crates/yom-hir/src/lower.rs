@@ -753,11 +753,20 @@ impl Lowerer<'_> {
                             let names: &[&str] = match arm.enum_name.name.as_str() {
                                 "Option" => &["None", "Some"],
                                 "Result" => &["Ok", "Err"],
-                                _ => {
-                                    return Err(self.internal(
-                                        arm.enum_name.span,
-                                        "missing generic enum qualifier",
-                                    ));
+                                "InputError" => &yom_types::INPUT_ERROR_VARIANTS,
+                                "ConversionError" => &["OutOfRange"],
+                                "JsonError" => &yom_types::JSON_ERROR_VARIANTS,
+                                other => {
+                                    let Some(os) = yom_types::OsEnum::ALL
+                                        .into_iter()
+                                        .find(|os| os.name() == other)
+                                    else {
+                                        return Err(self.internal(
+                                            arm.enum_name.span,
+                                            "missing generic enum qualifier",
+                                        ));
+                                    };
+                                    os.variants()
                                 }
                             };
                             names
