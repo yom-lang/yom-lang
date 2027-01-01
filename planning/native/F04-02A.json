@@ -1,5 +1,6 @@
 {
-  "id":"F04-02A","phase":4,"required_phase_gate":"P3","status":"in_progress","owner":"Lead","review_required":true,
+  "id":"F04-02A","phase":4,"required_phase_gate":"P3","status":"testing","owner":"Lead","review_required":true,
+  "implementation":"06a9ba086a4e2f092546108dcc4c995268097ef0 joined in 3bcaafdb36de88ddbc5473848b24c52b951af59b on accepted verifier 33ceeb9.",
   "design_review":"Individual and combined ACCEPT at 38630da after decimal-only expectations and five distinct byte cases clarified. P3 and dependencies confirmed.",
   "title":"Executable integer range and boundary oracle (04a)",
   "dependencies":["F01-01","F04-01","INT-02"],

@@ -1,5 +1,6 @@
 {
-  "id":"STR-02","phase":4,"required_phase_gate":"P3","status":"pending","owner":"Lead","review_required":true,
+  "id":"STR-02","phase":4,"required_phase_gate":"P3","status":"ready","owner":"Lead","review_required":true,
+  "design_review":"Independent ACCEPT 2c77d8c with ADR-042 6e98582. P3 and dependencies confirmed. Keep numeric literal inference unchanged.",
   "title":"Direct concrete string ordering with counted interpreter/native parity",
   "authorization":"Owner explicitly approved STR-02 and ADR-042 semantics following the single-lead handoff A5-017. A5-009/YNI-014 scope, isolated integration candidate only. No dx/alpha5 edits, merge, release or gate.",
   "dependencies":["STR-01","F02-02D","INT-02"],
