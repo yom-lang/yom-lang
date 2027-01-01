@@ -21,6 +21,25 @@ test "addition":
 
 Native requires, ensures, invariant and assert follow CONTRACTS.md; contract violations follow the abort-only initial panic policy. A predicate may call a checked predicate helper (P3.19): a same-module function like `fn positive(x: int) -> bool: return x > 0` whose whole body is that one comparison return — so `requires positive(x)` replaces repeating `x > 0` — while every other call (builtins, methods, imports, or helpers with extra statements, arithmetic or effects) stays `E2013` in contracts and `E2020` in invariants.
 
+## String ordering
+
+Where you previously wrote `a.less_than(b)` for two strings, you can now
+write `a < b`. The operators `<`, `<=`, `>` and `>=` return `bool` and
+leave both strings available for reuse.
+
+```yom
+fn main():
+    print("apple" < "banana")  # true
+    print("a" < "a\0")        # true
+    print("a\0b" < "a\0c")    # true
+```
+
+Yom compares unsigned UTF-8 bytes from left to right, including zero bytes.
+The first differing byte decides the order. If one string is a prefix of
+the other, the shorter comes first. Equal strings satisfy `<=` and `>=`
+but not `<` or `>`. There is no locale sorting, case folding or Unicode
+normalization.
+
 ## Parameter ownership modes (P3.01)
 
 Every parameter declares how the call borrows or takes its value, and the

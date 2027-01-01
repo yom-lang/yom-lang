@@ -660,6 +660,13 @@ locality), whose conformance is compiler-provided:
 | `bool` | Yes | Yes | No | Yes |
 | `float`, `f32`, `f64` | No | No | No | Yes |
 
+For two concrete `string` operands, `<`, `<=`, `>` and `>=` return `bool`
+using the same counted UTF-8 byte order as `string.less_than`
+([ADR-042](ADR-042.md)). Each operand is evaluated once, left to right,
+without consuming either string. Mixed types remain `E2005`; ordering
+two `bool` values remains `E2007`. An `Ordered` bound or implementation
+does not enable operator overloading: generic code still uses `a.less_than(b)`.
+
 `Copy` and `Clone` bounds follow existing compiler copyability and
 cloneability (resources and `Child` remain non-cloneable). Protocol methods
 are usable on concrete receivers (`1.equals(1)`, `"a".less_than("b")`) and
