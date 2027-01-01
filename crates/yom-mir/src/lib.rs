@@ -25,8 +25,9 @@ pub use ir::{
 };
 pub use lower::lower_module;
 pub use verify::{
-    CollectionFacts, EnvGrants, ForeignGrants, ForeignSignature, VerifiedMir, verify_module,
-    verify_module_with_env, verify_module_with_facts, verify_module_with_grants,
+    AggregateFacts, AggregateRow, CollectionFacts, EnvGrants, ForeignGrants, ForeignSignature,
+    VerifiedMir, verify_module, verify_module_with_aggregate_facts, verify_module_with_env,
+    verify_module_with_facts, verify_module_with_grants,
 };
 pub use yom_hir::CallTarget;
 pub use yom_hir::UnaryOp;

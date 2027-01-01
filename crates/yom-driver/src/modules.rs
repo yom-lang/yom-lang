@@ -2445,10 +2445,11 @@ pub(crate) fn validate_env_trusted_grant(
     }
 }
 
-/// Keep every checker pair until relocation, including potentially conflicting
+/// Keep every checker row until relocation, including potentially conflicting
 /// bindings that map to one merged symbol.
 #[derive(Default)]
 pub(crate) struct CollectionBindings {
+    aggregates: Vec<yom_mir::AggregateRow>,
     options: Vec<(SymbolId, Type)>,
     collections: Vec<(SymbolId, yom_types::CollectionInfo)>,
 }
@@ -2456,6 +2457,7 @@ pub(crate) struct CollectionBindings {
 impl CollectionBindings {
     pub(crate) fn checked(info: &yom_types::TypeInfo) -> Self {
         Self {
+            aggregates: yom_mir::AggregateRow::from_checked(info),
             options: info.option_bindings().collect(),
             collections: info
                 .structs()
@@ -2466,6 +2468,9 @@ impl CollectionBindings {
     }
 
     fn remap(&mut self, map: &dyn Fn(SymbolId) -> SymbolId) {
+        for row in &mut self.aggregates {
+            row.remap(map, &|ty| remap_type(ty, map));
+        }
         for (symbol, payload) in &mut self.options {
             *symbol = map(*symbol);
             remap_type(payload, map);
@@ -2480,6 +2485,7 @@ impl CollectionBindings {
 }
 
 pub(crate) struct MergedIdentities {
+    pub aggregates: yom_mir::AggregateFacts,
     pub enum_keys: HashMap<CanonicalType, SymbolId>,
     pub collections: yom_mir::CollectionFacts,
 }
@@ -2610,6 +2616,7 @@ pub(crate) fn merge_hir_modules(
         };
         remap_hir_module(&mut imported.hir, &map);
         imported.bindings.remap(&map);
+        bindings.aggregates.extend(imported.bindings.aggregates);
         bindings.options.extend(imported.bindings.options);
         bindings.collections.extend(imported.bindings.collections);
         let prefix = imported.path.join(".");
@@ -2648,6 +2655,7 @@ pub(crate) fn merge_hir_modules(
         span,
     };
     let identities = MergedIdentities {
+        aggregates: yom_mir::AggregateFacts::from_rows(bindings.aggregates),
         enum_keys: merged_keys,
         collections: yom_mir::CollectionFacts::from_pairs(bindings.options, bindings.collections),
     };
@@ -3387,6 +3395,127 @@ mod tests {
         let parsed = parse(&lexed.tokens);
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
         parsed
+    }
+
+    #[test]
+    fn aggregate_identity_import_relocation_and_bundle_conflicts() {
+        use super::{BundledHir, CollectionBindings, merge_hir_modules};
+        use std::collections::HashMap;
+        use yom_mir::{ForeignGrants, verify_module_with_aggregate_facts};
+        use yom_resolve::SymbolId;
+        use yom_types::{ArrayElement, Type};
+
+        // Synthetic bundled import: force both offset mapping and reuse of
+        // an entry canonical enum rather than relying on today's catalog.
+        let bundle = |source: &str| {
+            let parsed = parse_source(source);
+            let resolved = yom_resolve::resolve_module(&parsed.module);
+            assert!(resolved.diagnostics.is_empty());
+            let checked = yom_types::check_module(&parsed.module, &resolved.resolution);
+            assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+            let info = &checked.info;
+            let hir = yom_hir::lower_module(&parsed.module, &resolved.resolution, info).unwrap();
+            let enum_keys = info
+                .enums()
+                .iter()
+                .filter_map(|e| Some((e.symbol, info.canonical_type_of(Type::Enum(e.symbol))?)))
+                .collect();
+            BundledHir {
+                path: vec!["synthetic".into()],
+                hir,
+                symbol_count: resolved.resolution.symbols().len() + info.synthetic_symbol_count(),
+                enum_keys,
+                bindings: CollectionBindings::checked(info),
+                external_targets: HashMap::new(),
+            }
+        };
+        let source = "struct A:
+    value: int
+struct Holder:
+    inner: A
+    items: [A; 2]
+    maybe: Option[int]
+enum Choice:
+    Empty
+    Item(A, Option[int])
+";
+        let bundles = [
+            None,
+            Some(source.to_owned()),
+            Some(source.replace("inner", "other")),
+        ];
+        for extra in bundles {
+            let mut entry = bundle("struct Seed:\n    value: Option[int]\n");
+            let imported = bundle(source);
+            let option = entry.bindings.options[0].0;
+            let local_option = imported.bindings.options[0].0;
+            assert_ne!(local_option, option);
+            let offset = entry.symbol_count;
+            let relocate = |symbol: SymbolId| {
+                if symbol == local_option {
+                    option
+                } else {
+                    SymbolId::from_index(offset + symbol.index())
+                }
+            };
+            let a = relocate(imported.hir.structs[0].symbol);
+            let holder = relocate(imported.hir.structs[1].symbol);
+            let local_choice = imported.hir.enums.iter().find(|e| e.name == "Choice");
+            let choice = relocate(local_choice.unwrap().symbol);
+            if let Some(other) = &extra {
+                // Simulate an independently checked binding bundle already
+                // relocated into the entry namespace, without duplicating HIR.
+                let mut bindings = bundle(other).bindings;
+                bindings.remap(&relocate);
+                entry.bindings.aggregates.extend(bindings.aggregates);
+            }
+            let (hir, identities) = merge_hir_modules(
+                entry.hir,
+                offset,
+                &HashMap::new(),
+                vec![imported],
+                &entry.enum_keys,
+                entry.bindings,
+            );
+            let mut mir = yom_mir::lower_module(&hir).unwrap();
+            let verify = |module: &yom_mir::MirModule| {
+                verify_module_with_aggregate_facts(
+                    module,
+                    None,
+                    &ForeignGrants::default(),
+                    &identities.collections,
+                    &identities.aggregates,
+                )
+            };
+            if extra.as_deref().is_some_and(|s| s != source) {
+                let errors = verify(&mir).unwrap_err();
+                assert_eq!(errors.len(), 1);
+                assert_eq!(errors[0].message, "conflicting aggregate identity facts");
+                continue;
+            }
+            verify(&mir).unwrap();
+            let structure = mir.structs.iter_mut().find(|s| s.symbol == holder).unwrap();
+            let fields = &structure.fields;
+            assert_eq!(fields[0].ty, Type::Struct(a));
+            assert_eq!(
+                fields[1].ty,
+                Type::Array {
+                    element: ArrayElement::Struct(a),
+                    length: 2,
+                }
+            );
+            assert_eq!(fields[2].ty, Type::Enum(option));
+            structure.name = "Changed".into();
+            let enumeration = mir.enums.iter_mut().find(|e| e.symbol == choice).unwrap();
+            let payload = &enumeration.variants[1].payload;
+            assert_eq!(payload[0].ty, Type::Struct(a));
+            assert_eq!(payload[1].ty, Type::Enum(option));
+            enumeration.name = "Other".into();
+            let errors = verify(&mir).unwrap_err();
+            assert_eq!(errors.len(), 2);
+            assert!(errors[0].message.contains("`Holder`"));
+            assert!(errors[1].message.contains("`Choice`"));
+        }
     }
 
     #[test]

@@ -1262,6 +1262,13 @@ impl TypeInfo {
         &self.structs
     }
 
+    /// Ordinary source declarations in checked order, with graph-local symbols.
+    pub fn declared_structs(&self) -> impl Iterator<Item = &StructInfo> {
+        self.structs.iter().filter(|info| {
+            !info.is_resource && info.collection.is_none() && info.template.is_none()
+        })
+    }
+
     /// Looks up struct metadata by symbol.
     pub fn struct_by_symbol(&self, symbol: SymbolId) -> Option<&StructInfo> {
         self.structs.iter().find(|info| info.symbol == symbol)
@@ -1275,6 +1282,14 @@ impl TypeInfo {
     /// Returns checked metadata for all nominal enums in source order.
     pub fn enums(&self) -> &[EnumInfo] {
         &self.enums
+    }
+
+    /// Ordinary source enums in checked order. Builtins are identified by
+    /// checker provenance, not by names that source declarations may share.
+    pub fn declared_enums(&self) -> impl Iterator<Item = &EnumInfo> {
+        self.enums
+            .iter()
+            .filter(|e| e.template.is_none() && !self.builtin_enums.contains_key(&e.symbol))
     }
 
     /// Checker-interned Option symbols and their exact graph-local payloads,

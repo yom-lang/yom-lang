@@ -782,11 +782,12 @@ fn finish_verified_analysis(
             .flatten(),
     )
     .with_result_symbols(result_symbols);
-    match yom_mir::verify_module_with_facts(
+    match yom_mir::verify_module_with_aggregate_facts(
         mir,
         env_grants.as_ref(),
         &foreign_grants,
         &identities.collections,
+        &identities.aggregates,
     ) {
         Ok(verified) => Analysis {
             sources,
@@ -2512,6 +2513,54 @@ mod collection_project_tests {
     }
 
     #[test]
+    fn aggregate_identity_standalone() {
+        run_project(
+            "aggregate-standalone",
+            None,
+            "struct Holder:
+    value: int
+fn main():
+    let h = Holder { value: 7 }
+    print(h.value)
+",
+            "7\n",
+        );
+    }
+
+    #[test]
+    fn aggregate_identity_separate_dependency() {
+        run_project(
+            "aggregate-separate",
+            Some("pub fn seven() -> int:\n    return 7\n"),
+            "import lists
+struct Holder:
+    value: int
+fn main():
+    let h = Holder { value: lists.seven() }
+    print(h.value)
+",
+            "7\n",
+        );
+    }
+
+    #[test]
+    fn aggregate_identity_merged_dependency() {
+        run_project(
+            "aggregate-merged",
+            Some("pub struct Item:\n    value: int\n"),
+            "import lists
+struct Holder:
+    inner: lists.Item
+fn main():
+    let item = lists.Item { value: 7 }
+    let h = Holder { inner: item }
+    print(h.inner.value)
+",
+            "7\n",
+        );
+    }
+
+    #[test]
     fn collection_identity_separate_dependency() {
         // No nominal declarations, generics or public collection types:
         // the dependency's symbols must pass through separate HIR relocation.
@@ -2996,6 +3045,7 @@ mod driver_signed_grant_tail {
             crate::modules::MergedIdentities {
                 enum_keys: merged_keys,
                 collections: Default::default(),
+                aggregates: Default::default(),
             },
             &mir,
         )
@@ -3096,13 +3146,57 @@ mod driver_signed_grant_tail {
 
     #[test]
     fn collection_identity_conflict_preserves_warnings_and_blocks_emission() {
-        let signature = ForeignSignature::signed(&[Primitive::String]).unwrap();
-        let package = synthetic_package(target_span(), signature);
-        let warning = Diagnostic::warning(DiagnosticCode::new("W0001"), "prior warning");
         let symbol = SymbolId::from_index(1);
         let string = Type::Primitive(Primitive::String);
         let options = [(symbol, Type::int()), (symbol, string)];
         let collections = yom_mir::CollectionFacts::from_pairs(options, []);
+        assert_identity_rejection(
+            collections,
+            Default::default(),
+            "conflicting collection identity facts",
+        );
+    }
+
+    #[test]
+    fn aggregate_identity_rejection_preserves_warnings_and_blocks_emission() {
+        let check = |source: &str| {
+            let mut sources = SourceMap::new();
+            let id = sources.add_file("holder.yom", source);
+            let lexed = lex(sources.file(id).unwrap());
+            let parsed = parse(&lexed.tokens);
+            let resolved = resolve_module(&parsed.module);
+            let checked = check_module(&parsed.module, &resolved.resolution);
+            assert!(checked.diagnostics.is_empty());
+            checked.info
+        };
+        let info = check("struct Holder:\n    value: int\n");
+        let symbol = info.struct_by_name("Holder").unwrap().symbol;
+        assert_identity_rejection(
+            Default::default(),
+            yom_mir::AggregateFacts::from_checked(&info),
+            &format!(
+                "internal compiler error: invalid MIR: aggregate identity mismatch for struct symbol {symbol} (`Holder`)"
+            ),
+        );
+        let other = check("struct Holder:\n    value: string\n");
+        let mut conflict = yom_mir::AggregateRow::from_checked(&other);
+        conflict[0].remap(&|_| symbol, &|_| {});
+        conflict.extend(yom_mir::AggregateRow::from_checked(&info));
+        assert_identity_rejection(
+            Default::default(),
+            yom_mir::AggregateFacts::from_rows(conflict),
+            "conflicting aggregate identity facts",
+        );
+    }
+
+    fn assert_identity_rejection(
+        collections: yom_mir::CollectionFacts,
+        aggregates: yom_mir::AggregateFacts,
+        expected: &str,
+    ) {
+        let signature = ForeignSignature::signed(&[Primitive::String]).unwrap();
+        let package = synthetic_package(target_span(), signature);
+        let warning = Diagnostic::warning(DiagnosticCode::new("W0001"), "prior warning");
         let analysis = finish_verified_analysis(
             SourceMap::new(),
             Vec::new(),
@@ -3112,6 +3206,7 @@ mod driver_signed_grant_tail {
             crate::modules::MergedIdentities {
                 enum_keys: trusted_result_keys(RESULT_SYMBOL),
                 collections,
+                aggregates,
             },
             &valid_call_module(),
         );
@@ -3123,8 +3218,8 @@ mod driver_signed_grant_tail {
         let error = &analysis.diagnostics[1];
         assert_eq!(error.code, DiagnosticCode::INVALID_MIR);
         assert_eq!(error.span, None);
-        assert_eq!(error.message, "conflicting collection identity facts");
-        let temp = TempDir::new("collection-conflict");
+        assert_eq!(error.message, expected);
+        let temp = TempDir::new("identity-rejection");
         let output = temp.path.join("app");
         let outcome = finish_build(analysis, &output);
         assert!(outcome.internal);

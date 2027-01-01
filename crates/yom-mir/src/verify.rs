@@ -18,12 +18,14 @@ use crate::ir::{
     is_valid_contract_detail_label,
 };
 
+mod aggregates;
 mod borrow_lifetimes;
 mod collections;
 mod env_calls;
 mod iteration;
 mod nominal;
 
+pub use aggregates::{AggregateFacts, AggregateRow};
 pub use collections::CollectionFacts;
 pub use env_calls::EnvGrants;
 use nominal::NominalFacts;
@@ -292,14 +294,35 @@ pub fn verify_module_with_facts(
     foreign: &ForeignGrants,
     facts: &CollectionFacts,
 ) -> Result<VerifiedMir, Vec<Diagnostic>> {
-    if facts.invalid {
+    verify_module_with_aggregate_facts(module, env, foreign, facts, &AggregateFacts::default())
+}
+
+/// Verify structural rules and correspondence with independently checked
+/// declarations relocated into this module's symbol space. Unbound declarations
+/// retain structural verification only.
+pub fn verify_module_with_aggregate_facts(
+    module: &MirModule,
+    env: Option<&EnvGrants>,
+    foreign: &ForeignGrants,
+    collections: &CollectionFacts,
+    aggregates: &AggregateFacts,
+) -> Result<VerifiedMir, Vec<Diagnostic>> {
+    if collections.invalid {
         return Err(vec![Diagnostic::error(
             DiagnosticCode::INVALID_MIR,
             "conflicting collection identity facts",
         )]);
     }
-    let mut verifier = Verifier::new_with_grants(env.cloned(), foreign.clone(), facts.clone());
+    if aggregates.invalid {
+        return Err(vec![Diagnostic::error(
+            DiagnosticCode::INVALID_MIR,
+            "conflicting aggregate identity facts",
+        )]);
+    }
+    let mut verifier =
+        Verifier::new_with_grants(env.cloned(), foreign.clone(), collections.clone());
     verifier.verify(module);
+    aggregates.verify(module, &mut verifier);
     if verifier.diagnostics.is_empty() {
         Ok(VerifiedMir {
             module: module.clone(),
