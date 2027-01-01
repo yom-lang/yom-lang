@@ -30,7 +30,8 @@ one catalog. ADR-043 on `ni/integer-catalog` at `58a2315`; no float or ABI appro
 Owner approved general source results (ADR-044 `d86a65b`, `ni/source-results`),
 superseding ADR-029/039 source result lists, not host permissions.
 [F02-05A](native/F02-05A.json) pairs application-level source package
-calls and independent MIR result verification for design review.
+calls and independent MIR result verification. Design findings B1-B4
+on JSON fixtures, unused exports, nested types and sealed owners clarified for re-review.
 [F04-03A](native/F04-03A.json) integer catalog `834ba38` and
 [F06-03A](native/F06-03A.json) private bounded binary transfers `9a5a459`
 are in joint review at `0253ac3` on `ni/g2-private`. All nine remote jobs
