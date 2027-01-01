@@ -54,6 +54,23 @@ reproduction or code evidence, and the regression coverage needed. Separate
 blocking defects from optional improvements. State what was checked and what
 remains unverified. If prerequisites prevent review, list all known gaps.
 
-The Lead sends the full set of corrections to the builder together. Fresh
-re-review checks every prior finding and the complete revised change, not
-just the last reported example.
+### Correction reviews
+
+The Lead sends all blocking findings to the builder together. Preserve the
+initial review in the task record: the reviewed revision, finding IDs,
+acceptance criteria already checked, and any remaining gaps.
+
+After validation, give one fresh independent reviewer the prior report,
+the correction diff from the last reviewed revision, affected callers and
+dependencies, regression results, and the complete base-to-candidate diff.
+Start with the corrections. Check every prior finding and the complete
+revised change, but reuse the existing fixture inventory and evidence for
+unchanged behavior. Do not commission a second parallel review or repeat
+test runs merely to recreate context. Required validation for the exact
+candidate still applies.
+
+Report each finding as resolved or open, identify any new blockers, and
+summarize the remaining coverage without restating unchanged analysis.
+If architecture, scope or assumptions changed, or evidence conflicts,
+reassess the affected conclusions explicitly. Keep optional suggestions
+separate; they do not trigger another correction cycle.
