@@ -1,5 +1,6 @@
 {
-  "id":"F03-06A","phase":4,"required_phase_gate":"P3","status":"review","owner":"Lead","review_required":true,
+  "id":"F03-06A","phase":4,"required_phase_gate":"P3","status":"completed","owner":"Lead","review_required":true,
+  "acceptance":"Independent implementation ACCEPT F02 projection, F03 admission and combined f055a1a..7fea8e9fdd5cd7ac27a124d936b54508c45be7eb. No blockers. Confirmed ordered checker authority, raw duplicate handling, structural-first diagnostics, both driver routes and no emission on mismatch. Shared line advanced unchanged. Optional explicit Option symbol assertion and nested specialization relocation fixture deferred. Not G1 closure.",
   "implementation":"32ceca16b2999acc38b912d2b21ba1d843c62eef, eight authorized files, clean ni/aggregate-facts.",
   "second_attempt":"8ab22180a1a163802ddba3ab6c6d092850344a48: formatting, test crate docs and four from_ref changes only. Clean YomYNI01 exact 20270101T051135Z-11730cf54c5b and default 20270101T051221Z-72d6ee5e00cb passed; fmt 20270101T051238Z-85a97b16b007 failed wrapping one assertion. https://github.com/yom-lang/yom-lang/actions/runs/53092828580 Linux 164408093178 Windows 164408093334 failed same aggregates.rs:138 formatting, main-only 164408094737 and comparison 164408318949 skipped.",
   "candidate":"7fea8e9fdd5cd7ac27a124d936b54508c45be7eb wraps only the renamed-field assertion. https://github.com/yom-lang/yom-lang/actions/runs/53094067852 passed Windows 164411994621, Linux 164411994959 and comparison 164417388191. Main-only 164411995990 skipped by design.",
