@@ -467,3 +467,14 @@ identity adoption review (A5-012/YNI-017) after Stage 6, Stage 7 preservation
 and exact dual-host qualification before fast-forward. No adoption yet.
 F05 and private binary engine remain gated. Preserved branches and detached
 pins when retiring 79 unused worktrees. No phase gate or release. No reply needed.
+
+## YNI-042 - 2027-01-01 - CLOSE YNI-017 / A5-012 - INT-03 adopted
+
+Owner-approved `dx/alpha5` fast-forwarded from `82e3188` to `f04f423`,
+followed only by planning evidence `6fe5f27`. Both independent INT-03
+and post-Stage-6 declaration-key adoption verdicts ACCEPT. Server 2,255
+workspace and 138 release tests passed; run 53206971116 succeeded on
+`f04f423` (Windows 164766818420, Linux 164766818831, comparison 164773556526).
+Stage 7 preserved. Continue in `dx/alpha5`; old working directories retired,
+branches retained. Isolated F05 `2117f6f` passed run 53203778951. G1/D12,
+F05 and private binary runtime landing remain open. No phase gate or release.
