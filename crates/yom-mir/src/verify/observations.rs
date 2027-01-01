@@ -1194,7 +1194,10 @@ fn value_feeds_trap(
             {
                 stack.push((
                     local,
-                    (*predecessor, function.blocks[*predecessor].instructions.len()),
+                    (
+                        *predecessor,
+                        function.blocks[*predecessor].instructions.len(),
+                    ),
                 ));
             }
         }
