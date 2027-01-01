@@ -1,5 +1,5 @@
 {
-  "id":"F06-02A","phase":4,"required_phase_gate":"P3","status":"ready","owner":"Lead","review_required":true,
+  "id":"F06-02A","phase":4,"required_phase_gate":"P3","status":"in_progress","owner":"Lead","review_required":true,
   "design_review":"Individual and combined ACCEPT at 38630da with append/reserve controls. P3 and dependencies confirmed.",
   "title":"Executable overlapping byte copy and injected binary file controls (06b/c)",
   "dependencies":["F01-01","F06-01","INT-02"],

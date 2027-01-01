@@ -12,8 +12,9 @@ compiler baseline, not Alpha adoption. Review and owner gates still apply.
 Owner approved [STR-02](native/STR-02.json) direct counted string ordering;
 ADR-042 is on `ni/str-02` at `6e98582`. Design review pending. The
 [parallel references](native/foundation/reference-wave.md) for integer
-ranges, byte/file controls and structured results are separate from public
-runtime adoption.
+ranges, byte/file controls and structured results are in progress in three
+isolated worktrees after individual and combined design ACCEPT `38630da`.
+These are separate from public runtime adoption.
 Owner authorized six parallel workstreams with balanced agent allocation.
 Thirty-three bounded foundation assignments completed, not thirty-three capabilities.
 [F03-05A](native/F03-05A.json) is in review at `33ceeb9` after independent design ACCEPT on

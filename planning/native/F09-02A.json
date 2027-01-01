@@ -1,5 +1,5 @@
 {
-  "id":"F09-02A","phase":4,"required_phase_gate":"P3","status":"ready","owner":"Lead","review_required":true,
+  "id":"F09-02A","phase":4,"required_phase_gate":"P3","status":"in_progress","owner":"Lead","review_required":true,
   "design_review":"Individual and combined ACCEPT at 38630da after remaining fixture bounds clarified. P3 and dependencies confirmed.",
   "title":"Executable logical structured-result trace oracle for future C and Rust qualification",
   "dependencies":["F01-01","F08-02B","F09-01","INT-02"],
