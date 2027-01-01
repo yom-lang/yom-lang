@@ -24,9 +24,12 @@
 //!   trusted HIR body boundary, entry invariants and
 //!   preconditions legitimately excepted), the entry source
 //!   place is provably unchanged on every reachable path to
-//!   the call (aliases, stores, mutating calls, moves, drops
-//!   and definitions of the parameter are all checked without
-//!   consulting candidate spans), the capture dominates every
+//!   the call — pure entry work never pushes, exclusively
+//!   borrows or calls mutating operations, stores before the
+//!   call are legal only as proven fresh aggregate
+//!   initialization, and definitions/moves/drops/unpacks of
+//!   the parameter are rejected outright, all without
+//!   consulting candidate spans — the capture dominates every
 //!   reachable normal exit, the capture local dominates every
 //!   reachable use, and it is used on a reachable path to a
 //!   normal exit at least once;
@@ -61,7 +64,7 @@ use yom_source::SourceSpan;
 use yom_types::Type;
 
 use crate::ir::{
-    InstructionKind, LocalId, MirFunction, MirModule, Operand, ParamMode, TerminatorKind, TrapKind,
+    InstructionKind, LocalId, MirFunction, MirModule, Operand, TerminatorKind, TrapKind,
 };
 
 use super::{Verifier, terminator_successors};
@@ -623,6 +626,9 @@ struct FunctionAnalysis<'a> {
     /// Blocks from which a reachable `Return` block is
     /// reachable (reverse reachability, linear space).
     can_reach_return: Vec<bool>,
+    /// Predecessor blocks, built once and shared by every
+    /// reverse walk (linear space in the graph size).
+    predecessors: Vec<Vec<usize>>,
 }
 
 impl<'a> FunctionAnalysis<'a> {
@@ -637,8 +643,7 @@ impl<'a> FunctionAnalysis<'a> {
                 }
             }
         }
-        let mut can_reach_return = vec![false; count];
-        let mut pending: Vec<usize> = function
+        let return_blocks: Vec<usize> = function
             .blocks
             .iter()
             .enumerate()
@@ -647,22 +652,19 @@ impl<'a> FunctionAnalysis<'a> {
             })
             .map(|(index, _)| index)
             .collect();
-        for block in &pending {
-            can_reach_return[*block] = true;
-        }
-        while let Some(block) = pending.pop() {
-            for predecessor in &predecessors[block] {
-                if !can_reach_return[*predecessor] {
-                    can_reach_return[*predecessor] = true;
-                    pending.push(*predecessor);
-                }
-            }
-        }
+        let can_reach_return = reverse_reachable(&predecessors, &return_blocks);
         Self {
             function,
             reachable,
             can_reach_return,
+            predecessors,
         }
+    }
+
+    /// Blocks that can reach `target`, by one reverse walk from
+    /// it over the shared predecessor lists (linear space).
+    fn blocks_that_can_reach(&self, target: usize) -> Vec<bool> {
+        reverse_reachable(&self.predecessors, &[target])
     }
 
     /// Whether block `a` dominates block `b`: every entry path
@@ -691,6 +693,28 @@ impl<'a> FunctionAnalysis<'a> {
             self.dominates(earlier.0, later.0)
         }
     }
+}
+
+/// Reverse reachability from `seeds` over predecessor lists:
+/// the set of blocks that can reach any seed, in one walk.
+fn reverse_reachable(predecessors: &[Vec<usize>], seeds: &[usize]) -> Vec<bool> {
+    let mut seen = vec![false; predecessors.len()];
+    let mut pending: Vec<usize> = Vec::new();
+    for seed in seeds {
+        if *seed < predecessors.len() && !seen[*seed] {
+            seen[*seed] = true;
+            pending.push(*seed);
+        }
+    }
+    while let Some(block) = pending.pop() {
+        for predecessor in &predecessors[block] {
+            if !seen[*predecessor] {
+                seen[*predecessor] = true;
+                pending.push(*predecessor);
+            }
+        }
+    }
+    seen
 }
 
 /// Entry reachability with one block removed (`None` removes
@@ -839,33 +863,26 @@ fn trace_source(
     }
 }
 
-/// May-alias tracing for entry-mutation checks: follows the
-/// unique dominating definition chain of `local` backwards
-/// through copies, moves, field/index loads and unpacks — and,
-/// for call results, through any argument that may itself alias
-/// a place — to a parameter place. Clones and fresh
-/// constructions stop the trace (they cannot mutate the entry
-/// place). This never consults candidate spans.
-fn trace_may_alias(
+/// Whether `local` is proven to be a freshly allocated
+/// aggregate: its unique dominating definition chain (through
+/// copies/moves only) ends at a `StructAlloc`/`EnumAlloc`/
+/// `ArrayAlloc`. Anything else — a parameter, a load, a call
+/// result, a clone, or an ambiguous/missing definition — is
+/// not proven fresh and is never treated as safe to store
+/// into before a capture. This never consults candidate spans
+/// and keeps linear space (one visited set, no recursion).
+fn is_proven_fresh_object(
     analysis: &FunctionAnalysis<'_>,
     local: LocalId,
     bound: (usize, usize),
-) -> Option<(usize, Vec<(SymbolId, usize)>)> {
-    fn follow(
-        analysis: &FunctionAnalysis<'_>,
-        mut current: LocalId,
-        mut bound: (usize, usize),
-        visited: &mut HashSet<LocalId>,
-    ) -> Option<(usize, Vec<(SymbolId, usize)>)> {
-        let function = analysis.function;
-        let mut fields_reversed = Vec::new();
+) -> bool {
+    let function = analysis.function;
+    let mut current = local;
+    let mut bound = bound;
+    let mut visited: HashSet<LocalId> = HashSet::new();
         loop {
-            if let Some(position) = function.params.iter().position(|param| *param == current) {
-                fields_reversed.reverse();
-                return Some((position, fields_reversed));
-            }
             if !visited.insert(current) {
-                return None;
+                return false;
             }
             let mut definitions = Vec::new();
             for (block_index, block) in function.blocks.iter().enumerate() {
@@ -878,138 +895,39 @@ fn trace_may_alias(
                 }
             }
             if definitions.len() != 1 {
-                return None;
+                return false;
             }
             let (def_block, def_index, kind) = definitions[0];
             match kind {
                 InstructionKind::Copy { source, .. } => {
-                    current = operand_local(source)?;
+                    let Some(next) = operand_local(source) else {
+                        return false;
+                    };
+                    current = next;
                 }
                 InstructionKind::Move { source, .. } => {
                     current = *source;
                 }
-                InstructionKind::FieldLoad {
-                    object,
-                    struct_symbol,
-                    field_index,
-                    ..
-                } => {
-                    fields_reversed.push((*struct_symbol, *field_index));
-                    current = operand_local(object)?;
-                }
-                InstructionKind::IndexLoad { object, .. } => {
-                    current = operand_local(object)?;
-                }
-                InstructionKind::EnumUnpack { object, .. } => {
-                    current = *object;
-                }
-                InstructionKind::Call { args, .. } => {
-                    // A call result may alias any argument place.
-                    for arg in args {
-                        let Some(arg_local) = operand_local(arg) else {
-                            continue;
-                        };
-                        let mut branch_visited = visited.clone();
-                        if let Some((position, mut fields)) = follow(
-                            analysis,
-                            arg_local,
-                            (def_block, def_index),
-                            &mut branch_visited,
-                        ) {
-                            fields.extend(fields_reversed.iter().rev().copied());
-                            return Some((position, fields));
-                        }
-                    }
-                    return None;
-                }
-                _ => return None,
+                InstructionKind::StructAlloc { .. }
+                | InstructionKind::EnumAlloc { .. }
+                | InstructionKind::ArrayAlloc { .. } => return true,
+                _ => return false,
             }
             bound = (def_block, def_index);
         }
     }
-    follow(analysis, local, bound, &mut HashSet::new())
-}
-
-/// Whether `traced` names the capture parameter itself or a
-/// prefix object of the trusted capture place.
-fn is_place_prefix(traced: &(usize, Vec<(SymbolId, usize)>), row: &CaptureRow) -> bool {
-    traced.0 == row.param_index
-        && row
-            .fields
-            .iter()
-            .zip(traced.1.iter())
-            .all(|(expected, actual)| expected == actual)
-        && traced.1.len() <= row.fields.len()
-}
-
-/// Whether a length-observation-external call at `pos` may
-/// mutate the trusted capture place: a `buffer_push` of the
-/// place itself, an exclusive-mode env/collection argument
-/// aliasing a prefix, or a user call whose contiguous borrow
-/// window holds an exclusive borrow of a prefix alias. Read-only
-/// calls (length observations, helpers over read arguments,
-/// clone/print and other read targets) never mutate it.
-fn call_mutates_entry(
-    analysis: &FunctionAnalysis<'_>,
-    row: &CaptureRow,
-    target: &CallTarget,
-    args: &[Operand],
-    pos: (usize, usize),
-) -> bool {
-    let aliases_prefix = |local: LocalId| {
-        trace_may_alias(analysis, local, pos).is_some_and(|traced| is_place_prefix(&traced, row))
-    };
-    match target {
-        CallTarget::BufferLen | CallTarget::StringLen => false,
-        CallTarget::BufferPush => args.first().and_then(operand_local).is_some_and(|local| {
-            trace_may_alias(analysis, local, pos)
-                .is_some_and(|traced| traced.0 == row.param_index && traced.1 == row.fields)
-        }),
-        CallTarget::Env(op) => op.modes().iter().zip(args.iter()).any(|(mode, arg)| {
-            *mode != ParamMode::Read
-                && operand_local(arg).is_some_and(|local| aliases_prefix(local))
-        }),
-        CallTarget::Collection {
-            op, copy_a, copy_b, ..
-        } => op
-            .modes_with(*copy_a, *copy_b)
-            .iter()
-            .zip(args.iter())
-            .any(|(mode, arg)| {
-                *mode != ParamMode::Read
-                    && operand_local(arg).is_some_and(|local| aliases_prefix(local))
-            }),
-        CallTarget::Function(_) => {
-            let function = analysis.function;
-            let block = &function.blocks[pos.0];
-            let mut index = pos.1;
-            while index > 0 {
-                index -= 1;
-                match &block.instructions[index].kind {
-                    InstructionKind::BorrowMut { local, .. } => {
-                        if aliases_prefix(*local) {
-                            return true;
-                        }
-                    }
-                    InstructionKind::Borrow { .. } => {}
-                    _ => break,
-                }
-            }
-            false
-        }
-        _ => false,
-    }
-}
 
 /// Whether the instruction at `pos` may execute before the
 /// capture at `capture_pos` on some reachable path: same block
 /// earlier, or a reachable block that can reach the capture
-/// block without the capture preceding it on every path.
+/// block (marked by one reverse walk from the capture block
+/// per row, `can_reach_capture`) without the capture preceding
+/// it on every path.
 fn may_execute_before(
     analysis: &FunctionAnalysis<'_>,
     pos: (usize, usize),
     capture_pos: (usize, usize),
-    reach_cache: &mut HashMap<usize, HashSet<usize>>,
+    can_reach_capture: &[bool],
 ) -> bool {
     if !analysis.reachable[pos.0] {
         return false;
@@ -1020,10 +938,7 @@ fn may_execute_before(
     if analysis.precedes(capture_pos, pos) {
         return false;
     }
-    reach_cache
-        .entry(pos.0)
-        .or_insert_with(|| reachable_from(analysis.function, pos.0))
-        .contains(&capture_pos.0)
+    can_reach_capture[pos.0]
 }
 
 fn verify_capture(analysis: &FunctionAnalysis<'_>, row: &CaptureRow, verifier: &mut Verifier) {
@@ -1119,19 +1034,24 @@ fn verify_capture(analysis: &FunctionAnalysis<'_>, row: &CaptureRow, verifier: &
     }
 
     // The entry source must be unchanged on every reachable
-    // path to the capture, independently of candidate spans:
-    // no instruction that may execute before the call may
-    // define or consume the traced parameter, store into it or
-    // a prefix-alias object, exclusive-borrow a prefix alias,
-    // or call a mutating operation on the place. Pure entry
-    // work remains legal: invariant/precondition reads, length
-    // observations, checked-helper calls over read arguments,
-    // and aggregate construction into fresh temporaries (their
-    // stores trace to fresh allocations, never to the place).
+    // path to the capture, independently of candidate spans.
+    // Pure entry work never mutates, so the scan is outright
+    // and destination-blind: before the call, no instruction
+    // may define or consume the traced parameter, unpack or
+    // drop it, exclusively borrow anything, or call anything
+    // other than a length observation or a plain user function
+    // (checked helpers, whose read-only arguments carry no
+    // exclusive borrow — any `BorrowMut` is already rejected
+    // above). Stores are the one conditional case: they are
+    // legal only as proven fresh aggregate initialization
+    // (object traced through a unique definition chain to a
+    // fresh allocation); every other store — into the source,
+    // an ambiguous alias, or an unknown object — is rejected,
+    // never treated as safe by default.
     {
         let param_local = function.params[row.param_index];
         let capture_pos = (call_block, call_index);
-        let mut reach_cache: HashMap<usize, HashSet<usize>> = HashMap::new();
+        let can_reach_capture = analysis.blocks_that_can_reach(call_block);
         let mut entry_mutated = false;
         'scan: for (block_index, block) in function.blocks.iter().enumerate() {
             if !analysis.reachable[block_index] {
@@ -1139,13 +1059,9 @@ fn verify_capture(analysis: &FunctionAnalysis<'_>, row: &CaptureRow, verifier: &
             }
             for (instruction_index, instruction) in block.instructions.iter().enumerate() {
                 let pos = (block_index, instruction_index);
-                if !may_execute_before(analysis, pos, capture_pos, &mut reach_cache) {
+                if !may_execute_before(analysis, pos, capture_pos, &can_reach_capture) {
                     continue;
                 }
-                let aliases_prefix = |local: LocalId| {
-                    trace_may_alias(analysis, local, pos)
-                        .is_some_and(|traced| is_place_prefix(&traced, row))
-                };
                 let mutated = instruction_defines(&instruction.kind, param_local)
                     || matches!(
                         &instruction.kind,
@@ -1157,19 +1073,25 @@ fn verify_capture(analysis: &FunctionAnalysis<'_>, row: &CaptureRow, verifier: &
                     )
                     || matches!(
                         &instruction.kind,
+                        InstructionKind::EnumUnpack { object, .. } if *object == param_local
+                    )
+                    || matches!(&instruction.kind, InstructionKind::BorrowMut { .. })
+                    || matches!(
+                        &instruction.kind,
+                        InstructionKind::Call { target, .. }
+                            if !matches!(
+                                target,
+                                CallTarget::BufferLen
+                                    | CallTarget::StringLen
+                                    | CallTarget::Function(_)
+                            )
+                    )
+                    || matches!(
+                        &instruction.kind,
                         InstructionKind::FieldStore { object, .. }
                         | InstructionKind::EnumFieldStore { object, .. }
                         | InstructionKind::IndexStore { object, .. }
-                            if aliases_prefix(*object)
-                    )
-                    || matches!(
-                        &instruction.kind,
-                        InstructionKind::BorrowMut { local, .. } if aliases_prefix(*local)
-                    )
-                    || matches!(
-                        &instruction.kind,
-                        InstructionKind::Call { target, args, .. }
-                            if call_mutates_entry(analysis, row, target, args, pos)
+                            if !is_proven_fresh_object(analysis, *object, pos)
                     );
                 if mutated {
                     entry_mutated = true;

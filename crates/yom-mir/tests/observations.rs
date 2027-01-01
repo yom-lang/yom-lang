@@ -724,6 +724,74 @@ fn observation_live_observation_deletion_is_rejected() {
 }
 
 #[test]
+fn observation_capture_ambiguous_alias_before_push_is_rejected() {
+    let (mut mir, facts) = lower_factored(CAPTURE_SOURCE);
+    let function = function_mut(&mut mir, "g");
+    let (call_block, call_index, copy_index, _capture) = capture_call_and_copy(function);
+    let param = function.params[0];
+    let other = function.params[1];
+    let old_span = function.blocks[call_block].instructions[copy_index].span;
+    // Forge an ambiguous alias of the entry buffer (two
+    // definitions of `other`) and push through it before the
+    // capture, all under forged entry spans. Pure entry work
+    // never pushes, so this is rejected outright.
+    for offset in 0..2 {
+        function.blocks[call_block].instructions.insert(
+            call_index + offset,
+            Instruction {
+                kind: InstructionKind::Clone {
+                    dest: other,
+                    source: Operand::Local(param),
+                },
+                span: old_span,
+            },
+        );
+    }
+    function.blocks[call_block].instructions.insert(
+        call_index + 2,
+        Instruction {
+            kind: InstructionKind::Call {
+                dest: None,
+                target: CallTarget::BufferPush,
+                args: vec![
+                    Operand::Local(other),
+                    Operand::Const(yom_types::ConstValue::Int(65)),
+                ],
+            },
+            span: old_span,
+        },
+    );
+    expect_rejected(&mir, &facts, "observation capture");
+}
+
+#[test]
+fn observation_capture_entry_invariants_helpers_and_aggregate_verify() {
+    // Legitimate pure entry work before the captures: a
+    // parameter invariant using a length observation and a
+    // checked helper, a precondition applying the helper to a
+    // length, and aggregate construction (stores into a proven
+    // fresh temporary) inside a precondition.
+    let source = concat!(
+        "fn positive(n: int) -> bool:\n",
+        "    return n > 0\n",
+        "struct Holder:\n",
+        "    text: string\n",
+        "    n: int\n",
+        "    invariant string_len(self.text) >= 0 and positive(self.n)\n",
+        "fn g(p: Holder, mut b: buffer) -> int:\n",
+        "    requires positive(buffer_len(b))\n",
+        "    requires Holder { text: \"ab\", n: 1 }.n == 1\n",
+        "    ensures old(string_len(p.text)) == 2\n",
+        "    ensures old(buffer_len(b)) == 2\n",
+        "    buffer_push(b, 65)\n",
+        "    return 2\n",
+    );
+    let (mir, facts) = lower_factored(source);
+    verify_module(&mir).expect("structurally verifies without facts");
+    verify_facts(&mir, &facts).expect("verifies with observation facts");
+}
+
+#[test]
 fn observation_live_observation_duplication_is_rejected() {
     let (mut mir, facts) = lower_factored(LIVE_SOURCE);
     let function = function_mut(&mut mir, "f");
