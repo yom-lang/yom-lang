@@ -1470,8 +1470,8 @@ fn observation_live_stale_entry_index_copy_is_rejected() {
 }
 
 const ARRAY_SOURCE: &str = concat!(
-    "fn f() -> Result[int, int]:\n",
-    "    ensures Result.Ok: string_len([\"abc\", \"d\"][0]) == 3 and string_len([\"ab\"; 2][1]) == 2\n",
+    "fn f(buffers: [buffer; 2]) -> Result[int, int]:\n",
+    "    ensures Result.Ok: string_len([\"abc\", \"d\"][0]) == 3 and buffer_len(buffers[[7; 2][1]]) == 2\n",
     "    ensures Result.Err: string_len(\"x\") == 1\n",
     "    return Result.Ok(0)\n",
 );

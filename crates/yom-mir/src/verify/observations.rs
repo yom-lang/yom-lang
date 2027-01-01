@@ -1335,7 +1335,8 @@ fn value_feeds_trap(
                             }
                         }
                     }
-                    for (store_pos, store_local) in candidates {
+                    for candidate_index in 0..candidates.len() {
+                        let (store_pos, store_local) = candidates[candidate_index];
                         let overwritten = candidates.iter().any(|(other_pos, _)| {
                             *other_pos != store_pos
                                 && analysis.precedes(store_pos, *other_pos)
@@ -1384,7 +1385,8 @@ fn value_feeds_trap(
                             }
                         }
                     }
-                    for (store_pos, store_local) in candidates {
+                    for candidate_index in 0..candidates.len() {
+                        let (store_pos, store_local) = candidates[candidate_index];
                         let overwritten = candidates.iter().any(|(other_pos, _)| {
                             *other_pos != store_pos
                                 && analysis.precedes(store_pos, *other_pos)
