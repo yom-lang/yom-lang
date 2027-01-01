@@ -1,5 +1,6 @@
 {
-  "id":"INT-03","title":"Adopt the qualified shared compiler and native planning records on dx/alpha5","phase":4,"required_phase_gate":"P3","owner":"Lead","status":"testing","review_required":true,
+  "id":"INT-03","title":"Adopt the qualified shared compiler and native planning records on dx/alpha5","phase":4,"required_phase_gate":"P3","owner":"Lead","status":"review","review_required":true,
+  "validation":"Clean f04f423e88a007417a3e094ad354b307b3783eb2. Server sh_2d34ba749001tU9vpE74JsgfB8 bash /tmp/opencode/int03-validate.sh f04f423e88a007417a3e094ad354b307b3783eb2 passed all server validation_commands: fmt, check, Clippy, build, 6 public_nominal, 1 CLI and 1 interpreter task manager, 2255 workspace, SDK and 138 release driver tests. python3 /tmp/opencode/int03-tree.py f04f423e88a007417a3e094ad354b307b3783eb2 verified both parents and exact overlay, CURRENT diff inspected separately. Dual-host CI https://github.com/yom-lang/yom-lang/actions/runs/53206971116 dispatched; results pending.",
   "candidate":"f04f423e88a007417a3e094ad354b307b3783eb2 Alpha first parent, qualified 447d002 second. Ledger union pin d9d7a4e9. Testing isolated on dx/alpha5-int03.",
   "design":"Independent ACCEPT at 52d38d33. All five dependencies completed, P3 approved. Include subsequent df88dbee F05-04A isolated acceptance metadata only, not the gated compiler delta.",
   "authorization":"Owner approved INT-03 unification before F06. Supplemental integration order only. P3 approved. Do not approve P4, release, G1, or change semantics.",
