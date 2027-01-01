@@ -77,7 +77,7 @@ fn convert_generic_concrete_composite_operands() {
             "convert.to_int",
         ),
         (
-            "import std.convert\n\nfn probe[T](tag: T, outcome: Result[u8, int]) -> int:\n    print(convert.to_int(outcome))\n\nfn main():\n    print(1)\n",
+            "import std.convert\n\nfn probe[T](tag: T, outcome: Result[u8, int]) -> int:\n    print(convert.to_int(outcome))\n    return 1\n\nfn main():\n    print(1)\n",
             "outcome",
             "convert.to_int",
         ),
