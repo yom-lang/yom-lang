@@ -138,7 +138,10 @@ enum Choice:
 
     let mut renamed = original.clone();
     renamed.structs[2].fields[0].name = "other".into();
-    assert_eq!(verify(&renamed, &facts).unwrap_err(), from_ref(&field_error));
+    assert_eq!(
+        verify(&renamed, &facts).unwrap_err(),
+        from_ref(&field_error)
+    );
     let mut reordered = original.clone();
     let fields = &mut reordered.structs[2].fields;
     fields.swap(0, 1);
