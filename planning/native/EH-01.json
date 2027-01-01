@@ -1,5 +1,6 @@
 {
-  "id":"EH-01","phase":4,"required_phase_gate":"P3","status":"in_progress","owner":"Lead","review_required":true,
+  "id":"EH-01","phase":4,"required_phase_gate":"P3","status":"testing","owner":"Lead","review_required":true,
+  "candidate":"94763636382a2839723d6aeb101d78908186d150 at ni/error-handling, only the copied comparison changed. No compiler delta.",
   "dispatch":"Contracts specialist assigned as sole active builder after confirming unchanged draft. Same approved scope.",
   "dispatch_issue":"Initial builder profile unavailable (agent not found), no edits. Reassign same approved document-only order to a contracts specialist.",
   "design_acceptance":"Independent ACCEPT at 4135a7c; B1/B2 resolved. P3 approved, all five dependencies completed, owner input hash reconfirmed.",
