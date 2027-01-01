@@ -1,0 +1,10 @@
+{
+  "id":"F04-02A","phase":4,"required_phase_gate":"P3","status":"pending","owner":"Lead","review_required":true,
+  "title":"Executable integer range and boundary oracle (04a)",
+  "dependencies":["F01-01","F04-01","INT-02"],
+  "contract":"foundation/reference-wave.md is binding for base, isolation, gates, scope, validation, rollback and reporting. Parent F04.md step 1 and oracle portion of step 2 only.",
+  "allowed_files":["native-lab/foundation/cases/F04/check.py"],
+  "fixtures":["Explicit independent decimal interval table per conversions.md for i8/i16/i32/i64/int/u8/u16/u32/u64/usize on the proposed 64-bit targets. Enumerate all 100 ordered pairs including identity and distinct int/i64, usize/u64. Report 41 total and 59 checked. For each pair test sorted unique source endpoints, -1/0/1, destination min/max and each +/-1 within source; all 0..255 for every u8 source. IDs S:T:decimal. Exact outcome unchanged mathematical integer or OutOfRange, never truncate. Include 255/256/-1 int to u8 and byte sequence 00017f80ff to int."],
+  "acceptance_criteria":["Independently compare interval expectations against fixed-width Python int.to_bytes/from_bytes signedness/overflow oracle. Check modes against independently derived signed/width classification. Reject missing pair, duplicate case, extra case, flipped classification and wrapped 256->0. No floats, adopted width policy, signatures or conversion implementation."],
+  "validation_commands":["rbuild python3 -O native-lab/foundation/cases/F04/check.py"]
+}
