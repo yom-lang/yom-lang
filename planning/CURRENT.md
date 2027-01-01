@@ -5,7 +5,7 @@ Alpha 5 and YNI priorities, assignments, integration and owner reporting.
 Alpha confirmed the handoff (YNI-036 / A5-017 / YNI-037). Future Alpha
 dispatch routes through this lead. Alpha is idle at `82e3188` with Stage 7
 accepted at `fdd4a07`; preserve checkout ownership and unrelated local edits.
-`8f7f7d4` is the qualified shared
+`42dcb32` is the qualified shared
 compiler baseline, not Alpha adoption. Review and owner gates still apply.
 
 **Native priority on `ni/yni`:** New integrations paused for foundation work.
@@ -43,10 +43,11 @@ review accepted without blockers. Integrated unchanged.
 [F03-07A](native/F03-07A.json) checkpoint `27a363c` confirmed legacy
 acceptance of a substituted parameter type. Candidate `42dcb32` passed all
 eight remote checks including 2,226 workspace tests. [Dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/53113280888)
-and comparison passed. Independent signature implementation review pending.
+and comparison passed. Independent F02, F03 and combined review accepted;
+integrated unchanged. This verifies concrete signatures, not full G1.
 [F04-04A](native/F04-04A.json) through both backends and the owner's
 `255` application: design accepted at `d01c003` after B1-B5. Isolated
-catalog join `55251ad` awaits F03-07A acceptance before implementation.
+catalog join `55251ad` reconciled with accepted signatures at `a9c8b60`.
 Public binary file and byte operations follow F04/F05;
 structured native returns require F06/F08 and an approved wire contract.
 [F04-03A](native/F04-03A.json) integer catalog `834ba38` and
@@ -78,7 +79,7 @@ debug/release string parity and 3,103/25/21 new reference cases). Dual-host
 CI and comparison passed. Independent review accepted all four individually
 and together. Reference cases are not public runtime adoption.
 Owner authorized six parallel workstreams with balanced agent allocation.
-Forty-one bounded foundation assignments completed, not forty-one capabilities. STR-02 is separate.
+Forty-two bounded foundation assignments completed, not forty-two capabilities. STR-02 is separate.
 [F03-05A](native/F03-05A.json) independently accepted at `33ceeb9` on
 the `e84a943` baseline. Replaced recursive MIR metadata walks for
 Copy, resource and Child containment and cycle checks. Test-only `f1f03cb`
