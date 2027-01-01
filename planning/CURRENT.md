@@ -34,7 +34,8 @@ superseding ADR-029/039 source result lists, not host permissions.
 calls and independent MIR result verification. Cross-package `Result[int, FileError]`
 regression `e585eb0` reproduced E2024 at `relay.number` after design
 acceptance at `3940dbe` resolving B1-B4. Candidate `206a5b1` now prints
-`3` natively. Fixing a stale JSON fixture manifest and formatting before full qualification.
+`3` natively. Corrected `8f7f7d4` is testing on YomYNI01 and
+[Windows/Linux CI](https://github.com/yom-lang/yom-lang/actions/runs/53107526818).
 [F04-03A](native/F04-03A.json) integer catalog `834ba38` and
 [F06-03A](native/F06-03A.json) private bounded binary transfers `9a5a459`
 were independently accepted individually and together at `0253ac3` on `ni/g2-private`. All nine remote jobs
