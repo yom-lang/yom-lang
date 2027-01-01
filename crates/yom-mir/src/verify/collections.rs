@@ -311,8 +311,8 @@ impl Verifier {
             CollectionKind::Map => key,
         };
         let expect_copy_a = first_slot.is_some_and(|ty| self.mir_copyable(ty));
-        let expect_copy_b = info.kind == CollectionKind::Map
-            && value.is_some_and(|ty| self.mir_copyable(ty));
+        let expect_copy_b =
+            info.kind == CollectionKind::Map && value.is_some_and(|ty| self.mir_copyable(ty));
         if copy_a != expect_copy_a {
             if copy_a {
                 self.error(span, "collection copy slot must have a Copy type");

@@ -271,8 +271,7 @@ impl NominalFacts {
             for node in 0..node_count {
                 match facts.kinds[node] {
                     NominalKind::Struct => {
-                        let structure =
-                            struct_by_node[node].expect("struct node has a struct row");
+                        let structure = struct_by_node[node].expect("struct node has a struct row");
                         if structure.destruction_hook.is_some() {
                             contains_resource[node] = true;
                             builder.copy_poison[node] = true;
@@ -292,8 +291,7 @@ impl NominalFacts {
                         }
                     }
                     NominalKind::Enum => {
-                        let enumeration =
-                            enum_by_node[node].expect("enum node has an enum row");
+                        let enumeration = enum_by_node[node].expect("enum node has an enum row");
                         for variant in &enumeration.variants {
                             for field in &variant.payload {
                                 builder.by_value_type(node, field.ty);
@@ -420,23 +418,16 @@ impl NominalFacts {
     /// arguments never followed. The explicit stack mirrors the
     /// recursion frame for frame, so a chain of any depth is handled
     /// without growing the call stack.
-    fn cycle_diagnostics(
-        &self,
-        structures: &[MirStruct],
-        enumerations: &[MirEnum],
-    ) -> Vec<String> {
+    fn cycle_diagnostics(&self, structures: &[MirStruct], enumerations: &[MirEnum]) -> Vec<String> {
         let mut states = vec![0u8; self.names.len()];
         let mut errors = Vec::new();
-        let roots = structures
-            .iter()
-            .filter_map(|structure| self.node_index(NominalKind::Struct, structure.symbol))
-            .chain(
-                enumerations
-                    .iter()
-                    .filter_map(|enumeration| {
-                        self.node_index(NominalKind::Enum, enumeration.symbol)
-                    }),
-            );
+        let roots =
+            structures
+                .iter()
+                .filter_map(|structure| self.node_index(NominalKind::Struct, structure.symbol))
+                .chain(enumerations.iter().filter_map(|enumeration| {
+                    self.node_index(NominalKind::Enum, enumeration.symbol)
+                }));
         for root in roots {
             if states[root] != 0 {
                 continue;
@@ -694,7 +685,11 @@ mod tests {
                 length: 1,
             }));
             // The collection-only cycle is not a by-value cycle.
-            assert!(facts.cycle_diagnostics(structures, &enumerations).is_empty());
+            assert!(
+                facts
+                    .cycle_diagnostics(structures, &enumerations)
+                    .is_empty()
+            );
         }
     }
 
@@ -716,33 +711,11 @@ mod tests {
                 false,
                 None,
             ),
-            nominal_struct(
-                1,
-                "B",
-                vec![("a", Type::Struct(sym(0)))],
-                false,
-                None,
-            ),
-            nominal_struct(
-                2,
-                "C",
-                vec![("d", Type::Struct(sym(3)))],
-                false,
-                None,
-            ),
-            nominal_struct(
-                3,
-                "D",
-                vec![("c", Type::Struct(sym(2)))],
-                false,
-                None,
-            ),
+            nominal_struct(1, "B", vec![("a", Type::Struct(sym(0)))], false, None),
+            nominal_struct(2, "C", vec![("d", Type::Struct(sym(3)))], false, None),
+            nominal_struct(3, "D", vec![("c", Type::Struct(sym(2)))], false, None),
         ];
-        let enumerations = vec![nominal_enum(
-            7,
-            "E",
-            vec![vec![Type::Enum(sym(7))]],
-        )];
+        let enumerations = vec![nominal_enum(7, "E", vec![vec![Type::Enum(sym(7))]])];
         let facts = NominalFacts::compute(&structures, &enumerations);
         let errors = facts.cycle_diagnostics(&structures, &enumerations);
         let messages: Vec<&str> = errors.iter().map(String::as_str).collect();
