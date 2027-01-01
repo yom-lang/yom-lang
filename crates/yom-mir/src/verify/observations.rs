@@ -846,25 +846,28 @@ fn verify_capture(analysis: &FunctionAnalysis<'_>, row: &CaptureRow, verifier: &
         );
         return;
     }
-    let body_effect_before_capture = function
-        .blocks
-        .iter()
-        .enumerate()
-        .any(|(block_index, block)| {
-            analysis.reachable[block_index]
-                && block.instructions.iter().enumerate().any(|(instruction_index, instruction)| {
-                    is_body_effect(&instruction.kind)
-                        && row.body_spans.iter().any(|body_span| {
-                            instruction.span.file() == body_span.file()
-                                && instruction.span.start() >= body_span.start()
-                                && instruction.span.end() <= body_span.end()
-                        })
-                        && !analysis.precedes(
-                            (call_block, call_index),
-                            (block_index, instruction_index),
-                        )
-                })
-        });
+    let body_effect_before_capture =
+        function
+            .blocks
+            .iter()
+            .enumerate()
+            .any(|(block_index, block)| {
+                analysis.reachable[block_index]
+                    && block.instructions.iter().enumerate().any(
+                        |(instruction_index, instruction)| {
+                            is_body_effect(&instruction.kind)
+                                && row.body_spans.iter().any(|body_span| {
+                                    instruction.span.file() == body_span.file()
+                                        && instruction.span.start() >= body_span.start()
+                                        && instruction.span.end() <= body_span.end()
+                                })
+                                && !analysis.precedes(
+                                    (call_block, call_index),
+                                    (block_index, instruction_index),
+                                )
+                        },
+                    )
+            });
     if body_effect_before_capture {
         capture_fail(
             verifier,
