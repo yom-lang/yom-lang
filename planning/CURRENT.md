@@ -16,7 +16,8 @@ The original 40 focused, 2,293 workspace and release tests plus
 [dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/53167863451) passed.
 Corrected `0e38686` passed 51 focused tests, 2,304 workspace tests,
 release checks and [dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/53178382918).
-Fresh independent review pending.
+Review returned cycle, predicate dependency and computed operand findings
+plus a generic forwarding fixture gap. Corrections required before acceptance.
 Base `447d002` with ADR-045 `dc16798`; G1 still gates landing.
 Owner deferred shorter error-handling syntax. Keep `match` and `?` unchanged.
 Owner approved a separate [EH-01](native/EH-01.json) comparison and
