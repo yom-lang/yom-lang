@@ -54,7 +54,11 @@ fn integer_catalog_matrix() {
                 ConversionMode::Checked => checked += 1,
             }
             for value in fixture_values(source, destination) {
-                assert_eq!(row.accepts(value), target.contains(&value), "{row:?} {value}");
+                assert_eq!(
+                    row.accepts(value),
+                    target.contains(&value),
+                    "{row:?} {value}"
+                );
                 cases += 1;
             }
         }
