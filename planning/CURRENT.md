@@ -49,7 +49,9 @@ integrated unchanged. This verifies concrete signatures, not full G1.
 `255` application: design accepted at `d01c003` after B1-B5. Isolated
 catalog join `55251ad` reconciled with accepted signatures at `a9c8b60`;
 `d120f1a` confirmed only E2024 missing `to_int` and `try_u8` in the
-owner example. Recovered implementation `6f27737` is testing on `ni/convert-e2e`.
+owner example. Recovered `6f27737` printed `255` twice natively; the Linux
+interpreter/native matrix and focused suites passed. Corrected `fcb79d9`
+is testing on YomYNI01 and [dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/53134172115).
 Public binary file and byte operations follow F04/F05;
 structured native returns require F06/F08 and an approved wire contract.
 [F04-03A](native/F04-03A.json) integer catalog `834ba38` and

@@ -1,6 +1,8 @@
 {
   "id":"F04-04A","phase":4,"required_phase_gate":"P3","status":"testing","owner":"Lead","review_required":true,
   "implementation":"6f277377f73f296abae205636e0cec2a34994958 atop d120f1a. 32 authorized files, including four new modules/tests, owner example unchanged.",
+  "candidate":"fcb79d9e568bcc71700ce2c372ca6a5680463def remote formatting only. Clean YomYNI01 rerun and https://github.com/yom-lang/yom-lang/actions/runs/53134172115 dispatched.",
+  "first_attempt":"Clean 6f277377f73f296abae205636e0cec2a34994958, YomYNI01 config only, validation_commands first six in order with --no-sync after first. Native example exact 255 LF 255 LF passed 20270101T114245Z-a0f7c562e8b3. fmt 20270101T114407Z-a4a69437a2bd failed 22 files. Default 20270101T114428Z-2ea5c94f12a2, 5 driver 20270101T114504Z-d8067fd3886e, 10 interpreter/native including convert_integer_matrix and both manifest routes 20270101T114509Z-bf1a6d81de62, 3 MIR 20270101T114529Z-bffb461b2b6d and cargo clippy --locked --workspace --all-targets --keep-going -- -D warnings 20270101T114533Z-5d92931415b4 passed. rbuild --no-sync cargo fmt --all 20270101T114649Z-b148bab0fee4 and --no-sync chown 1002:1002 on changed paths 20270101T114700Z-c29466d2ee17 succeeded. rbuild --download of 22 paths SHA-256 verified; returned to builder for correction.",
   "resumption":"Same compiler-builder resumed after owner continuation request; 28 tracked edits and four new files preserved. No validation of those edits yet.",
   "interruption":"Builder usage limit after d120f1a; uncommitted implementation preserved in ni/convert-e2e. Owner requested continuation. Resume same assignment before validation.",
   "dispatch":"Sole compiler-builder on ni/convert-e2e resumed full isolated implementation after confirmed red.",
