@@ -311,11 +311,11 @@ pub struct BlockLexicalMutLoops {
 /// MIR instruction forms for Phase 1 and Phase 2.
 #[derive(Clone, Debug, PartialEq)]
 pub enum InstructionKind {
-    /// Explicit, range-classified integer conversion (ADR-043).
+    /// Explicit, exact numeric conversion (ADR-043, ADR-047).
     Convert {
-        /// Original integer type.
+        /// Original numeric type.
         source: Primitive,
-        /// Requested integer type.
+        /// Requested numeric type.
         destination: Primitive,
         /// Total or checked, independently verified.
         mode: yom_types::ConversionMode,

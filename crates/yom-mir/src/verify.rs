@@ -2714,7 +2714,7 @@ impl Verifier {
                     &Operand::Local(*operand),
                     initialized,
                     span,
-                    "integer conversion",
+                    "numeric conversion",
                 );
             }
             InstructionKind::Unary { dest, op, operand } => {

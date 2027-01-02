@@ -636,7 +636,7 @@ pub struct HirExpr {
 /// The direct call target of a HIR call expression.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallTarget {
-    /// A concrete integer pair. Lowered to a dedicated MIR instruction.
+    /// A concrete numeric pair. Lowered to a dedicated MIR instruction.
     Convert(yom_types::IntegerConversion),
     /// A module function or flattened method by resolved symbol.
     Function(SymbolId),

@@ -1,5 +1,7 @@
 //! Cranelift lowering for verified MIR.
 
+mod float_conversion;
+
 use std::collections::{HashMap, HashSet};
 
 use cranelift_codegen::ir::MemFlagsData;
@@ -999,44 +1001,44 @@ impl<'a> CodegenContext<'a> {
                     function,
                     slots,
                 )?;
-                let signed = source.is_signed_integer();
-                let wide = to_i64(builder, input, signed);
                 let machine = machine_type_for_target(self.target, Type::Primitive(*destination))
                     .ok_or_else(|| {
                     CodegenError::Unsupported("invalid conversion type".into())
                 })?;
-                let convert = |builder: &mut FunctionBuilder| {
-                    if machine == types::I64 {
+                let (value, valid, tag) = if source.is_float() || destination.is_float() {
+                    float_conversion::emit(builder, input, *source, *destination, machine)
+                } else {
+                    let signed = source.is_signed_integer();
+                    let wide = to_i64(builder, input, signed);
+                    let value = if machine == types::I64 {
                         wide
                     } else {
                         builder.ins().ireduce(machine, wide)
+                    };
+                    let (lo, hi) = source.integer_range().expect("verified source");
+                    let (min, max) = destination.integer_range().expect("verified destination");
+                    let mut valid = builder.ins().iconst(types::I8, 1);
+                    if lo < min {
+                        valid = builder.ins().icmp_imm_s(
+                            IntCC::SignedGreaterThanOrEqual,
+                            wide,
+                            min as i64,
+                        );
                     }
+                    if hi > max {
+                        let cc = if signed {
+                            IntCC::SignedLessThanOrEqual
+                        } else {
+                            IntCC::UnsignedLessThanOrEqual
+                        };
+                        let limit = builder.ins().iconst(types::I64, max as i64);
+                        let upper = builder.ins().icmp(cc, wide, limit);
+                        valid = builder.ins().band(valid, upper);
+                    }
+                    (value, valid, builder.ins().iconst(types::I64, 0))
                 };
                 if *mode == yom_types::ConversionMode::Total {
-                    let value = convert(builder);
                     return store_local(builder, *dest, slots, value);
-                }
-
-                // Compare in the original sign domain. Only materialize limits
-                // strictly inside the source interval, so they fit that domain.
-                let (lo, hi) = source.integer_range().expect("verified source");
-                let (min, max) = destination.integer_range().expect("verified destination");
-                let mut valid = builder.ins().iconst(types::I8, 1);
-                if lo < min {
-                    valid =
-                        builder
-                            .ins()
-                            .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, wide, min as i64);
-                }
-                if hi > max {
-                    let cc = if signed {
-                        IntCC::SignedLessThanOrEqual
-                    } else {
-                        IntCC::UnsignedLessThanOrEqual
-                    };
-                    let limit = builder.ins().iconst(types::I64, max as i64);
-                    let upper = builder.ins().icmp(cc, wide, limit);
-                    valid = builder.ins().band(valid, upper);
                 }
                 let shell =
                     mir_enum_for_type(self.mir, local_type(function, *dest)?, "conversion")?;
@@ -1050,13 +1052,12 @@ impl<'a> CodegenContext<'a> {
                 let join = builder.create_block();
                 builder.ins().brif(valid, ok, &[], fail, &[]);
                 builder.switch_to_block(ok);
-                let value = convert(builder);
                 let result =
                     self.emit_result_with_payload(builder, layout, 0, ok_offset, value, span)?;
                 store_local(builder, *dest, slots, result)?;
                 builder.ins().jump(join, &[]);
                 builder.switch_to_block(fail);
-                let error = self.emit_tagged_shell(builder, error_layout, 0, span)?;
+                let error = self.emit_error_shell(builder, error_layout, tag, span)?;
                 let result =
                     self.emit_result_with_payload(builder, layout, 1, err_offset, error, span)?;
                 store_local(builder, *dest, slots, result)?;

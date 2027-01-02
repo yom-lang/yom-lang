@@ -530,6 +530,70 @@ fn json_escape(text: &str) -> String {
     escaped
 }
 
+/// Errors are variant indices in the pair's verified nominal error type.
+fn convert_number(input: Value, destination: Primitive) -> Result<Value, usize> {
+    let integer = |n: i128| {
+        if destination.is_signed_integer() {
+            Value::Int(n as i64)
+        } else {
+            Value::Uint(n as u64)
+        }
+    };
+    let n = match input {
+        Value::Int(n) => i128::from(n),
+        Value::Uint(n) => i128::from(n),
+        Value::F32(_) if destination == Primitive::F32 => return Ok(input),
+        Value::F32(x) => return convert_float(f64::from(x), destination, integer),
+        Value::F64(x) => return convert_float(x, destination, integer),
+        _ => unreachable!("verified numeric conversion"),
+    };
+    if let Some((min, max)) = destination.integer_range() {
+        return (min..=max).contains(&n).then(|| integer(n)).ok_or(0);
+    }
+    let magnitude = n.unsigned_abs();
+    let single = destination == Primitive::F32;
+    let precision = if single { 24 } else { 53 };
+    if magnitude != 0 && 128 - magnitude.leading_zeros() - magnitude.trailing_zeros() > precision {
+        return Err(2);
+    }
+    Ok(if single {
+        Value::F32(n as f32)
+    } else {
+        Value::F64(n as f64)
+    })
+}
+
+fn convert_float(
+    x: f64,
+    destination: Primitive,
+    integer: impl FnOnce(i128) -> Value,
+) -> Result<Value, usize> {
+    if matches!(destination, Primitive::Float | Primitive::F64) {
+        return Ok(Value::F64(x));
+    }
+    if !x.is_finite() {
+        return Err(0);
+    }
+    if destination == Primitive::F32 {
+        if x.abs() > f64::from(f32::MAX) {
+            return Err(1);
+        }
+        let narrowed = x as f32;
+        return (f64::from(narrowed).to_bits() == x.to_bits())
+            .then_some(Value::F32(narrowed))
+            .ok_or(2);
+    }
+    let (min, max) = destination.integer_range().expect("verified integer");
+    // Rust saturates the cast. Compare in i128 to keep both 64-bit maxima exact.
+    if (x.floor() as i128) < min || (x.ceil() as i128) > max {
+        return Err(1);
+    }
+    if x.fract() != 0.0 {
+        return Err(2);
+    }
+    Ok(integer(x as i128))
+}
+
 /// Formats one interpreter scalar at its declared integer width and
 /// signedness (ADR-025, P3.33): the low `width` bits are taken, then
 /// sign-extended for signed types or read unsigned otherwise, and
@@ -3640,45 +3704,33 @@ impl<'a, 'i> Runner<'a, 'i> {
                 dest,
                 ..
             } => {
-                let value = match self.read_operand(locals, &Operand::Local(*operand))? {
-                    Value::Int(n) => i128::from(n),
-                    Value::Uint(n) => i128::from(n),
-                    _ => return Err(RunError::Internal("noninteger conversion operand".into())),
-                };
-                let (min, max) = destination
-                    .integer_range()
-                    .ok_or_else(|| RunError::Internal("noninteger destination".into()))?;
-                let converted = (min..=max).contains(&value).then(|| {
-                    if destination.is_signed_integer() {
-                        Value::Int(value as i64)
-                    } else {
-                        Value::Uint(value as u64)
-                    }
-                });
+                let input = self.read_operand(locals, &Operand::Local(*operand))?;
+                let converted = convert_number(input, *destination);
                 let result = if *mode == yom_types::ConversionMode::Total {
                     converted
-                        .ok_or_else(|| RunError::Internal("invalid total conversion".into()))?
+                        .map_err(|_| RunError::Internal("invalid total conversion".into()))?
                 } else {
                     let Type::Enum(ty) = function.locals[dest.index()].ty else {
                         return Err(RunError::Internal("missing conversion result".into()));
                     };
-                    let (variant_index, payload) = if let Some(n) = converted {
-                        (0, n)
-                    } else {
-                        let shell = self
-                            .module
-                            .enums
-                            .iter()
-                            .find(|e| e.symbol == ty)
-                            .ok_or_else(|| RunError::Internal("missing result shell".into()))?;
-                        let Type::Enum(error) = shell.variants[1].payload[0].ty else {
-                            return Err(RunError::Internal("missing conversion error".into()));
-                        };
-                        let id = self.allocate(HeapObject::Enum {
-                            variant_index: 0,
-                            fields: vec![],
-                        });
-                        (1, Value::Enum { id, ty: error })
+                    let (variant_index, payload) = match converted {
+                        Ok(n) => (0, n),
+                        Err(variant_index) => {
+                            let shell = self
+                                .module
+                                .enums
+                                .iter()
+                                .find(|e| e.symbol == ty)
+                                .ok_or_else(|| RunError::Internal("missing result shell".into()))?;
+                            let Type::Enum(error) = shell.variants[1].payload[0].ty else {
+                                return Err(RunError::Internal("missing conversion error".into()));
+                            };
+                            let id = self.allocate(HeapObject::Enum {
+                                variant_index,
+                                fields: vec![],
+                            });
+                            (1, Value::Enum { id, ty: error })
+                        }
                     };
                     let id = self.allocate(HeapObject::Enum {
                         variant_index,

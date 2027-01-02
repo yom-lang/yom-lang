@@ -6,7 +6,7 @@
 //! return checking. It consumes an AST module and its name resolution and
 //! produces [`TypeInfo`] side tables plus `E2xxx` diagnostics for HIR lowering.
 //!
-//! [`IntegerConversion`] classifies integer ranges for the compiler. Catalog
+//! [`IntegerConversion`] classifies exact numeric conversions. Catalog
 //! entries neither declare Yom functions nor authorize cross-module transport.
 
 mod check;
