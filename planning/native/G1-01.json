@@ -1,6 +1,7 @@
 {
-  "id":"G1-01","phase":4,"required_phase_gate":"P3","owner":"Lead","status":"testing","review_required":true,
-  "checkpoint_implementation":"Original builder reached usage limit. Lead preserved all 17 scoped implementation and test files as 25637fddf2e9536af978068c65738b9bae77d651; initial focused validation pending.",
+  "id":"G1-01","phase":4,"required_phase_gate":"P3","owner":"Lead","status":"review","review_required":true,
+  "checkpoint_implementation":"Lead preserved builder changes at 25637fdd, formatted at 81ad76e8. Builder corrected the dead-block diagnostic expectation only at be72b071.",
+  "initial_validation":"Clean be72b07137e987a2c84f3376253bf715fe4320a3: all listed cargo commands passed on server (workspace test with --no-fail-fast). Focused 14; workspace 2269 passed, 2 ignored; release driver 146 passed, 1 ignored; release MIR 78 passed, 1 ignored. CI dispatched https://github.com/yom-lang/yom-lang/actions/runs/53227427188; verdict pending.",
   "design_review":"Independent ACCEPT 675a310cb50a90e0970b03be7695f5fd89efb3be, no blockers. P3 and all nine prerequisites confirmed. Mutate lowered MIR only. Query local size must show arithmetic.Size, field width int and definition at exporter field token. Preserve old verifier APIs. Include two dependencies carrying tests for entry-only test selection.",
   "title":"Post-INT-03 source identity, verified safe use and checker-backed project queries",
   "baseline":"Clean test-only f6188e0d0656a9436615bbca19ad82046b583c6f on 47731570. Lead ran cargo test --locked -p yom-mir -p yom-driver g1_identity_ bare-metal in Yom-g1; 2/2 characterizations passed (/tmp/opencode/g1-f6188e0d.log). Trusted signature verification accepted an unused equal-layout A to B method parameter substitution. Project query gave only size, no width hover or definition. Both are confirmed gaps, not acceptance. Production corrections assigned to same builder.",

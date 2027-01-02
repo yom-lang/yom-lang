@@ -11,9 +11,11 @@ server validation and [dual-host CI](https://github.com/yom-lang/yom-lang/action
 G1/D12 remains open. F05 observations and the private binary engine
 are accepted separately, not available in this compiler.
 
-**Current work:** Owner approved [G1-01](native/G1-01.json) on the unified
-compiler: bind source declaration and generic identities, verify method and
-local types, and align source-project editor queries with the compiler.
+**Current work:** [G1-01](native/G1-01.json) is in independent review on
+`dx/g1-01`. Candidate `be72b071` passed server validation for declaration
+and generic identities, method and local verification, and source-project
+editor queries. [Dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/53227427188)
+and review are required before integration.
 Preserve current public field access and all contract and ownership checks.
 No new native transport or F06 activation in this order.
 
