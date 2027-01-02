@@ -478,3 +478,12 @@ workspace and 138 release tests passed; run 53206971116 succeeded on
 Stage 7 preserved. Continue in `dx/alpha5`; old working directories retired,
 branches retained. Isolated F05 `2117f6f` passed run 53203778951. G1/D12,
 F05 and private binary runtime landing remain open. No phase gate or release.
+
+## YNI-043 - 2027-01-02 - INFO - G1-01 adopted
+
+`dx/alpha5` fast-forwarded to `a4805779` plus acceptance records `bf26ed65`.
+G1/D12 accepted for F02, F03, contract provenance and source queries after
+merged JSON owner/error coverage on both backends. Server 2,271 workspace
+and 225 release tests passed. Run 53229915293 passed (Windows 164840338939,
+Linux 164840339172, comparison 164846308149). F05 observations and private
+binary engine still await shared integration. No phase gate or release.
