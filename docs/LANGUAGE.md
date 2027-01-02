@@ -59,6 +59,19 @@ The [example](../examples/integer_conversions.yom) prints `255` twice.
 `Result.Err(ConversionError.OutOfRange)` instead of wrapping.
 This uses existing import, call and result-handling rules, not new syntax.
 
+## Exact conversions involving floats (ADR-047)
+
+The same rule applies to `f32`, `f64` and `float`: `to_T` must work
+exactly for every value of the source type. Otherwise use `try_T`.
+For example, `convert.to_f32(byte)` is exact for every `u8`. An `int`
+may lose precision, even if it is well within the range of `f32`.
+
+Before, `convert.try_f32(16777217)` was not available. Now it returns
+`Result.Err(FloatConversionError.Inexact)`. The [example](../examples/float_conversions.yom)
+prints `Precision loss`. There is no implicit rounding. For a `u8`
+destination, `0.5` is inexact but `-0.5` and `255.5` are out of range.
+NaN and infinities produce `NonFinite` on checked conversions.
+
 ## String ordering
 
 Where you previously wrote `a.less_than(b)` for two strings, you can now

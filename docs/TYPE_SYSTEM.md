@@ -27,8 +27,8 @@ containment selects `to_T(S) -> T` (41 pairs, including identity);
 all other pairs select `try_T(S) -> Result[T, ConversionError]` (59).
 Only the selected spelling is legal. The argument receives no destination
 context: `convert.to_u8(255)` is E2007 because the literal is `int`.
-Nonintegers are E2005, incorrect arity or explicit modes E2010.
-A generic body must know a concrete integer source at definition
+Nonnumeric arguments are E2005, incorrect arity or explicit modes E2010.
+A generic body must know a concrete numeric source at definition
 time (E2032 for an unconstrained type parameter).
 
 `ConversionError` is a compiler-defined nominal enum with one unit
@@ -37,7 +37,27 @@ Struct and enum declarations cannot reuse the name (E2023); ordinary
 value bindings still shadow fallback names. Identical layout is not
 identical type. Checked calls use ordinary Result transport, propagation,
 ownership and mandatory handling. Neither family is pure in contracts,
-and neither grants a foreign ABI or permits implicit or floating casts.
+and neither grants a foreign ABI or permits implicit casts.
+
+### Exact floating conversions (ADR-047)
+
+The 69 additional ordered pairs involve `f32` (24 bits of precision),
+`f64` or `float` (both 53 bits, distinct identities). Equal or wider
+float formats use `to_T`, preserving signed zero, infinities and NaN
+class but not promising a NaN payload. Integer sources use `to_T` if
+their width, excluding any sign bit, fits the destination precision.
+All other pairs, including every float-to-integer pair, require
+`try_T` and return `Result[T, FloatConversionError]`.
+
+`FloatConversionError` has the same reservation, shadowing and 4/4
+layout rules as `ConversionError`, but is a distinct nominal enum.
+Check in tag order: `NonFinite` (0) for NaN or infinity, `OutOfRange`
+(1) outside the exact closed finite destination interval, `Inexact`
+(2) if the value cannot be represented without rounding. For example,
+`convert.try_i32(1.5)` was rejected before and now returns `Inexact`.
+Negative zero becomes integer zero; floating results preserve its sign.
+Subnormal values are not flushed. The ordinary handling, ownership,
+contract and ABI rules above apply unchanged.
 
 ### First executable specializations (P4.03, in progress)
 

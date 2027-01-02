@@ -11,6 +11,7 @@ see `Yom` three times and one passing addition test. Replace `run` with
 |---|---|---|
 | [Hello](hello.yom) | `yom run examples/hello.yom` | A half-open range visits 0, 1 and 2. |
 | [Integer conversions](integer_conversions.yom) | `yom run examples/integer_conversions.yom` | `255` twice; `yom test examples/integer_conversions.yom` checks that 256 fails rather than wrapping. |
+| [Exact float conversions](float_conversions.yom) | `yom run examples/float_conversions.yom` | `Precision loss`: 16777217 cannot be represented exactly as `f32`. |
 | [Contract lengths](contract_lengths.yom) | `yom run examples/contract_lengths.yom` | `0`, `2`, `3`, `3`, `3`, `3` on separate lines. Lengths count bytes, not characters. |
 | [Binary dimensions](binary_dimensions.yom) | `yom run examples/binary_dimensions.yom` | Writes or replaces `dimensions.bin` in the working directory, then reads `640` and `480`. The test checks a missing height without writing a file. |
 
