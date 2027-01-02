@@ -133,12 +133,17 @@ fn is_directory(path: &Path) -> Result<bool, FileError> {
 /// endings are preserved. The file handle is scoped to this call
 /// and closed on every path.
 pub(super) fn read_text(path: &str) -> Result<String, FileError> {
+    String::from_utf8(read_bytes(path, MAX_READ_BYTES as i64)?).map_err(|_| FileError::InvalidText)
+}
+
+pub(super) fn read_bytes(path: &str, limit: i64) -> Result<Vec<u8>, FileError> {
+    let limit = usize::try_from(limit).map_err(|_| FileError::TooLarge)?;
     let path = validate_path(path)?;
     if is_directory(path)? {
         return Err(FileError::InvalidPath);
     }
     let file = File::open(path).map_err(|error| map_io_error(&error))?;
-    read_text_with_limit(file, MAX_READ_BYTES)
+    read_bytes_with_limit(file, limit)
 }
 
 /// Creates or truncates the file at `path`, writes `text`
@@ -147,19 +152,28 @@ pub(super) fn read_text(path: &str) -> Result<String, FileError> {
 /// truncated prefix behind. The file handle is scoped to this
 /// call and closed on every path.
 pub(super) fn write_text(path: &str, text: &str) -> Result<(), FileError> {
+    write_bytes(path, text.as_bytes())
+}
+
+pub(super) fn write_bytes(path: &str, bytes: &[u8]) -> Result<(), FileError> {
     let path = validate_path(path)?;
     if is_directory(path)? {
         return Err(FileError::InvalidPath);
     }
     let mut file = File::create(path).map_err(|error| map_io_error(&error))?;
-    write_text_to(&mut file, text)
+    write_bytes_to(&mut file, bytes)
 }
 
 /// Reads at most `limit` bytes (plus one probe byte) from
 /// `reader` and decodes them strictly; see [`read_text`].
 /// Interrupted reads are retried; any other read failure is
 /// mapped through [`map_io_error`].
-fn read_text_with_limit<R: Read>(mut reader: R, limit: usize) -> Result<String, FileError> {
+#[cfg(test)]
+fn read_text_with_limit<R: Read>(reader: R, limit: usize) -> Result<String, FileError> {
+    String::from_utf8(read_bytes_with_limit(reader, limit)?).map_err(|_| FileError::InvalidText)
+}
+
+fn read_bytes_with_limit<R: Read>(mut reader: R, limit: usize) -> Result<Vec<u8>, FileError> {
     let probe = limit.checked_add(1).ok_or(FileError::TooLarge)?;
     let mut limited = reader.by_ref().take(probe as u64);
     let mut bytes: Vec<u8> = Vec::new();
@@ -177,19 +191,21 @@ fn read_text_with_limit<R: Read>(mut reader: R, limit: usize) -> Result<String, 
     if bytes.len() > limit {
         return Err(FileError::TooLarge);
     }
-    match std::str::from_utf8(&bytes) {
-        Ok(text) => Ok(text.to_owned()),
-        _ => Err(FileError::InvalidText),
-    }
+    Ok(bytes)
 }
 
 /// Writes all of `text` to `writer` and flushes it; see
 /// [`write_text`]. A mid-write or flush failure is mapped
 /// through [`map_io_error`] and leaves whatever prefix was
 /// accepted in place — there is no rollback.
+#[cfg(test)]
 fn write_text_to<W: Write>(writer: &mut W, text: &str) -> Result<(), FileError> {
+    write_bytes_to(writer, text.as_bytes())
+}
+
+fn write_bytes_to<W: Write>(writer: &mut W, bytes: &[u8]) -> Result<(), FileError> {
     writer
-        .write_all(text.as_bytes())
+        .write_all(bytes)
         .map_err(|error| map_io_error(&error))?;
     loop {
         match writer.flush() {

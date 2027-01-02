@@ -75,8 +75,20 @@ pub(crate) const ENV_TRUSTED_OPS: &[TrustedPrivateOp] = &[
     TrustedPrivateOp::EnvGet,
 ];
 
-const FS_TRUSTED_OPS: &[TrustedPrivateOp] =
-    &[TrustedPrivateOp::FsReadText, TrustedPrivateOp::FsWriteText];
+const FS_TRUSTED_OPS: &[TrustedPrivateOp] = &[
+    TrustedPrivateOp::FsReadText,
+    TrustedPrivateOp::FsWriteText,
+    TrustedPrivateOp::FsReadBytes,
+    TrustedPrivateOp::FsWriteBytes,
+];
+const BYTES_TRUSTED_OPS: &[TrustedPrivateOp] = &[
+    TrustedPrivateOp::DecodeUtf8,
+    TrustedPrivateOp::EncodeUtf8,
+    TrustedPrivateOp::BufferStore,
+    TrustedPrivateOp::BufferReserve,
+    TrustedPrivateOp::BufferAppendRange,
+    TrustedPrivateOp::BufferCopyWithin,
+];
 
 const PROCESS_TRUSTED_OPS: &[TrustedPrivateOp] = &[
     TrustedPrivateOp::ProcessRun,
@@ -127,7 +139,10 @@ pub(crate) const BUNDLED_MODULES: &[BundledModuleSource] = &[
     bundled!("string", ByteAt, Slice),
     bundled!("io", ReadLine, WriteStdout),
     bundled!("convert", ByteAt),
-    bundled!("bytes", DecodeUtf8, EncodeUtf8),
+    BundledModuleSource {
+        trusted_ops: BYTES_TRUSTED_OPS,
+        ..bundled!("bytes")
+    },
     bundled!("sort"),
     bundled!("collections"),
     bundled!("option"),
@@ -1943,6 +1958,7 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
     let operations: &[EnvOp] = match dotted {
         "std.env" => &EnvOp::ENV,
         "std.fs" => &EnvOp::FS,
+        "std.bytes" => &EnvOp::BYTES,
         "std.json" => &EnvOp::JSON,
         "std.process" => &EnvOp::PROCESS,
         _ => &[],
@@ -1999,7 +2015,11 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
         for function in &module.functions {
             let is_legacy =
                 dotted == "std.json" && legacy_names.contains(&function.name.name.as_str());
-            if !is_legacy && !operations.iter().any(|op| function.name.name == op.name()) {
+            if dotted != "std.bytes"
+                && !(dotted == "std.fs" && function.name.name == "read_bytes")
+                && !is_legacy
+                && !operations.iter().any(|op| function.name.name == op.name())
+            {
                 reject(
                     &mut diagnostics,
                     function.name.span,
@@ -2157,7 +2177,11 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
                 }
                 _ => false,
             };
-            if function.receiver.is_some() || !function.is_pub || !params_exact || !return_exact {
+            if function.receiver.is_some()
+                || function.is_pub == EnvOp::BYTES.contains(&op)
+                || !params_exact
+                || !return_exact
+            {
                 reject(
                     &mut diagnostics,
                     function.name.span,
@@ -2249,6 +2273,11 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
                 function.name.span,
                 "bundled modules contain only top-level functions, not methods",
             );
+        }
+        // Ordinary declaration graphs are checked by merge_project, including
+        // private-type exposure and nested Result payloads.
+        if !module.structs.is_empty() || !module.enums.is_empty() || !module.imports.is_empty() {
+            continue;
         }
         for param in &function.params {
             // Inline spelling checks (the driver does not name the AST
@@ -2421,6 +2450,7 @@ pub(crate) fn validate_env_trusted_grant(
     let env_ops = match dotted {
         "std.env" => ENV_TRUSTED_OPS,
         "std.fs" => FS_TRUSTED_OPS,
+        "std.bytes" => BYTES_TRUSTED_OPS,
         "std.json" => JSON_TRUSTED_OPS,
         "std.process" => PROCESS_TRUSTED_OPS,
         _ => &[],
@@ -2449,6 +2479,7 @@ pub(crate) fn validate_env_trusted_grant(
     } else if trusted_ops.iter().any(|op| {
         ENV_TRUSTED_OPS.contains(op)
             || FS_TRUSTED_OPS.contains(op)
+            || BYTES_TRUSTED_OPS.contains(op)
             || PROCESS_TRUSTED_OPS.contains(op)
             || JSON_ONLY_TRUSTED_OPS.contains(op)
     }) {
@@ -5206,3 +5237,6 @@ mod option_result;
 
 #[cfg(test)]
 mod env_catalog;
+
+#[cfg(test)]
+mod binary;

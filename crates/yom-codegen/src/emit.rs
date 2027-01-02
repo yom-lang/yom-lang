@@ -3022,12 +3022,58 @@ impl<'a> CodegenContext<'a> {
                 builder.switch_to_block(continuation);
                 Ok(())
             }
-            EnvOp::ReadText => {
+            EnvOp::BufferStore
+            | EnvOp::BufferReserve
+            | EnvOp::BufferAppendRange
+            | EnvOp::BufferCopyWithin => {
+                let helper = match op {
+                    EnvOp::BufferStore => self.runtime.buffer_store,
+                    EnvOp::BufferReserve => self.runtime.buffer_reserve,
+                    EnvOp::BufferAppendRange => self.runtime.buffer_append_range,
+                    EnvOp::BufferCopyWithin => self.runtime.buffer_copy_within,
+                    _ => unreachable!(),
+                };
+                let mut operands = Vec::new();
+                for (i, ty) in op.signature(span).params.into_iter().enumerate() {
+                    let yom_types::CanonicalType::Primitive(p) = ty else {
+                        return Err(CodegenError::Unsupported(
+                            "invalid buffer operation descriptor".into(),
+                        ));
+                    };
+                    check_operand(i, Type::primitive(p))?;
+                    let value = self.emit_operand(
+                        builder,
+                        env_arg(i)?,
+                        Type::primitive(p),
+                        function,
+                        slots,
+                    )?;
+                    operands.push(if p == Primitive::U8 {
+                        to_i64(builder, value, false)
+                    } else {
+                        value
+                    });
+                }
+                let (line, column) = env_call_location(builder, self.sources, span);
+                operands.extend([line, column]);
+                let callee = self.module.declare_func_in_func(helper, builder.func);
+                builder.ins().call(callee, &operands);
+                Ok(())
+            }
+            EnvOp::ReadText | EnvOp::ReadBytes => {
+                let binary = op == EnvOp::ReadBytes;
                 let dest_local = dest.ok_or_else(|| {
                     CodegenError::Unsupported("`__fs_read_text` call has no destination".to_owned())
                 })?;
-                let shell =
-                    resolve_fs_read_text_shell(self.mir, local_type(function, dest_local)?)?;
+                let shell = resolve_fs_read_shell(
+                    self.mir,
+                    local_type(function, dest_local)?,
+                    if binary {
+                        Primitive::Buffer
+                    } else {
+                        Primitive::String
+                    },
+                )?;
                 check_operand(0, Type::primitive(Primitive::String))?;
                 let path = self.emit_operand(
                     builder,
@@ -3040,12 +3086,31 @@ impl<'a> CodegenContext<'a> {
                 // stays live for its normal drop.
                 let (out_slot, out_addr) = env_out_slot(builder);
                 let (line_value, column_value) = env_call_location(builder, self.sources, span);
-                let read_fn = self
-                    .module
-                    .declare_func_in_func(self.runtime.fs_read_text, builder.func);
-                let call = builder
-                    .ins()
-                    .call(read_fn, &[path, out_addr, line_value, column_value]);
+                let read_fn = self.module.declare_func_in_func(
+                    if binary {
+                        self.runtime.fs_read_bytes
+                    } else {
+                        self.runtime.fs_read_text
+                    },
+                    builder.func,
+                );
+                let call = if binary {
+                    check_operand(1, Type::primitive(Primitive::Int))?;
+                    let limit = self.emit_operand(
+                        builder,
+                        env_arg(1)?,
+                        Type::primitive(Primitive::Int),
+                        function,
+                        slots,
+                    )?;
+                    builder
+                        .ins()
+                        .call(read_fn, &[path, limit, out_addr, line_value, column_value])
+                } else {
+                    builder
+                        .ins()
+                        .call(read_fn, &[path, out_addr, line_value, column_value])
+                };
                 let status = *builder.inst_results(call).first().ok_or_else(|| {
                     CodegenError::Unsupported("yom_fs_read_text returned no value".to_owned())
                 })?;
@@ -3094,7 +3159,13 @@ impl<'a> CodegenContext<'a> {
                 builder.switch_to_block(continuation);
                 Ok(())
             }
-            EnvOp::WriteText => {
+            EnvOp::WriteText | EnvOp::WriteBytes => {
+                let binary = op == EnvOp::WriteBytes;
+                let payload = if binary {
+                    Primitive::Buffer
+                } else {
+                    Primitive::String
+                };
                 let dest_local = dest.ok_or_else(|| {
                     CodegenError::Unsupported(
                         "`__fs_write_text` call has no destination".to_owned(),
@@ -3103,7 +3174,7 @@ impl<'a> CodegenContext<'a> {
                 let shell =
                     resolve_fs_write_text_shell(self.mir, local_type(function, dest_local)?)?;
                 check_operand(0, Type::primitive(Primitive::String))?;
-                check_operand(1, Type::primitive(Primitive::String))?;
+                check_operand(1, Type::primitive(payload))?;
                 // Both operands are evaluated in order and borrowed
                 // for the call only; neither slot is moved or
                 // cleared, so both stay live for their normal drop.
@@ -3117,14 +3188,19 @@ impl<'a> CodegenContext<'a> {
                 let text = self.emit_operand(
                     builder,
                     env_arg(1)?,
-                    Type::primitive(Primitive::String),
+                    Type::primitive(payload),
                     function,
                     slots,
                 )?;
                 let (line_value, column_value) = env_call_location(builder, self.sources, span);
-                let write_fn = self
-                    .module
-                    .declare_func_in_func(self.runtime.fs_write_text, builder.func);
+                let write_fn = self.module.declare_func_in_func(
+                    if binary {
+                        self.runtime.fs_write_bytes
+                    } else {
+                        self.runtime.fs_write_text
+                    },
+                    builder.func,
+                );
                 let call = builder
                     .ins()
                     .call(write_fn, &[path, text, line_value, column_value]);
@@ -7109,14 +7185,22 @@ fn resolve_env_get_shell(mir: &MirModule, dest_ty: Type) -> Result<EnvGetShell, 
 /// must carry exactly one `string` payload, `Err` exactly one
 /// `FileError` enum payload, and that enum's canonical variants
 /// must be unit with discriminants equal to their runtime tags.
+#[cfg(test)]
 fn resolve_fs_read_text_shell(
     mir: &MirModule,
     dest_ty: Type,
 ) -> Result<FsReadTextShell, CodegenError> {
+    resolve_fs_read_shell(mir, dest_ty, Primitive::String)
+}
+fn resolve_fs_read_shell(
+    mir: &MirModule,
+    dest_ty: Type,
+    payload: Primitive,
+) -> Result<FsReadTextShell, CodegenError> {
     let result = mir_enum_for_type(mir, dest_ty, "`__fs_read_text` result")?;
     let ok_variant = env_variant(result, "Ok", "`__fs_read_text` result")?;
     let ok_field = env_single_payload(ok_variant, "`__fs_read_text` result")?;
-    if ok_field.ty != Type::primitive(Primitive::String) {
+    if ok_field.ty != Type::primitive(payload) {
         return Err(CodegenError::Unsupported(format!(
             "`__fs_read_text` `Ok` payload type `{}` is not `string`",
             ok_field.ty

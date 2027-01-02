@@ -3832,45 +3832,7 @@ impl<'a, 'i> Runner<'a, 'i> {
                                 .ok_or_else(|| {
                                     RunError::Internal("buffer_push needs a u8".to_owned())
                                 })?;
-                        let (length, capacity) = match self.heap.get(&id) {
-                            Some(HeapObject::Buffer { bytes, capacity }) => {
-                                (bytes.len(), *capacity)
-                            }
-                            _ => {
-                                return Err(RunError::Internal("invalid buffer handle".to_owned()));
-                            }
-                        };
-                        let needed = length
-                            .checked_add(1)
-                            .ok_or_else(|| self.trap(TrapKind::AllocationFailed, span))?;
-                        if needed > 1_000_000_000 {
-                            return Err(self.trap(TrapKind::AllocationFailed, span));
-                        }
-                        if needed > capacity {
-                            let mut new_capacity = if capacity == 0 { 8 } else { capacity };
-                            while new_capacity < needed {
-                                new_capacity = new_capacity
-                                    .checked_mul(2)
-                                    .filter(|value| *value <= 1_000_000_000)
-                                    .ok_or_else(|| self.trap(TrapKind::AllocationFailed, span))?;
-                            }
-                            // yom_buffer_reserve allocates new storage and frees
-                            // the previous storage when growing.
-                            self.allocations += 1;
-                            if capacity > 0 {
-                                self.deallocations += 1;
-                            }
-                            match self.heap.get_mut(&id) {
-                                Some(HeapObject::Buffer { capacity, .. }) => {
-                                    *capacity = new_capacity;
-                                }
-                                _ => {
-                                    return Err(RunError::Internal(
-                                        "invalid buffer handle".to_owned(),
-                                    ));
-                                }
-                            }
-                        }
+                        self.reserve_buffer(id, 1, span)?;
                         match self.heap.get_mut(&id) {
                             Some(HeapObject::Buffer { bytes, .. }) => bytes.push(byte as u8),
                             _ => {
@@ -4682,6 +4644,114 @@ impl<'a, 'i> Runner<'a, 'i> {
         }
     }
 
+    fn reserve_buffer(
+        &mut self,
+        id: u64,
+        additional: usize,
+        span: SourceSpan,
+    ) -> Result<(), RunError> {
+        let failed = self.trap(TrapKind::AllocationFailed, span);
+        let Some(HeapObject::Buffer { bytes, capacity }) = self.heap.get_mut(&id) else {
+            return Err(RunError::Internal("invalid buffer handle".into()));
+        };
+        let Some(needed) = bytes
+            .len()
+            .checked_add(additional)
+            .filter(|n| *n <= 1_000_000_000)
+        else {
+            return Err(failed);
+        };
+        let mut next = *capacity;
+        if needed > next {
+            if next == 0 {
+                next = 8;
+            }
+            while next < needed {
+                next *= 2;
+                if next > 1_000_000_000 {
+                    return Err(failed);
+                }
+            }
+        }
+        if next > bytes.capacity() && bytes.try_reserve_exact(next - bytes.len()).is_err() {
+            return Err(failed);
+        }
+        if next != *capacity {
+            self.allocations += 1;
+            if *capacity > 0 {
+                self.deallocations += 1;
+            }
+            *capacity = next;
+        }
+        Ok(())
+    }
+
+    fn exec_buffer_op(
+        &mut self,
+        op: EnvOp,
+        values: &[Value],
+        span: SourceSpan,
+    ) -> Result<(), RunError> {
+        let invalid = || RunError::Internal("invalid private buffer operands".into());
+        let index = |i: usize| match values.get(i) {
+            Some(Value::Int(n)) => usize::try_from(*n).map_err(|_| invalid()),
+            _ => Err(invalid()),
+        };
+        let range = |start: usize, count: usize, len: usize| {
+            start
+                .checked_add(count)
+                .filter(|e| *e <= len)
+                .map(|end| start..end)
+                .ok_or_else(invalid)
+        };
+        let Some(Value::Buffer(id)) = values.first() else {
+            return Err(invalid());
+        };
+        match op {
+            EnvOp::BufferReserve => self.reserve_buffer(*id, index(1)?, span)?,
+            EnvOp::BufferAppendRange => {
+                let Some(Value::Buffer(source)) = values.get(1) else {
+                    return Err(invalid());
+                };
+                if source == id {
+                    return Err(invalid());
+                }
+                let Some(HeapObject::Buffer { bytes, .. }) = self.heap.get(source) else {
+                    return Err(invalid());
+                };
+                let src = range(index(2)?, index(3)?, bytes.len())?;
+                self.reserve_buffer(*id, src.len(), span)?;
+                let [
+                    Some(HeapObject::Buffer { bytes, .. }),
+                    Some(HeapObject::Buffer { bytes: other, .. }),
+                ] = self.heap.get_disjoint_mut([id, source])
+                else {
+                    return Err(invalid());
+                };
+                bytes.extend_from_slice(&other[src]);
+            }
+            EnvOp::BufferStore | EnvOp::BufferCopyWithin => {
+                let Some(HeapObject::Buffer { bytes, .. }) = self.heap.get_mut(id) else {
+                    return Err(invalid());
+                };
+                if op == EnvOp::BufferStore {
+                    let value = values
+                        .get(2)
+                        .and_then(Self::unsigned_value)
+                        .and_then(|n| u8::try_from(n).ok())
+                        .ok_or_else(invalid)?;
+                    *bytes.get_mut(index(1)?).ok_or_else(invalid)? = value;
+                } else {
+                    let src = range(index(1)?, index(3)?, bytes.len())?;
+                    let dst = range(index(2)?, src.len(), bytes.len())?;
+                    bytes.copy_within(src, dst.start);
+                }
+            }
+            _ => return Err(invalid()),
+        }
+        Ok(())
+    }
+
     #[inline(never)]
     fn exec_env_op(
         &mut self,
@@ -4839,9 +4909,15 @@ impl<'a, 'i> Runner<'a, 'i> {
                 Ok(())
             }
             EnvOp::Get => self.exec_env_get(function, locals, dest, values, modes, name),
-            EnvOp::ReadText => self.exec_fs_read_text(function, locals, dest, values, modes, name),
-            EnvOp::WriteText => {
-                self.exec_fs_write_text(function, locals, dest, values, modes, name)
+            EnvOp::BufferStore
+            | EnvOp::BufferReserve
+            | EnvOp::BufferAppendRange
+            | EnvOp::BufferCopyWithin => self.exec_buffer_op(op, values, function.span),
+            EnvOp::ReadText | EnvOp::ReadBytes => {
+                self.exec_fs_read(function, locals, dest, values, op, name)
+            }
+            EnvOp::WriteText | EnvOp::WriteBytes => {
+                self.exec_fs_write(function, locals, dest, values, op, name)
             }
             EnvOp::JsonParse => self.exec_json_parse(function, locals, dest, values, modes, name),
             EnvOp::JsonSerialize => {
@@ -5281,27 +5357,15 @@ impl<'a, 'i> Runner<'a, 'i> {
     }
 
     #[inline(never)]
-    fn exec_fs_read_text(
+    fn exec_fs_read(
         &mut self,
         function: &MirFunction,
         locals: &mut [Option<Value>],
         dest: Option<crate::ir::LocalId>,
         values: &[Value],
-        modes: &[ParamMode],
+        op: EnvOp,
         name: &str,
     ) -> Result<(), RunError> {
-        // Trusted private operation (ADR-029): `fs.read_text(path)`
-        // -> `Result[string, FileError]` against the real
-        // filesystem. The path operand is read-only and stays
-        // live; every destination/enum identity is resolved
-        // before the file is opened, and a tracked string is
-        // allocated only on validated success (success: string +
-        // result shell; failure: error + result shells).
-        if !matches!(modes, [ParamMode::Read]) {
-            return Err(RunError::Internal(format!(
-                "`{name}` descriptor does not read its string operand"
-            )));
-        }
         let (dest_local, result_symbol, _result_info, ok_index, err_index, file_symbol) =
             self.os_result_destination(function, dest, name)?;
         let file_info = self.os_error_info(file_symbol)?;
@@ -5309,12 +5373,25 @@ impl<'a, 'i> Runner<'a, 'i> {
             return Err(RunError::Internal(format!("`{name}` needs a string path")));
         };
         let path_text = self.text_of(*path_id)?;
-        let result_value = match fs::read_text(&path_text) {
-            Ok(text) => {
-                let string_id = self.allocate(HeapObject::String(text));
+        let result = match (op, values) {
+            (EnvOp::ReadText, [_]) => fs::read_text(&path_text)
+                .map(|text| Value::String(self.allocate(HeapObject::String(text)))),
+            (EnvOp::ReadBytes, [_, Value::Int(limit)]) => {
+                fs::read_bytes(&path_text, *limit).map(|bytes| {
+                    let capacity = bytes.len();
+                    if capacity > 0 {
+                        self.allocations += 1;
+                    }
+                    Value::Buffer(self.allocate(HeapObject::Buffer { bytes, capacity }))
+                })
+            }
+            _ => return Err(RunError::Internal("invalid file read operands".into())),
+        };
+        let result_value = match result {
+            Ok(payload) => {
                 let id = self.allocate(HeapObject::Enum {
                     variant_index: ok_index,
-                    fields: vec![Value::String(string_id)],
+                    fields: vec![payload],
                 });
                 Value::Enum {
                     id,
@@ -5346,42 +5423,35 @@ impl<'a, 'i> Runner<'a, 'i> {
     }
 
     #[inline(never)]
-    fn exec_fs_write_text(
+    fn exec_fs_write(
         &mut self,
         function: &MirFunction,
         locals: &mut [Option<Value>],
         dest: Option<crate::ir::LocalId>,
         values: &[Value],
-        modes: &[ParamMode],
+        op: EnvOp,
         name: &str,
     ) -> Result<(), RunError> {
-        // Trusted private operation (ADR-029): `fs.write_text(path,
-        // text)` -> `Result[void, FileError]` against the real
-        // filesystem. Both string operands are read-only and stay
-        // live; every destination/enum identity and both operand
-        // strings are resolved *before* the file is created or
-        // truncated, so a forged call has no host effect. Success
-        // allocates only the unit `Ok` result shell; failure
-        // allocates the error and result shells, and a failed
-        // write can leave the truncated prefix behind (the
-        // adapter's documented no-atomicity rule).
-        if !matches!(modes, [ParamMode::Read, ParamMode::Read]) {
-            return Err(RunError::Internal(format!(
-                "`{name}` descriptor does not read its string operands"
-            )));
-        }
         let (dest_local, result_symbol, _result_info, ok_index, err_index, file_symbol) =
             self.os_result_destination(function, dest, name)?;
         let file_info = self.os_error_info(file_symbol)?;
         let Some(Value::String(path_id)) = values.first() else {
             return Err(RunError::Internal(format!("`{name}` needs a string path")));
         };
-        let Some(Value::String(text_id)) = values.get(1) else {
-            return Err(RunError::Internal(format!("`{name}` needs a string text")));
+        let path = self.text_of(*path_id)?;
+        let result = match (op, values.get(1)) {
+            (EnvOp::WriteText, Some(Value::String(id))) => {
+                fs::write_text(&path, &self.text_of(*id)?)
+            }
+            (EnvOp::WriteBytes, Some(Value::Buffer(id))) => {
+                let Some(HeapObject::Buffer { bytes, .. }) = self.heap.get(id) else {
+                    return Err(RunError::Internal("invalid file buffer".into()));
+                };
+                fs::write_bytes(&path, bytes)
+            }
+            _ => return Err(RunError::Internal("invalid file write operands".into())),
         };
-        let path_text = self.text_of(*path_id)?;
-        let text = self.text_of(*text_id)?;
-        let result_value = match fs::write_text(&path_text, &text) {
+        let result_value = match result {
             Ok(()) => {
                 let id = self.allocate(HeapObject::Enum {
                     variant_index: ok_index,

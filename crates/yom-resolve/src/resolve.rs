@@ -221,6 +221,18 @@ pub enum TrustedPrivateOp {
     /// in the trusted `std.process` bundled source: whether the
     /// child's stdin is closed.
     ProcessStdinClosed,
+    /// ADR-046: `__fs_read_bytes`.
+    FsReadBytes,
+    /// ADR-046: `__fs_write_bytes`.
+    FsWriteBytes,
+    /// ADR-046: `__buffer_store`.
+    BufferStore,
+    /// ADR-046: `__buffer_reserve`.
+    BufferReserve,
+    /// ADR-046: `__buffer_append_range`.
+    BufferAppendRange,
+    /// ADR-046: `__buffer_copy_within`.
+    BufferCopyWithin,
 }
 
 impl TrustedPrivateOp {
@@ -242,6 +254,12 @@ impl TrustedPrivateOp {
             Self::EnvCount => "__env_count",
             Self::EnvAt => "__env_at",
             Self::EnvGet => "__env_get",
+            Self::FsReadBytes => "__fs_read_bytes",
+            Self::FsWriteBytes => "__fs_write_bytes",
+            Self::BufferStore => "__buffer_store",
+            Self::BufferReserve => "__buffer_reserve",
+            Self::BufferAppendRange => "__buffer_append_range",
+            Self::BufferCopyWithin => "__buffer_copy_within",
             Self::FsReadText => "__fs_read_text",
             Self::FsWriteText => "__fs_write_text",
             Self::JsonParse => "__json_parse",

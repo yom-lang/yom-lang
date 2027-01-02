@@ -1,0 +1,38 @@
+import std.bytes
+import std.fs
+
+fn main():
+    var header = bytes.encode_utf8("00000000")
+    match bytes.write_u32_be(mut header, 0, 640):
+        case Result.Ok():
+            assert buffer_len(header) == 8
+        case Result.Err(error):
+            print("Cannot encode width")
+            return
+    match bytes.write_u32_be(mut header, 4, 480):
+        case Result.Ok():
+            assert buffer_len(header) == 8
+        case Result.Err(error):
+            print("Cannot encode height")
+            return
+    match fs.write_bytes("dimensions.bin", header):
+        case Result.Ok():
+            show_dimensions()
+        case Result.Err(error):
+            print("Cannot save dimensions")
+
+fn show_dimensions():
+    match fs.read_bytes_with_limit("dimensions.bin", 8):
+        case Result.Ok(data):
+            match bytes.read_u32_be(data, 0):
+                case Result.Ok(width):
+                    print(width)
+                case Result.Err(error):
+                    print("Missing width")
+            match bytes.read_u32_be(data, 4):
+                case Result.Ok(height):
+                    print(height)
+                case Result.Err(error):
+                    print("Missing height")
+        case Result.Err(error):
+            print("Cannot read dimensions")

@@ -3194,7 +3194,7 @@ fn envop_tables_append_child_operations_in_exact_order() {
     // ADR-031 appends ten operations after the existing
     // twenty-two: `ALL` grows 22 -> 32 and `PROCESS` 6 -> 16 with
     // the prefix (hence every existing descriptor index) unchanged.
-    assert_eq!(EnvOp::ALL.len(), 32);
+    assert_eq!(EnvOp::ALL.len(), 38);
     assert_eq!(EnvOp::PROCESS.len(), 16);
     let appended = [
         EnvOp::ProcessSpawn,
@@ -3208,7 +3208,7 @@ fn envop_tables_append_child_operations_in_exact_order() {
         EnvOp::ProcessCancel,
         EnvOp::ProcessStdinClosed,
     ];
-    assert_eq!(&EnvOp::ALL[22..], &appended[..]);
+    assert_eq!(&EnvOp::ALL[22..32], &appended[..]);
     assert_eq!(&EnvOp::PROCESS[6..], &appended[..]);
     assert_eq!(
         &EnvOp::PROCESS[..6],

@@ -377,6 +377,7 @@ fn host_grants(
     for (name, operations) in [
         ("std:std.env", EnvOp::ENV.as_slice()),
         ("std:std.fs", EnvOp::FS.as_slice()),
+        ("std:std.bytes", EnvOp::BYTES.as_slice()),
         ("std:std.json", EnvOp::JSON.as_slice()),
         ("std:std.process", EnvOp::PROCESS.as_slice()),
     ] {
@@ -385,13 +386,20 @@ fn host_grants(
             continue;
         };
         let base = *bases.get(&identity)?;
-        let exports = public_exports(module);
+        let PreparedBody::Source { resolution, .. } = &module.body else {
+            return None;
+        };
+        let source = &module.loaded.parsed()?.module;
         for &op in operations {
             if !module.loaded.trusted_ops.contains(&op.trusted()) {
                 return None;
             }
-            let export = exports.iter().find(|e| e.name == op.name())?;
-            wrappers.insert(SymbolId::from_index(base + export.symbol.index()), op);
+            let wrapper = source
+                .functions
+                .iter()
+                .find(|f| f.name.name == op.name() && f.is_pub != EnvOp::BYTES.contains(&op))?;
+            let local = resolution.symbol_at(wrapper.name.span)?;
+            wrappers.insert(SymbolId::from_index(base + local.index()), op);
             let signature = op.signature(
                 module
                     .loaded

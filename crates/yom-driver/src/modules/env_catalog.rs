@@ -89,13 +89,13 @@ fn canonical_option(payload: CanonicalType) -> CanonicalType {
 fn env_op_descriptor_table_matches_adr_029() {
     let span = test_span();
     let names: HashSet<&str> = EnvOp::ALL.into_iter().map(|op| op.name()).collect();
-    assert_eq!(EnvOp::ALL.len(), 32);
+    assert_eq!(EnvOp::ALL.len(), 38);
     // `at` is shared by std.env and std.json as a public wrapper name.
-    assert_eq!(names.len(), 31);
+    assert_eq!(names.len(), 37);
     assert!(names.contains("parse") && names.contains("is_null"));
     let trusted: HashSet<TrustedPrivateOp> =
         EnvOp::ALL.into_iter().map(|op| op.trusted()).collect();
-    assert_eq!(trusted.len(), 32);
+    assert_eq!(trusted.len(), 38);
 
     for op in EnvOp::ALL {
         let process_result =
@@ -195,6 +195,99 @@ fn env_op_descriptor_table_matches_adr_029() {
                     CanonicalType::Os(OsEnum::EnvError),
                 ),
                 vec!["name"],
+            ),
+            EnvOp::ReadBytes => (
+                TrustedPrivateOp::FsReadBytes,
+                "read_bytes_with_limit",
+                "__fs_read_bytes",
+                vec![
+                    CanonicalType::Primitive(Primitive::String),
+                    CanonicalType::Primitive(Primitive::Int),
+                ],
+                vec![ParamMode::Read, ParamMode::Read],
+                CanonicalType::Result(
+                    Box::new(CanonicalType::Primitive(Primitive::Buffer)),
+                    Box::new(CanonicalType::Os(OsEnum::FileError)),
+                ),
+                vec!["path", "max_bytes"],
+            ),
+            EnvOp::WriteBytes => (
+                TrustedPrivateOp::FsWriteBytes,
+                "write_bytes",
+                "__fs_write_bytes",
+                vec![
+                    CanonicalType::Primitive(Primitive::String),
+                    CanonicalType::Primitive(Primitive::Buffer),
+                ],
+                vec![ParamMode::Read, ParamMode::Read],
+                CanonicalType::Result(
+                    Box::new(CanonicalType::Primitive(Primitive::Void)),
+                    Box::new(CanonicalType::Os(OsEnum::FileError)),
+                ),
+                vec!["path", "data"],
+            ),
+            EnvOp::BufferStore => (
+                TrustedPrivateOp::BufferStore,
+                "buffer_store",
+                "__buffer_store",
+                vec![
+                    CanonicalType::Primitive(Primitive::Buffer),
+                    CanonicalType::Primitive(Primitive::Int),
+                    CanonicalType::Primitive(Primitive::U8),
+                ],
+                vec![ParamMode::Mut, ParamMode::Read, ParamMode::Read],
+                CanonicalType::Primitive(Primitive::Void),
+                vec!["data", "index", "value"],
+            ),
+            EnvOp::BufferReserve => (
+                TrustedPrivateOp::BufferReserve,
+                "buffer_reserve",
+                "__buffer_reserve",
+                vec![
+                    CanonicalType::Primitive(Primitive::Buffer),
+                    CanonicalType::Primitive(Primitive::Int),
+                ],
+                vec![ParamMode::Mut, ParamMode::Read],
+                CanonicalType::Primitive(Primitive::Void),
+                vec!["data", "additional"],
+            ),
+            EnvOp::BufferAppendRange => (
+                TrustedPrivateOp::BufferAppendRange,
+                "buffer_append_range",
+                "__buffer_append_range",
+                vec![
+                    CanonicalType::Primitive(Primitive::Buffer),
+                    CanonicalType::Primitive(Primitive::Buffer),
+                    CanonicalType::Primitive(Primitive::Int),
+                    CanonicalType::Primitive(Primitive::Int),
+                ],
+                vec![
+                    ParamMode::Mut,
+                    ParamMode::Read,
+                    ParamMode::Read,
+                    ParamMode::Read,
+                ],
+                CanonicalType::Primitive(Primitive::Void),
+                vec!["data", "source", "start", "count"],
+            ),
+            EnvOp::BufferCopyWithin => (
+                TrustedPrivateOp::BufferCopyWithin,
+                "buffer_copy_within",
+                "__buffer_copy_within",
+                vec![
+                    CanonicalType::Primitive(Primitive::Buffer),
+                    CanonicalType::Primitive(Primitive::Int),
+                    CanonicalType::Primitive(Primitive::Int),
+                    CanonicalType::Primitive(Primitive::Int),
+                ],
+                vec![
+                    ParamMode::Mut,
+                    ParamMode::Read,
+                    ParamMode::Read,
+                    ParamMode::Read,
+                ],
+                CanonicalType::Primitive(Primitive::Void),
+                vec!["data", "source", "destination", "count"],
             ),
             EnvOp::ReadText => (
                 TrustedPrivateOp::FsReadText,
@@ -504,7 +597,7 @@ fn env_op_descriptor_table_matches_adr_029() {
     }
 
     let targets: Vec<CallTarget> = EnvOp::ALL.into_iter().map(CallTarget::Env).collect();
-    assert_eq!(targets.len(), 32);
+    assert_eq!(targets.len(), 38);
     assert!(targets.contains(&CallTarget::Env(EnvOp::Count)));
     assert!(targets.contains(&CallTarget::Env(EnvOp::Args)));
 }

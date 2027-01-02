@@ -140,6 +140,12 @@ pub(crate) struct RuntimeSymbols {
     // generated code can reach them only through a verified
     // `CallTarget::Env`.
     pub(crate) env_get: FuncId,
+    pub(crate) fs_read_bytes: FuncId,
+    pub(crate) fs_write_bytes: FuncId,
+    pub(crate) buffer_store: FuncId,
+    pub(crate) buffer_reserve: FuncId,
+    pub(crate) buffer_append_range: FuncId,
+    pub(crate) buffer_copy_within: FuncId,
     pub(crate) fs_read_text: FuncId,
     pub(crate) fs_write_text: FuncId,
     // ADR-030 production JSON adapters (P5.15): the eight trusted
@@ -423,6 +429,12 @@ pub(crate) const fn env_runtime_symbol(op: EnvOp) -> &'static str {
         EnvOp::Count => "yom_arguments_count",
         EnvOp::At => "yom_arguments_at",
         EnvOp::Get => "yom_env_get_string",
+        EnvOp::ReadBytes => "yom_fs_read_bytes_string",
+        EnvOp::WriteBytes => "yom_fs_write_bytes_string",
+        EnvOp::BufferStore => "yom_buffer_store",
+        EnvOp::BufferReserve => "yom_buffer_reserve_additional",
+        EnvOp::BufferAppendRange => "yom_buffer_append_range",
+        EnvOp::BufferCopyWithin => "yom_buffer_copy_within",
         EnvOp::ReadText => "yom_fs_read_text_string",
         EnvOp::WriteText => "yom_fs_write_text_string",
         EnvOp::JsonParse => "yom_json_parse_string",
@@ -490,6 +502,26 @@ pub(crate) fn env_runtime_params(
     })?;
     Ok(match op {
         EnvOp::Args | EnvOp::EmptyArgs => vec![types::I64, types::I64],
+        EnvOp::ReadBytes => vec![pointer, types::I64, pointer, types::I64, types::I64],
+        EnvOp::WriteBytes => vec![pointer, pointer, types::I64, types::I64],
+        EnvOp::BufferStore => vec![pointer, types::I64, types::I64, types::I64, types::I64],
+        EnvOp::BufferReserve => vec![pointer, types::I64, types::I64, types::I64],
+        EnvOp::BufferAppendRange => vec![
+            pointer,
+            pointer,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+        ],
+        EnvOp::BufferCopyWithin => vec![
+            pointer,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+        ],
         EnvOp::Append => vec![pointer, pointer, types::I64, types::I64],
         EnvOp::Count => vec![pointer],
         EnvOp::At => vec![pointer, types::I64, types::I64, types::I64],
@@ -604,6 +636,12 @@ pub(crate) fn env_runtime_return(
         | EnvOp::ProcessFinish
         | EnvOp::ProcessCancel
         | EnvOp::ProcessStdinClosed => Some(types::I32),
+        EnvOp::ReadBytes => Some(types::I64),
+        EnvOp::WriteBytes => Some(types::I64),
+        EnvOp::BufferStore => None,
+        EnvOp::BufferReserve => None,
+        EnvOp::BufferAppendRange => None,
+        EnvOp::BufferCopyWithin => None,
         EnvOp::Append => None,
     })
 }
@@ -1129,6 +1167,12 @@ impl RuntimeSymbols {
             arguments_count: declare_env_import(module, target, EnvOp::Count)?,
             arguments_at: declare_env_import(module, target, EnvOp::At)?,
             env_get: declare_env_import(module, target, EnvOp::Get)?,
+            fs_read_bytes: declare_env_import(module, target, EnvOp::ReadBytes)?,
+            fs_write_bytes: declare_env_import(module, target, EnvOp::WriteBytes)?,
+            buffer_store: declare_env_import(module, target, EnvOp::BufferStore)?,
+            buffer_reserve: declare_env_import(module, target, EnvOp::BufferReserve)?,
+            buffer_append_range: declare_env_import(module, target, EnvOp::BufferAppendRange)?,
+            buffer_copy_within: declare_env_import(module, target, EnvOp::BufferCopyWithin)?,
             fs_read_text: declare_env_import(module, target, EnvOp::ReadText)?,
             fs_write_text: declare_env_import(module, target, EnvOp::WriteText)?,
             // ADR-030: declared through the one `EnvOp` ABI table
@@ -1213,6 +1257,12 @@ mod tests {
             (EnvOp::Count, "yom_arguments_count"),
             (EnvOp::At, "yom_arguments_at"),
             (EnvOp::Get, "yom_env_get_string"),
+            (EnvOp::ReadBytes, "yom_fs_read_bytes_string"),
+            (EnvOp::WriteBytes, "yom_fs_write_bytes_string"),
+            (EnvOp::BufferStore, "yom_buffer_store"),
+            (EnvOp::BufferReserve, "yom_buffer_reserve_additional"),
+            (EnvOp::BufferAppendRange, "yom_buffer_append_range"),
+            (EnvOp::BufferCopyWithin, "yom_buffer_copy_within"),
             (EnvOp::ReadText, "yom_fs_read_text_string"),
             (EnvOp::WriteText, "yom_fs_write_text_string"),
             (EnvOp::JsonParse, "yom_json_parse_string"),
@@ -1269,7 +1319,7 @@ mod tests {
         // predicates return plain `i32` 0/1, never `i64`).
         for target in Target::ALL {
             let pointer = pointer_machine_type(target).expect("pointer type");
-            let cases: [(EnvOp, &[cranelift_codegen::ir::Type], Option<_>); 32] = [
+            let cases: [(EnvOp, &[cranelift_codegen::ir::Type], Option<_>); 38] = [
                 (EnvOp::Args, &[types::I64, types::I64], Some(pointer)),
                 (EnvOp::EmptyArgs, &[types::I64, types::I64], Some(pointer)),
                 (
@@ -1427,6 +1477,50 @@ mod tests {
                     &[pointer, pointer, pointer],
                     Some(types::I32),
                 ),
+                (
+                    EnvOp::ReadBytes,
+                    &[pointer, types::I64, pointer, types::I64, types::I64],
+                    Some(types::I64),
+                ),
+                (
+                    EnvOp::WriteBytes,
+                    &[pointer, pointer, types::I64, types::I64],
+                    Some(types::I64),
+                ),
+                (
+                    EnvOp::BufferStore,
+                    &[pointer, types::I64, types::I64, types::I64, types::I64],
+                    None,
+                ),
+                (
+                    EnvOp::BufferReserve,
+                    &[pointer, types::I64, types::I64, types::I64],
+                    None,
+                ),
+                (
+                    EnvOp::BufferAppendRange,
+                    &[
+                        pointer,
+                        pointer,
+                        types::I64,
+                        types::I64,
+                        types::I64,
+                        types::I64,
+                    ],
+                    None,
+                ),
+                (
+                    EnvOp::BufferCopyWithin,
+                    &[
+                        pointer,
+                        types::I64,
+                        types::I64,
+                        types::I64,
+                        types::I64,
+                        types::I64,
+                    ],
+                    None,
+                ),
                 (EnvOp::ProcessStdinClosed, &[pointer], Some(types::I32)),
             ];
             for (op, params, returns) in cases {
@@ -1453,7 +1547,7 @@ mod tests {
         // does take a destination).
         for op in EnvOp::ALL {
             let modes = op.modes();
-            let has_dest = !matches!(op, EnvOp::Append);
+            let has_dest = !matches!(op, EnvOp::Append) && !EnvOp::BYTES.contains(&op);
             let signature =
                 validate_env_call(op, span(), modes.len(), has_dest).expect("shape validates");
             assert_eq!(signature.param_modes.as_slice(), modes);
@@ -1750,7 +1844,7 @@ mod tests {
         // object can be produced from such a call).
         for op in EnvOp::ALL {
             let modes = op.modes();
-            let has_dest = !matches!(op, EnvOp::Append);
+            let has_dest = !matches!(op, EnvOp::Append) && !EnvOp::BYTES.contains(&op);
             let symbol = env_runtime_symbol(op);
             for bad_len in [Some(modes.len() + 1), modes.len().checked_sub(1)]
                 .into_iter()

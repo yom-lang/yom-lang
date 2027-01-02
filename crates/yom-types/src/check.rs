@@ -524,16 +524,28 @@ pub enum EnvOp {
     /// the child's stdin is closed (bound only in the trusted
     /// `std.process` source).
     ProcessStdinClosed,
+    /// ADR-046: `__fs_read_bytes`.
+    ReadBytes,
+    /// ADR-046: `__fs_write_bytes`.
+    WriteBytes,
+    /// ADR-046: `__buffer_store`.
+    BufferStore,
+    /// ADR-046: `__buffer_reserve`.
+    BufferReserve,
+    /// ADR-046: `__buffer_append_range`.
+    BufferAppendRange,
+    /// ADR-046: `__buffer_copy_within`.
+    BufferCopyWithin,
 }
 
 impl EnvOp {
-    /// All thirty-two trusted operations, in catalog order: the
+    /// All thirty-eight trusted operations, in catalog order: the
     /// six `std.env` operations, the two `std.fs` operations, the
     /// eight `std.json` operations, then the sixteen
     /// `std.process` operations (the six ADR-029 operations, then
     /// the ten ADR-031 interactive-child operations appended in
     /// descriptor order).
-    pub const ALL: [EnvOp; 32] = [
+    pub const ALL: [EnvOp; 38] = [
         EnvOp::Args,
         EnvOp::EmptyArgs,
         EnvOp::Append,
@@ -566,6 +578,12 @@ impl EnvOp {
         EnvOp::ProcessFinish,
         EnvOp::ProcessCancel,
         EnvOp::ProcessStdinClosed,
+        EnvOp::ReadBytes,
+        EnvOp::WriteBytes,
+        EnvOp::BufferStore,
+        EnvOp::BufferReserve,
+        EnvOp::BufferAppendRange,
+        EnvOp::BufferCopyWithin,
     ];
 
     /// The six trusted `std.env` operations, in catalog order: the
@@ -580,7 +598,19 @@ impl EnvOp {
     ];
 
     /// The two trusted `std.fs` operations, in catalog order.
-    pub const FS: [EnvOp; 2] = [EnvOp::ReadText, EnvOp::WriteText];
+    pub const FS: [EnvOp; 4] = [
+        EnvOp::ReadText,
+        EnvOp::WriteText,
+        EnvOp::ReadBytes,
+        EnvOp::WriteBytes,
+    ];
+    /// Private in-place byte buffer operations.
+    pub const BYTES: [EnvOp; 4] = [
+        Self::BufferStore,
+        Self::BufferReserve,
+        Self::BufferAppendRange,
+        Self::BufferCopyWithin,
+    ];
 
     /// The eight trusted `std.json` operations, in catalog order.
     pub const JSON: [EnvOp; 8] = [
@@ -625,6 +655,12 @@ impl EnvOp {
             EnvOp::Count => TrustedPrivateOp::EnvCount,
             EnvOp::At => TrustedPrivateOp::EnvAt,
             EnvOp::Get => TrustedPrivateOp::EnvGet,
+            EnvOp::ReadBytes => TrustedPrivateOp::FsReadBytes,
+            EnvOp::WriteBytes => TrustedPrivateOp::FsWriteBytes,
+            EnvOp::BufferStore => TrustedPrivateOp::BufferStore,
+            EnvOp::BufferReserve => TrustedPrivateOp::BufferReserve,
+            EnvOp::BufferAppendRange => TrustedPrivateOp::BufferAppendRange,
+            EnvOp::BufferCopyWithin => TrustedPrivateOp::BufferCopyWithin,
             EnvOp::ReadText => TrustedPrivateOp::FsReadText,
             EnvOp::WriteText => TrustedPrivateOp::FsWriteText,
             EnvOp::JsonParse => TrustedPrivateOp::JsonParse,
@@ -665,6 +701,12 @@ impl EnvOp {
             EnvOp::Count => "count",
             EnvOp::At => "at",
             EnvOp::Get => "get",
+            EnvOp::ReadBytes => "read_bytes_with_limit",
+            EnvOp::WriteBytes => "write_bytes",
+            EnvOp::BufferStore => "buffer_store",
+            EnvOp::BufferReserve => "buffer_reserve",
+            EnvOp::BufferAppendRange => "buffer_append_range",
+            EnvOp::BufferCopyWithin => "buffer_copy_within",
             EnvOp::ReadText => "read_text",
             EnvOp::WriteText => "write_text",
             EnvOp::JsonParse => "parse",
@@ -704,6 +746,22 @@ impl EnvOp {
     /// operations.
     pub const fn modes(self) -> &'static [ParamMode] {
         match self {
+            EnvOp::ReadBytes => &[ParamMode::Read, ParamMode::Read],
+            EnvOp::WriteBytes => &[ParamMode::Read, ParamMode::Read],
+            EnvOp::BufferStore => &[ParamMode::Mut, ParamMode::Read, ParamMode::Read],
+            EnvOp::BufferReserve => &[ParamMode::Mut, ParamMode::Read],
+            EnvOp::BufferAppendRange => &[
+                ParamMode::Mut,
+                ParamMode::Read,
+                ParamMode::Read,
+                ParamMode::Read,
+            ],
+            EnvOp::BufferCopyWithin => &[
+                ParamMode::Mut,
+                ParamMode::Read,
+                ParamMode::Read,
+                ParamMode::Read,
+            ],
             EnvOp::Args | EnvOp::EmptyArgs => &[],
             EnvOp::Append => &[ParamMode::Mut, ParamMode::Take],
             EnvOp::Count
@@ -752,6 +810,12 @@ impl EnvOp {
             EnvOp::Count => &["args"],
             EnvOp::At => &["args", "index"],
             EnvOp::Get => &["name"],
+            EnvOp::ReadBytes => &["path", "max_bytes"],
+            EnvOp::WriteBytes => &["path", "data"],
+            EnvOp::BufferStore => &["data", "index", "value"],
+            EnvOp::BufferReserve => &["data", "additional"],
+            EnvOp::BufferAppendRange => &["data", "source", "start", "count"],
+            EnvOp::BufferCopyWithin => &["data", "source", "destination", "count"],
             EnvOp::ReadText => &["path"],
             EnvOp::WriteText => &["path", "text"],
             EnvOp::JsonParse => &["text"],
@@ -820,6 +884,59 @@ impl EnvOp {
                     )))),
                     Box::new(CanonicalType::Os(OsEnum::EnvError)),
                 ),
+            ),
+            EnvOp::ReadBytes => (
+                vec![
+                    CanonicalType::Primitive(Primitive::String),
+                    CanonicalType::Primitive(Primitive::Int),
+                ],
+                CanonicalType::Result(
+                    Box::new(CanonicalType::Primitive(Primitive::Buffer)),
+                    Box::new(CanonicalType::Os(OsEnum::FileError)),
+                ),
+            ),
+            EnvOp::WriteBytes => (
+                vec![
+                    CanonicalType::Primitive(Primitive::String),
+                    CanonicalType::Primitive(Primitive::Buffer),
+                ],
+                CanonicalType::Result(
+                    Box::new(CanonicalType::Primitive(Primitive::Void)),
+                    Box::new(CanonicalType::Os(OsEnum::FileError)),
+                ),
+            ),
+            EnvOp::BufferStore => (
+                vec![
+                    CanonicalType::Primitive(Primitive::Buffer),
+                    CanonicalType::Primitive(Primitive::Int),
+                    CanonicalType::Primitive(Primitive::U8),
+                ],
+                CanonicalType::Primitive(Primitive::Void),
+            ),
+            EnvOp::BufferReserve => (
+                vec![
+                    CanonicalType::Primitive(Primitive::Buffer),
+                    CanonicalType::Primitive(Primitive::Int),
+                ],
+                CanonicalType::Primitive(Primitive::Void),
+            ),
+            EnvOp::BufferAppendRange => (
+                vec![
+                    CanonicalType::Primitive(Primitive::Buffer),
+                    CanonicalType::Primitive(Primitive::Buffer),
+                    CanonicalType::Primitive(Primitive::Int),
+                    CanonicalType::Primitive(Primitive::Int),
+                ],
+                CanonicalType::Primitive(Primitive::Void),
+            ),
+            EnvOp::BufferCopyWithin => (
+                vec![
+                    CanonicalType::Primitive(Primitive::Buffer),
+                    CanonicalType::Primitive(Primitive::Int),
+                    CanonicalType::Primitive(Primitive::Int),
+                    CanonicalType::Primitive(Primitive::Int),
+                ],
+                CanonicalType::Primitive(Primitive::Void),
             ),
             EnvOp::ReadText => (
                 vec![CanonicalType::Primitive(Primitive::String)],

@@ -173,6 +173,59 @@ pub(super) fn expected_canonical(op: EnvOp) -> (Vec<CanonicalType>, CanonicalTyp
                 Box::new(CanonicalType::Os(OsEnum::EnvError)),
             ),
         ),
+        EnvOp::ReadBytes => (
+            vec![
+                CanonicalType::Primitive(Primitive::String),
+                CanonicalType::Primitive(Primitive::Int),
+            ],
+            CanonicalType::Result(
+                Box::new(CanonicalType::Primitive(Primitive::Buffer)),
+                Box::new(CanonicalType::Os(OsEnum::FileError)),
+            ),
+        ),
+        EnvOp::WriteBytes => (
+            vec![
+                CanonicalType::Primitive(Primitive::String),
+                CanonicalType::Primitive(Primitive::Buffer),
+            ],
+            CanonicalType::Result(
+                Box::new(CanonicalType::Primitive(Primitive::Void)),
+                Box::new(CanonicalType::Os(OsEnum::FileError)),
+            ),
+        ),
+        EnvOp::BufferStore => (
+            vec![
+                CanonicalType::Primitive(Primitive::Buffer),
+                CanonicalType::Primitive(Primitive::Int),
+                CanonicalType::Primitive(Primitive::U8),
+            ],
+            CanonicalType::Primitive(Primitive::Void),
+        ),
+        EnvOp::BufferReserve => (
+            vec![
+                CanonicalType::Primitive(Primitive::Buffer),
+                CanonicalType::Primitive(Primitive::Int),
+            ],
+            CanonicalType::Primitive(Primitive::Void),
+        ),
+        EnvOp::BufferAppendRange => (
+            vec![
+                CanonicalType::Primitive(Primitive::Buffer),
+                CanonicalType::Primitive(Primitive::Buffer),
+                CanonicalType::Primitive(Primitive::Int),
+                CanonicalType::Primitive(Primitive::Int),
+            ],
+            CanonicalType::Primitive(Primitive::Void),
+        ),
+        EnvOp::BufferCopyWithin => (
+            vec![
+                CanonicalType::Primitive(Primitive::Buffer),
+                CanonicalType::Primitive(Primitive::Int),
+                CanonicalType::Primitive(Primitive::Int),
+                CanonicalType::Primitive(Primitive::Int),
+            ],
+            CanonicalType::Primitive(Primitive::Void),
+        ),
         EnvOp::ReadText => (
             vec![CanonicalType::Primitive(Primitive::String)],
             CanonicalType::Result(

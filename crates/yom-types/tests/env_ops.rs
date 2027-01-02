@@ -19,7 +19,7 @@ use yom_types::{
     check_module_with_external_canonical,
 };
 
-const ALL_TRUSTED_OPS: [TrustedPrivateOp; 32] = [
+const ALL_TRUSTED_OPS: [TrustedPrivateOp; 38] = [
     TrustedPrivateOp::EnvArgs,
     TrustedPrivateOp::EnvEmptyArgs,
     TrustedPrivateOp::EnvAppend,
@@ -52,6 +52,12 @@ const ALL_TRUSTED_OPS: [TrustedPrivateOp; 32] = [
     TrustedPrivateOp::ProcessFinish,
     TrustedPrivateOp::ProcessCancel,
     TrustedPrivateOp::ProcessStdinClosed,
+    TrustedPrivateOp::FsReadBytes,
+    TrustedPrivateOp::FsWriteBytes,
+    TrustedPrivateOp::BufferStore,
+    TrustedPrivateOp::BufferReserve,
+    TrustedPrivateOp::BufferAppendRange,
+    TrustedPrivateOp::BufferCopyWithin,
 ];
 
 fn parse_and_resolve_trusted(source: &str) -> (yom_ast::Module, ResolveOutput) {
@@ -151,6 +157,12 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
             EnvOp::ProcessFinish,
             EnvOp::ProcessCancel,
             EnvOp::ProcessStdinClosed,
+            EnvOp::ReadBytes,
+            EnvOp::WriteBytes,
+            EnvOp::BufferStore,
+            EnvOp::BufferReserve,
+            EnvOp::BufferAppendRange,
+            EnvOp::BufferCopyWithin,
         ]
     );
     assert_eq!(
@@ -167,8 +179,13 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
     );
     assert_eq!(
         EnvOp::FS,
-        [EnvOp::ReadText, EnvOp::WriteText],
-        "FS is the two std.fs operations"
+        [
+            EnvOp::ReadText,
+            EnvOp::WriteText,
+            EnvOp::ReadBytes,
+            EnvOp::WriteBytes
+        ],
+        "FS is the four std.fs operations"
     );
     assert_eq!(
         EnvOp::JSON,
@@ -244,6 +261,12 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
         "__process_finish",
         "__process_cancel",
         "__process_stdin_closed",
+        "__fs_read_bytes",
+        "__fs_write_bytes",
+        "__buffer_store",
+        "__buffer_reserve",
+        "__buffer_append_range",
+        "__buffer_copy_within",
     ];
     let expected_public_names = [
         "args",
@@ -278,6 +301,12 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
         "finish",
         "cancel",
         "stdin_closed",
+        "read_bytes_with_limit",
+        "write_bytes",
+        "buffer_store",
+        "buffer_reserve",
+        "buffer_append_range",
+        "buffer_copy_within",
     ];
     let expected_trusted = [
         TrustedPrivateOp::EnvArgs,
@@ -312,6 +341,12 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
         TrustedPrivateOp::ProcessFinish,
         TrustedPrivateOp::ProcessCancel,
         TrustedPrivateOp::ProcessStdinClosed,
+        TrustedPrivateOp::FsReadBytes,
+        TrustedPrivateOp::FsWriteBytes,
+        TrustedPrivateOp::BufferStore,
+        TrustedPrivateOp::BufferReserve,
+        TrustedPrivateOp::BufferAppendRange,
+        TrustedPrivateOp::BufferCopyWithin,
     ];
     for (((op, name), trusted), public) in EnvOp::ALL
         .into_iter()
@@ -324,6 +359,8 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
         assert_eq!(op.name(), public, "public wrapper name for {op:?}");
         assert_eq!(
             name.strip_prefix("__env_")
+                .or_else(|| name.strip_prefix("__").filter(|n| n.starts_with("buffer_")))
+                .or_else(|| (name == "__fs_read_bytes").then_some("read_bytes_with_limit"))
                 .or_else(|| name.strip_prefix("__fs_"))
                 .or_else(|| name.strip_prefix("__json_"))
                 .or_else(|| name.strip_prefix("__process_"))
