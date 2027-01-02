@@ -155,5 +155,10 @@ Lead on clean joined revision: cargo fmt --all -- --check, cargo check
 --workspace --locked --no-fail-fast, cargo test --release --locked
 --workspace f08_, python3 -B native-lab/sdk/yni/check.py, python3 -B
 native-lab/foundation/check.py --all and dual-host windows-native.yml.
+The last Python command is a historical comparison only, not a current
+acceptance oracle (see value-wave.md). Preserve its 62c56ff expectations.
+Compare all 31 inputs against the accepted pre-F08-production baseline:
+use check.exercise for the 27 CLI cases and compare validate return values
+or ValueError messages for the four SDK inputs. Require no new differences.
 Require integrated generated C/Rust consumer on Linux and MSVC, unchanged
 legacy tests and individual and combined acceptance before F09.

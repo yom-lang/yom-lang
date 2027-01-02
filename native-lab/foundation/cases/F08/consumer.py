@@ -155,8 +155,13 @@ def windows_consume(base):
             os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"):
         raise RuntimeError("Windows isolation requires a disposable hosted runner")
     shutil.copy(__file__, base / "worker.py")
+    # Start-Process under a different user may reconstruct PATH. Copy only
+    # developer-shell lookup paths, never the runner's credentials or full env.
+    paths = {k: os.environ[k] for k in ("PATH", "LIB", "LIBPATH", "INCLUDE") if k in os.environ}
+    (base / "msvc.json").write_text(json.dumps(paths), encoding="ascii")
     policy = r'''
 $ErrorActionPreference = 'Stop'
+Import-Module Microsoft.PowerShell.Security, Microsoft.PowerShell.LocalAccounts, NetSecurity
 $id = 'yni' + [guid]::NewGuid().ToString('N').Substring(0,12)
 $password = ConvertTo-SecureString ([guid]::NewGuid().ToString('N') + 'Z!9') -AsPlainText -Force
 $user = New-LocalUser -Name $id -Password $password
@@ -177,12 +182,18 @@ try {
     } finally { Remove-NetFirewallRule -Name $id }
 } finally { Remove-LocalUser -Name $id }
 '''
+    # The enclosing workflow uses pwsh 7. Windows PowerShell 5 must discover
+    # its own built-in modules, not attempt to load the PowerShell 7 binaries.
+    env = dict(os.environ, F08_PYTHON=sys.executable)
+    env.pop("PSMODULEPATH", None)
     subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", policy],
-                   cwd=base, env=dict(os.environ, F08_PYTHON=sys.executable), check=True)
+                   cwd=base, env=env, check=True)
 
 
 def main():
     if sys.argv[1:] == ["--consume"]:
+        if WIN:
+            os.environ.update(json.loads(Path("msvc.json").read_bytes()))
         consume(Path.cwd())
         return
     cli = Path(sys.argv[1]).resolve(strict=True)
