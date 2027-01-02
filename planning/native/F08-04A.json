@@ -1,0 +1,12 @@
+{
+  "id":"F08-04A","title":"Production schema 4 authoring and C/Rust SDK","phase":4,"required_phase_gate":"P3","owner":"Lead","review_required":true,"status":"pending",
+  "base":"941d9076a93e76ca7befd4daff417f64bd17caa5","branch":"dx/f08-sdk",
+  "dependencies":["F08-03A","F08-03B","F08-02A","F08-01A","F04-05A","INT-04","G1-01"],
+  "specifications":["docs/ADR-048.md","planning/native/foundation/g4-production.md","planning/native/foundation/F08.md","docs/ADR-034.md through ADR-038.md"],
+  "allowed_files":["native-lab/sdk/yni/{generate.py,schema4.py,adapter4_c.py,adapter4_rust.py,check4.py,README.md}","native-lab/sdk/yni/fixtures/v4/{scalar,image,nested}/{provider.c,provider.h,provider.rs,probe.c,probe.rs,description.json}","crates/yom-driver/tests/f08_sdk.rs (test-only check4.py launcher)"],
+  "inputs":"Approved scalar, image, invalid and structured traces per shared contract. Baseline red: generator rejects valid image at schema. No compiler edits.",
+  "outputs":"Deterministic explicit offline generator per shared contract. Typed provider-facing bindings, positional local identifiers, validated borrowed inputs, bounded output writers, no retained pointers, unsafe invariants documented and reviewed, generation never compiles or loads code. No new dependencies.",
+  "fixtures":"All shared 08a-d, independent cross-language compiled probes for generated C and Rust including image exact frame, Measurement and nested optional counted text with embedded NUL, malformed bool, absent vs empty, provider transport failure and domain code 987 with detail 00ff. Reject invalid.json at exports.decode.inputs[0].mode without creating destination. Cross-check archive marker, byte identical reordered documents, no SDK exceptions by package name.",
+  "validation_commands":["python3 -B native-lab/sdk/yni/check4.py","cargo test --locked -p yom-driver --test f08_sdk","cargo fmt --all -- --check"],
+  "acceptance_criteria":"All assigned checks plus shared qualification and independent acceptance. No activation of F09 or ABI freeze. Withdraw isolated SDK change on failure."
+}
