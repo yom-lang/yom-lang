@@ -996,7 +996,10 @@ fn g1_identity_dead_read_skips_flow_but_not_operand_validation() {
         value: Some(Operand::Const(ConstValue::Int(1))),
     };
     module.functions[0].locals[0].ty = Type::bool();
-    expect_invalid(&module, "does not match expected type");
+    expect_invalid(
+        &module,
+        "type mismatch for local %0 in return value: expected `int`, found `bool`",
+    );
 }
 
 #[test]
