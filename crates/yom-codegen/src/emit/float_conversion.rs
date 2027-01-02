@@ -3,8 +3,7 @@
 use super::*;
 use cranelift_codegen::ir::Type as MachineType;
 
-/// Return the floating result (or widened float input for integer destinations),
-/// success predicate and failure tag. Integer materialization is deferred.
+/// Return the floating result or wide integer, success predicate and failure tag.
 pub(super) fn prepare(
     b: &mut FunctionBuilder,
     input: CraneliftValue,
@@ -68,9 +67,21 @@ pub(super) fn prepare(
             b.ins().fcmp(FloatCC::LessThanOrEqual, x, high)
         };
         let range = b.ins().band(lower, upper);
-        let truncated = b.ins().trunc(x);
-        let exact = b.ins().fcmp(FloatCC::Equal, x, truncated);
-        (x, range, exact)
+        // Ordered bounds exclude NaNs and infinities. Substitute zero before
+        // conversion on failure, keeping the original predicates for the tag.
+        // Every integral binary64 input in range round-trips exactly, including
+        // the sparse representable integers above 2^53. Both zero signs pass.
+        let zero = b.ins().f64const(0.0);
+        let safe = b.ins().select(range, x, zero);
+        let (wide, back) = if destination.is_signed_integer() {
+            let wide = b.ins().fcvt_to_sint_sat(types::I64, safe);
+            (wide, b.ins().fcvt_from_sint(types::F64, wide))
+        } else {
+            let wide = b.ins().fcvt_to_uint_sat(types::I64, safe);
+            (wide, b.ins().fcvt_from_uint(types::F64, wide))
+        };
+        let exact = b.ins().fcmp(FloatCC::Equal, x, back);
+        (wide, range, exact)
     };
     let outside = b.ins().iconst(types::I64, 1);
     let reason = b.ins().select(range, inexact, outside);

@@ -1034,20 +1034,10 @@ impl<'a> CodegenContext<'a> {
                 };
                 // Narrow or change integer sign only on a proven success path.
                 let convert = |builder: &mut FunctionBuilder| {
-                    if destination.is_float() {
-                        return scalar;
-                    }
-                    let wide = if source.is_integer() {
+                    if destination.is_float() || machine == types::I64 {
                         scalar
-                    } else if destination.is_signed_integer() {
-                        builder.ins().fcvt_to_sint_sat(types::I64, scalar)
                     } else {
-                        builder.ins().fcvt_to_uint_sat(types::I64, scalar)
-                    };
-                    if machine == types::I64 {
-                        wide
-                    } else {
-                        builder.ins().ireduce(machine, wide)
+                        builder.ins().ireduce(machine, scalar)
                     }
                 };
                 if *mode == yom_types::ConversionMode::Total {
