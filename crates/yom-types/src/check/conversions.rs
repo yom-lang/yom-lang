@@ -3,6 +3,19 @@
 use super::*;
 use crate::{ConversionMode, IntegerConversion};
 
+// Preserve the original integer-family diagnostics even before the operand
+// has a type. Only the resolved destination determines the diagnostic family.
+fn conversion_label(family: u8) -> &'static str {
+    if IntegerConversion::families()
+        .nth(family.into())
+        .is_some_and(|(destination, _)| destination.is_integer())
+    {
+        "integer conversion"
+    } else {
+        "numeric conversion"
+    }
+}
+
 impl TypeInfo {
     /// Concrete conversion selected at a checked call site.
     pub fn conversion(&self, span: SourceSpan) -> Option<IntegerConversion> {
@@ -21,6 +34,7 @@ impl TypeChecker<'_, '_> {
 
     pub(super) fn conversion_argument<'e>(
         &mut self,
+        family: u8,
         args: &'e [Expr],
         span: SourceSpan,
         explicit: bool,
@@ -28,22 +42,22 @@ impl TypeChecker<'_, '_> {
         if explicit || args.len() != 1 {
             self.error(
                 DiagnosticCode::INVALID_CALL,
-                "numeric conversion takes one argument and no type arguments",
+                format!("{} takes one argument and no type arguments", conversion_label(family)),
                 span,
             );
             return None;
         }
         if argument_mode(&args[0]) != ParamMode::Read {
-            self.check_argument_mode(&args[0], ParamMode::Read, "value", "numeric conversion");
+            self.check_argument_mode(&args[0], ParamMode::Read, "value", conversion_label(family));
             return None;
         }
         Some(&args[0])
     }
 
-    pub(super) fn nonconcrete_conversion(&mut self, span: SourceSpan) {
+    pub(super) fn nonconcrete_conversion(&mut self, family: u8, span: SourceSpan) {
         self.error(
             DiagnosticCode::INVALID_GENERIC,
-            "numeric conversion needs a concrete source type at definition",
+            format!("{} needs a concrete source type at definition", conversion_label(family)),
             span,
         );
     }
@@ -72,13 +86,18 @@ impl TypeChecker<'_, '_> {
             _ => None,
         };
         let Some(row) = row else {
+            let expected = if destination.is_integer() {
+                "an integer"
+            } else {
+                "a number"
+            };
             self.diagnostics.push(
                 Diagnostic::error(
                     DiagnosticCode::TYPE_MISMATCH,
-                    format!("expected a number, found `{}`", self.display_type(source)),
+                    format!("expected {expected}, found `{}`", self.display_type(source)),
                 )
                 .with_span(argument)
-                .with_related(RelatedDiagnostic::new("numeric conversion", Some(callee))),
+                .with_related(RelatedDiagnostic::new(conversion_label(family), Some(callee))),
             );
             return Type::Error;
         };

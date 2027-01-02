@@ -10715,7 +10715,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.info.record_expr(callee.span, Type::Error);
                 if let Some(family) = self.conversion_family(callee) {
                     self.info.record_expr(object.span, Type::Error);
-                    let Some(arg) = self.conversion_argument(args, span, type_args.is_some())
+                    let Some(arg) = self.conversion_argument(family, args, span, type_args.is_some())
                     else {
                         return Type::Error;
                     };
@@ -10728,7 +10728,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                         && !self.local_types.contains_key(&binding.id)
                         && self.info.symbol_type(binding.id).is_none()
                     {
-                        self.nonconcrete_conversion(arg.span);
+                        self.nonconcrete_conversion(family, arg.span);
                         return Type::Error;
                     }
                     let source = self.infer_expr(arg, None);

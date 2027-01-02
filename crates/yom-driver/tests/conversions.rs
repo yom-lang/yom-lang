@@ -39,6 +39,15 @@ fn convert_public_example() {
 }
 
 fn reject(source: &str, code: &str, primary: &str, related: Option<&str>) -> usize {
+    rejection(source, code, primary, related).0
+}
+
+fn rejection(
+    source: &str,
+    code: &str,
+    primary: &str,
+    related: Option<&str>,
+) -> (usize, String, Vec<String>) {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let index = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("yom-convert-{}-{index}", std::process::id()));
@@ -60,7 +69,69 @@ fn reject(source: &str, code: &str, primary: &str, related: Option<&str>) -> usi
         let span = diagnostic.related[0].span.unwrap();
         assert_eq!(&source[span.start()..span.end()], expected, "{source}");
     }
-    span.start()
+    (
+        span.start(),
+        diagnostic.message.clone(),
+        diagnostic.related.iter().map(|r| r.message.clone()).collect(),
+    )
+}
+
+fn check_family_messages(member: &str, label: &str, expected: &str) {
+    let callee = format!("convert.{member}");
+    let check = |body: &str, code: &str, primary: &str, message: &str, related: bool| {
+        let source = format!("import std.convert\n\n{body}\n");
+        let (_, actual, labels) = rejection(&source, code, primary, related.then_some(&callee));
+        assert_eq!(actual, message, "{source}");
+        if related {
+            assert_eq!(labels, [label], "{source}");
+        } else {
+            assert!(labels.is_empty(), "{source}: {labels:?}");
+        }
+    };
+    check(
+        &format!("fn main():\n    {callee}()"),
+        "E2010",
+        &format!("{callee}()"),
+        &format!("{label} takes one argument and no type arguments"),
+        false,
+    );
+    for modifier in ["mut", "move"] {
+        check(
+            &format!("fn main():\n    var x = true\n    {callee}({modifier} x)"),
+            "E2010",
+            &format!("{modifier} x"),
+            &format!("`{label}` parameter `value` is an ordinary read parameter; remove the `{modifier}` modifier"),
+            false,
+        );
+    }
+    check(
+        &format!("fn main():\n    {callee}(true)"),
+        "E2005",
+        "true",
+        &format!("expected {expected}, found `bool`"),
+        true,
+    );
+    check(
+        &format!("fn probe[T](x: T):\n    {callee}(x)\n\nfn main():\n    print(1)"),
+        "E2032",
+        "x",
+        &format!("{label} needs a concrete source type at definition"),
+        false,
+    );
+}
+
+#[test]
+fn convert_integer_family_messages() {
+    for member in ["to_int", "try_u8"] {
+        check_family_messages(member, "integer conversion", "an integer");
+    }
+}
+
+#[test]
+fn f04_float_family_messages() {
+    for member in ["to_f64", "try_f32"] {
+        check_family_messages(member, "numeric conversion", "a number");
+    }
 }
 
 #[test]

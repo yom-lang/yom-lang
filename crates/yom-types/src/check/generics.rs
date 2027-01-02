@@ -3348,12 +3348,12 @@ impl<'m> TypeChecker<'_, 'm> {
         } = &value.kind
             && let Some(family) = self.conversion_family(callee)
         {
-            let arg = self.conversion_argument(args, value.span, type_args.is_some())?;
+            let arg = self.conversion_argument(family, args, value.span, type_args.is_some())?;
             let slot = self.template_operand(f, body, arg, None)?;
             let pattern = self.template_pattern_from_slot(body, slot);
             let Some(source) = self.concrete_pattern_type(&pattern, arg.span) else {
                 if self.template_slot_has_parameter(body, slot) {
-                    self.nonconcrete_conversion(arg.span);
+                    self.nonconcrete_conversion(family, arg.span);
                 }
                 return None;
             };
