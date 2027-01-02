@@ -13,6 +13,7 @@ on:
       - stdlib/**
       - fixtures/**
       - native-lab/foundation/cases/F08/**
+      - native-lab/foundation/cases/F09/**
       - native-lab/sdk/yni/**
       - examples/**
       - scripts/conformance/**
@@ -172,6 +173,7 @@ jobs:
           trap process_sample EXIT
           cargo test --workspace --locked --no-fail-fast
           python3 -B native-lab/foundation/cases/F08/consumer.py target/debug/yom
+          python3 -B native-lab/foundation/cases/F09/consumer.py target/debug/yom
 
       - name: Debug build and test (Windows x64 MSVC)
         if: runner.os == 'Windows'
@@ -200,6 +202,7 @@ jobs:
           cargo build --workspace --locked
           cargo test --workspace --locked --no-fail-fast
           python -B native-lab/foundation/cases/F08/consumer.py target/debug/yom.exe
+          python -B native-lab/foundation/cases/F09/consumer.py target/debug/yom.exe
 
       - name: Release build and test (Linux)
         if: runner.os == 'Linux'
@@ -227,6 +230,7 @@ jobs:
           sample
           cargo test --workspace --release --locked
           python3 -B native-lab/foundation/cases/F08/consumer.py target/release/yom
+          python3 -B native-lab/foundation/cases/F09/consumer.py target/release/yom
 
       - name: Release build and test (Windows x64 MSVC)
         if: runner.os == 'Windows'
@@ -255,6 +259,7 @@ jobs:
           cargo build --workspace --release --locked
           cargo test --workspace --release --locked
           python -B native-lab/foundation/cases/F08/consumer.py target/release/yom.exe
+          python -B native-lab/foundation/cases/F09/consumer.py target/release/yom.exe
 
       - name: Native conformance observations (Linux)
         if: runner.os == 'Linux'
