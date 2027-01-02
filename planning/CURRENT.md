@@ -36,8 +36,10 @@ for structured returns. Independent design review accepted `3e8243e3`;
 the owner approved both ADRs. [Float parity](native/F04-05A.json)
 and [independent ABI oracles](native/F08-03B.json) completed at `44001c77`
 after independent acceptance, server checks and [dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/53286515940).
-Next: schema 4 compiler and SDK integration, then F09 structured returns
-and the PNG application. The probes do not enable production transport.
+In progress: schema 4 [SDK](native/F08-04A.json) and
+[compiler](native/F08-04B.json) integration after combined design acceptance
+at `b10b89ff`. Next: F09 structured returns and the PNG application.
+The probes do not enable production transport.
 
 **Coordination ledger:** Alpha and YNI share the separate checkout
 `../Yom-coordination` on `coordination/alpha5-yni` (locate with
