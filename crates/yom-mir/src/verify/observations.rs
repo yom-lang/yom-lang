@@ -158,6 +158,7 @@ struct GuardRow {
 pub struct ObservationFacts {
     captures: Vec<CaptureRow>,
     guards: Vec<GuardRow>,
+    predicate_helpers: HashSet<SymbolId>,
     pub(super) invalid: bool,
 }
 
@@ -173,6 +174,11 @@ impl ObservationFacts {
     /// instead of silently dropping the obligation.
     pub fn from_hir_module(module: &HirModule) -> Self {
         let mut facts = Self::default();
+        for structure in &module.structs {
+            for invariant in &structure.invariants {
+                predicate_calls(&invariant.expr, &mut facts.predicate_helpers);
+            }
+        }
         for function in &module.functions {
             let param_symbols: Vec<SymbolId> =
                 function.params.iter().map(|param| param.symbol).collect();
@@ -188,9 +194,9 @@ impl ObservationFacts {
                         &mut facts,
                     );
                 }
-                if let Some(selector) = clause.selector
-                    && clause.kind == ContractKind::Ensures
-                    && contains_length_observation(&clause.expr)
+                if clause.kind == ContractKind::Ensures
+                    && predicate_calls(&clause.expr, &mut facts.predicate_helpers)
+                    && let Some(selector) = clause.selector
                 {
                     let variants = module
                         .enums
@@ -301,7 +307,7 @@ impl ObservationFacts {
         }
         for row in &self.guards {
             match analyses.get(&row.function) {
-                Some(analysis) => verify_guard(analysis, row, verifier),
+                Some(analysis) => verify_guard(analysis, row, &self.predicate_helpers, verifier),
                 _ => verifier.error(
                     row.clause_span,
                     format!(
@@ -315,30 +321,49 @@ impl ObservationFacts {
     }
 }
 
-/// Whether `expr` contains a resolved length observation call
-/// anywhere, including inside an `old(...)` capture.
-fn contains_length_observation(expr: &HirExpr) -> bool {
-    fn walk(expr: &HirExpr) -> bool {
+/// Checked predicates admit only resolved pure helpers (ADR-024).
+/// Visit every argument and selected field default, even after finding
+/// a length call. Candidate MIR spans cannot grant helper eligibility.
+fn predicate_calls(expr: &HirExpr, helpers: &mut HashSet<SymbolId>) -> bool {
+    let mut length = false;
+    let mut pending = vec![expr];
+    while let Some(expr) = pending.pop() {
         match &expr.kind {
             HirExprKind::Call { target, args } => {
-                matches!(target, CallTarget::BufferLen | CallTarget::StringLen)
-                    || args.iter().any(walk)
+                match target {
+                    CallTarget::Function(symbol) => {
+                        helpers.insert(*symbol);
+                    }
+                    CallTarget::BufferLen | CallTarget::StringLen => length = true,
+                    _ => {}
+                }
+                pending.extend(args);
             }
-            HirExprKind::Unary { operand, .. } => walk(operand),
-            HirExprKind::Binary { left, right, .. } => walk(left) || walk(right),
-            HirExprKind::Member { object, .. } => walk(object),
-            HirExprKind::Index { object, index } => walk(object) || walk(index),
-            HirExprKind::StructLit { fields, .. } => fields.iter().any(|(_, value)| walk(value)),
-            HirExprKind::EnumLit { args, .. } => args.iter().any(walk),
-            HirExprKind::ArrayLit(elements) => elements.iter().any(walk),
-            HirExprKind::ArrayRepeat { value, .. } => walk(value),
-            HirExprKind::Old(inner) => walk(inner),
-            HirExprKind::MutArg(inner) | HirExprKind::MoveArg(inner) => walk(inner),
-            HirExprKind::Propagate { operand, .. } => walk(operand),
-            HirExprKind::Literal(_) | HirExprKind::Local(_) | HirExprKind::FunctionRef(_) => false,
+            HirExprKind::Unary { operand, .. }
+            | HirExprKind::Member { object: operand, .. }
+            | HirExprKind::Old(operand)
+            | HirExprKind::MutArg(operand)
+            | HirExprKind::MoveArg(operand)
+            | HirExprKind::Propagate { operand, .. } => pending.push(operand),
+            HirExprKind::Binary { left, right, .. }
+            | HirExprKind::Index {
+                object: left,
+                index: right,
+            } => {
+                pending.push(left);
+                pending.push(right);
+            }
+            HirExprKind::StructLit { fields, .. } => {
+                pending.extend(fields.iter().map(|(_, value)| value));
+            }
+            HirExprKind::EnumLit { args, .. } | HirExprKind::ArrayLit(args) => {
+                pending.extend(args);
+            }
+            HirExprKind::ArrayRepeat { value, .. } => pending.push(value),
+            HirExprKind::Literal(_) | HirExprKind::Local(_) | HirExprKind::FunctionRef(_) => {}
         }
     }
-    walk(expr)
+    length
 }
 
 /// Collects the trusted live (post-state) length observations
@@ -2531,6 +2556,7 @@ fn trace_live_place(
 fn late_body_effect(
     analysis: &FunctionAnalysis<'_>,
     row: &GuardRow,
+    helpers: &HashSet<SymbolId>,
     dispatch: usize,
     pos: (usize, usize),
 ) -> bool {
@@ -2549,10 +2575,11 @@ fn late_body_effect(
         | InstructionKind::IterNext { .. }
         | InstructionKind::IterWriteBack { .. }
         | InstructionKind::EnumUnpack { .. } => true,
-        InstructionKind::Call { target, .. } => !matches!(
-            target,
-            CallTarget::BufferLen | CallTarget::StringLen | CallTarget::Function(_)
-        ),
+        InstructionKind::Call { target, .. } => match target {
+            CallTarget::BufferLen | CallTarget::StringLen => false,
+            CallTarget::Function(symbol) => !helpers.contains(symbol),
+            _ => true,
+        },
         InstructionKind::FieldStore { object, .. }
         | InstructionKind::EnumFieldStore { object, .. }
         | InstructionKind::IndexStore { object, .. } => {
@@ -2591,8 +2618,88 @@ fn late_body_effect(
     }
 }
 
-fn verify_guard(analysis: &FunctionAnalysis<'_>, row: &GuardRow, verifier: &mut Verifier) {
+/// Work backwards from returns. A cleanup suffix consists only of
+/// conditional take drops, flag clears and control flow to return.
+/// Require *all* successors to qualify, so a cycle, dispatch or possible
+/// trap (including a later unconditional clause) ends the suffix. Check
+/// instruction positions too: the dispatch block itself is not final.
+fn take_drops_are_final(analysis: &FunctionAnalysis<'_>) -> bool {
     let function = analysis.function;
+    let take_drop = |kind: &InstructionKind| {
+        matches!(kind, InstructionKind::Drop { local }
+            if function.params.contains(local)
+                && function.locals.get(local.index())
+                    .is_some_and(|slot| slot.param_mode == crate::ParamMode::Take))
+    };
+    let cleanup = |inst: &crate::Instruction| {
+        take_drop(&inst.kind)
+            || matches!(
+                inst.kind,
+                InstructionKind::Const {
+                    value: yom_types::ConstValue::Bool(false),
+                    ..
+                }
+            )
+    };
+    let mut pending = Vec::new();
+    let mut remaining = Vec::with_capacity(function.blocks.len());
+    for (index, block) in function.blocks.iter().enumerate() {
+        if matches!(block.terminator.kind, TerminatorKind::Return { .. }) {
+            pending.push(index);
+        }
+        remaining.push(terminator_successors(&block.terminator).len());
+    }
+    let mut final_terminator = vec![false; function.blocks.len()];
+    while let Some(index) = pending.pop() {
+        let block = &function.blocks[index];
+        if !matches!(
+            block.terminator.kind,
+            TerminatorKind::Return { .. }
+                | TerminatorKind::Goto { .. }
+                | TerminatorKind::Branch { .. }
+        ) {
+            continue;
+        }
+        final_terminator[index] = true;
+        if block.instructions.iter().all(cleanup) {
+            for &pred in &analysis.predecessors[index] {
+                remaining[pred] -= 1;
+                if remaining[pred] == 0 {
+                    pending.push(pred);
+                }
+            }
+        }
+    }
+    function.blocks.iter().enumerate().all(|(index, block)| {
+        if !analysis.reachable[index] {
+            return true;
+        }
+        let Some(first) = block
+            .instructions
+            .iter()
+            .position(|inst| take_drop(&inst.kind))
+        else {
+            return true;
+        };
+        final_terminator[index] && block.instructions[first..].iter().all(cleanup)
+    })
+}
+
+fn verify_guard(
+    analysis: &FunctionAnalysis<'_>,
+    row: &GuardRow,
+    helpers: &HashSet<SymbolId>,
+    verifier: &mut Verifier,
+) {
+    let function = analysis.function;
+    if !take_drops_are_final(analysis) {
+        guard_fail(
+            verifier,
+            row,
+            "a take parameter drops before final post-contract cleanup",
+        );
+        return;
+    }
     // The dispatch for this clause, exactly once at its span.
     let mut dispatches = Vec::new();
     for (block_index, block) in function.blocks.iter().enumerate() {
@@ -2932,7 +3039,7 @@ fn verify_guard(analysis: &FunctionAnalysis<'_>, row: &GuardRow, verifier: &mut 
     if after_dispatch.iter().any(|&index| {
         index != dispatch_block
             && (0..function.blocks[index].instructions.len())
-                .any(|i| late_body_effect(analysis, row, dispatch_block, (index, i)))
+                .any(|i| late_body_effect(analysis, row, helpers, dispatch_block, (index, i)))
     }) {
         guard_fail(
             verifier,

@@ -484,6 +484,143 @@ fn observation_guard_before_body_mutation_is_rejected() {
 }
 
 #[test]
+fn observation_guard_forged_helper_span_cannot_hide_body_call() {
+    let source = concat!(
+        "fn valid(n: int) -> bool:\n",
+        "    return n >= 0\n",
+        "fn notify():\n",
+        "    print(42)\n",
+        "fn f(b: buffer) -> Result[int, int]:\n",
+        "    ensures Result.Ok: valid(buffer_len(b))\n",
+        "    notify()\n",
+        "    return Result.Ok(1)\n",
+    );
+    let (mut mir, facts) = lower_factored(source);
+    verify_facts(&mir, &facts).expect("checked predicate helper is allowed");
+    let notify = function_mut(&mut mir, "notify").symbol.expect("notify");
+    let function = function_mut(&mut mir, "f");
+    let mut call = function
+        .blocks
+        .iter_mut()
+        .find_map(|block| {
+            let index = block.instructions.iter().position(|inst| {
+                matches!(inst.kind, InstructionKind::Call {
+                    target: CallTarget::Function(symbol), ..
+                } if symbol == notify)
+            })?;
+            Some(block.instructions.remove(index))
+        })
+        .expect("observable body call");
+    let selected = first_dispatch(function)
+        .iter()
+        .find(|edge| edge.variant_index == 0)
+        .expect("Ok edge")
+        .target;
+    let predicate = &mut function.blocks[selected.index()];
+    call.span = predicate.terminator.span;
+    predicate.instructions.insert(0, call);
+    expect_rejected(&mir, &facts, "body effects or body cleanup");
+}
+
+const TAKE_GUARD_SOURCE: &str = concat!(
+    "resource Ticket:\n",
+    "    id: int\n",
+    "    fn close(mut self):\n",
+    "        print(self.id)\n",
+    "fn attempt(fail: bool) -> Result[int, int]:\n",
+    "    if fail:\n",
+    "        return Result.Err(7)\n",
+    "    return Result.Ok(1)\n",
+    "fn f(take ticket: Ticket, b: buffer, early: bool, fail: bool) -> Result[int, int]:\n",
+    "    ensures Result.Ok: buffer_len(b) == 1\n",
+    "    ensures Result.Err: buffer_len(b) == 2\n",
+    "    ensures buffer_len(b) > 0\n",
+    "    if early:\n",
+    "        return Result.Err(8)\n",
+    "    let value = attempt(fail)?\n",
+    "    return Result.Ok(value)\n",
+);
+
+#[test]
+fn observation_guard_final_take_cleanup_ok_explicit_and_propagated_err() {
+    let (mir, facts) = lower_factored(TAKE_GUARD_SOURCE);
+    verify_facts(&mir, &facts).expect("shared final cleanup after all three clauses");
+}
+
+fn move_ticket_drop(function: &mut MirFunction, destination: usize) {
+    let ticket = function.params[0];
+    let close = function
+        .blocks
+        .iter_mut()
+        .find_map(|block| {
+            let index = block.instructions.iter().position(
+                |inst| matches!(inst.kind, InstructionKind::Drop { local } if local == ticket),
+            )?;
+            Some(block.instructions.remove(index))
+        })
+        .expect("final take drop");
+    function.blocks[destination].instructions.insert(0, close);
+}
+
+fn ticket_dispatch(function: &MirFunction, tag: &str) -> usize {
+    function
+        .blocks
+        .iter()
+        .position(|block| {
+            matches!(block.terminator.kind, TerminatorKind::EnumDispatch { .. })
+                && TAKE_GUARD_SOURCE[block.terminator.span.start()..].starts_with(tag)
+        })
+        .expect("guard dispatch")
+}
+
+#[test]
+fn observation_guard_take_close_before_shared_exit_is_rejected() {
+    let (mut mir, facts) = lower_factored(TAKE_GUARD_SOURCE);
+    move_ticket_drop(function_mut(&mut mir, "f"), 0);
+    expect_rejected(&mir, &facts, "before final post-contract cleanup");
+}
+
+#[test]
+fn observation_guard_take_close_before_selected_predicate_is_rejected() {
+    let (mut mir, facts) = lower_factored(TAKE_GUARD_SOURCE);
+    let function = function_mut(&mut mir, "f");
+    let dispatch = ticket_dispatch(function, "ensures Result.Ok");
+    let TerminatorKind::EnumDispatch { edges, .. } = &function.blocks[dispatch].terminator.kind
+    else {
+        unreachable!();
+    };
+    let selected = edges.iter().find(|edge| edge.variant_index == 0).unwrap();
+    let destination = selected.target.index();
+    move_ticket_drop(function, destination);
+    expect_rejected(&mir, &facts, "before final post-contract cleanup");
+}
+
+#[test]
+fn observation_guard_take_close_inside_second_dispatch_is_rejected() {
+    let (mut mir, facts) = lower_factored(TAKE_GUARD_SOURCE);
+    let function = function_mut(&mut mir, "f");
+    let dispatch = ticket_dispatch(function, "ensures Result.Err");
+    move_ticket_drop(function, dispatch);
+    expect_rejected(&mir, &facts, "before final post-contract cleanup");
+}
+
+#[test]
+fn observation_guard_take_close_before_trailing_unconditional_clause_is_rejected() {
+    let (mut mir, facts) = lower_factored(TAKE_GUARD_SOURCE);
+    let function = function_mut(&mut mir, "f");
+    let predicate = function
+        .blocks
+        .iter()
+        .position(|block| {
+            matches!(block.terminator.kind, TerminatorKind::Branch { .. })
+                && TAKE_GUARD_SOURCE[block.terminator.span.start()..].starts_with("ensures buffer")
+        })
+        .expect("unconditional predicate after both guarded clauses");
+    move_ticket_drop(function, predicate);
+    expect_rejected(&mir, &facts, "before final post-contract cleanup");
+}
+
+#[test]
 fn observation_guard_result_replacement_is_rejected() {
     let (mut mir, facts) = lower_factored(GUARD_SOURCE);
     let function = function_mut(&mut mir, "f");
