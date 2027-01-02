@@ -393,7 +393,7 @@ fn foreign_call_reads_its_string_argument_and_allows_reuse() {
                     }),
                     instr(InstructionKind::Call {
                         dest: Some(lid(1)),
-                        target: CallTarget::Foreign(sp()),
+                        target: CallTarget::Foreign(yom_mir::OperationId([1; 32])),
                         args: vec![Operand::Local(lid(0))],
                     }),
                     instr(InstructionKind::EndBorrow {

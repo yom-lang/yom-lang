@@ -342,7 +342,7 @@ fn lower_function(
         lowerer.emit_take_drops(function.span);
     }
     lowerer.bind_declarations(Some(function.symbol), types, facts);
-    let lowered = lowerer.finish()?;
+    let lowered = lowerer.finish(facts)?;
     Ok(MirFunction {
         symbol: Some(function.symbol),
         name: function.name.clone(),
@@ -366,7 +366,7 @@ fn lower_test(
     let mut lowerer = FunctionLowerer::new(module, Type::void(), test.span, Vec::new(), None);
     lowerer.lower_block(&test.body)?;
     lowerer.bind_declarations(None, types, facts);
-    let lowered = lowerer.finish()?;
+    let lowered = lowerer.finish(facts)?;
     let function = MirFunction {
         symbol: None,
         name: format!("test #{index}"),
@@ -554,6 +554,8 @@ impl LocalFlags {
 struct FunctionLowerer<'a> {
     module: &'a HirModule,
     declarations: Vec<(SymbolId, LocalId)>,
+    // Captured at HIR dispatch, before constructing the candidate instruction.
+    foreign_sites: Vec<(usize, usize, crate::OperationId, LocalId)>,
     locals: Vec<MirLocal>,
     blocks: Vec<OpenBlock>,
     current: usize,
@@ -599,6 +601,7 @@ impl<'a> FunctionLowerer<'a> {
         Self {
             module,
             declarations: Vec::new(),
+            foreign_sites: Vec::new(),
             locals: Vec::new(),
             blocks: vec![OpenBlock::new(entry_span, Vec::new())],
             current: 0,
@@ -1644,7 +1647,7 @@ impl<'a> FunctionLowerer<'a> {
         Ok(())
     }
 
-    fn finish(mut self) -> Result<LoweredFunction, Box<Diagnostic>> {
+    fn finish(mut self, facts: &mut crate::SignatureFacts) -> Result<LoweredFunction, Box<Diagnostic>> {
         let return_void = self.return_type.is_void();
         let exit_entry = self.exit_entry;
         let exit_index = exit_entry.map(BlockId::index);
@@ -1743,6 +1746,14 @@ impl<'a> FunctionLowerer<'a> {
                 span: self.blocks[0].span,
             })
             .collect();
+        // The entry prologue shifts every entry-block instruction equally.
+        for (block, index, _, _) in &mut self.foreign_sites {
+            if *block == 0 {
+                *index += flag_init_instructions.len();
+            }
+        }
+        self.foreign_sites.sort_by_key(|site| (site.0, site.1));
+        facts.bind_foreign_sites(self.foreign_sites);
         if !flag_init_instructions.is_empty() {
             let mut existing = std::mem::take(&mut self.blocks[0].instructions);
             let mut combined = flag_init_instructions;
@@ -4070,6 +4081,14 @@ impl<'a> FunctionLowerer<'a> {
             None
         } else {
             let dest = self.temp_local(result_ty, span, "call");
+            if let CallTarget::Foreign(id) = target {
+                self.foreign_sites.push((
+                    self.current,
+                    self.blocks[self.current].instructions.len(),
+                    id,
+                    dest,
+                ));
+            }
             self.emit(
                 InstructionKind::Call {
                     dest: Some(dest),

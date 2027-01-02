@@ -31,6 +31,6 @@ pub use verify::{
     verify_module_with_grants, verify_module_with_observation_facts,
     verify_module_with_signature_facts,
 };
-pub use yom_hir::CallTarget;
+pub use yom_hir::{CallTarget, OperationId};
 pub use yom_hir::UnaryOp;
 pub use yom_types::ConstValue;

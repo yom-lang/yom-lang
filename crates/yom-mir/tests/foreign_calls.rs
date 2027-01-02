@@ -1,6 +1,6 @@
 //! Foreign-call verification and interpreter preflight (ADR-034):
 //! default/env-only verification rejects every `CallTarget::Foreign`
-//! as E9000; the driver-granted span accepts exactly the canonical
+//! as E9000; the driver-granted operation accepts exactly the canonical
 //! one-string-arg `Result[int, int]` shape; the interpreter refuses
 //! the whole module before executing any instruction.
 
@@ -27,8 +27,8 @@ fn sp() -> SourceSpan {
     span(0, 1)
 }
 
-fn target_span() -> SourceSpan {
-    span(10, 32)
+fn target_id() -> yom_mir::OperationId {
+    yom_mir::OperationId([1; 32])
 }
 
 fn call_span() -> SourceSpan {
@@ -94,7 +94,7 @@ fn foreign_function(
     args: Vec<Operand>,
     dest: Option<LocalId>,
     marker_local: usize,
-    target: SourceSpan,
+    target: yom_mir::OperationId,
     call_span: SourceSpan,
     print_before: bool,
 ) -> MirFunction {
@@ -199,7 +199,7 @@ fn call_module(args: Vec<Operand>, dest: Option<LocalId>, marker_local: usize) -
         args,
         dest,
         marker_local,
-        target_span(),
+        target_id(),
         call_span(),
         false,
     )])
@@ -229,7 +229,7 @@ fn expect_foreign_destination_at_call_span(diagnostics: &[yom_diagnostics::Diagn
 #[test]
 #[ignore = "manual release-mode measurement, no wall-clock assertions"]
 fn verifier_scaling() {
-    let grants = ForeignGrants::new([target_span()])
+    let grants = ForeignGrants::new([target_id()])
         .with_result_symbols(trusted_result_symbols(Primitive::Int));
     for count in [100, 1000, 10000] {
         let mut module = valid_call_module();
@@ -297,7 +297,7 @@ fn owned_grants_require_the_declared_noncopy_payload() {
             assert!(ForeignSignature::owned(&params, output, capacity).is_none());
         }
         let signature = ForeignSignature::owned(&params, output, 4).unwrap();
-        let grants = ForeignGrants::typed([(target_span(), signature)])
+        let grants = ForeignGrants::typed([(target_id(), signature)])
             .with_result_symbols(trusted_result_symbols(output));
         let mut module = call_module(
             vec![Operand::Local(lid(0)), Operand::Local(lid(2))],
@@ -309,7 +309,7 @@ fn owned_grants_require_the_declared_noncopy_payload() {
         module.enums[0].variants[0].payload[0].ty = Type::primitive(output);
         let verify = |m: &MirModule| verify_module_with_grants(m, None, &grants);
         assert_eq!(
-            verify(&module).unwrap().foreign_signature(target_span()),
+            verify(&module).unwrap().foreign_signature(target_id()),
             Some(signature)
         );
         expect_e9000(&verify_module(&module).unwrap_err(), "ungranted");
@@ -329,7 +329,7 @@ fn owned_grants_require_the_declared_noncopy_payload() {
             expect_e9000(&verify(&bad).unwrap_err(), "foreign call destination");
         }
         let wrong = ForeignSignature::owned(&params[..1], output, 4).unwrap();
-        let grants = ForeignGrants::typed([(target_span(), wrong)])
+        let grants = ForeignGrants::typed([(target_id(), wrong)])
             .with_result_symbols(trusted_result_symbols(output));
         expect_e9000(
             &verify_module_with_grants(&module, None, &grants).unwrap_err(),
@@ -342,7 +342,7 @@ fn owned_grants_require_the_declared_noncopy_payload() {
 fn typed_grant_checks_later_operands_markers_and_layout() {
     use yom_mir::ForeignSignature;
     let signature = ForeignSignature::signed(&[Primitive::String, Primitive::Int]).unwrap();
-    let grants = ForeignGrants::typed([(target_span(), signature)])
+    let grants = ForeignGrants::typed([(target_id(), signature)])
         .with_result_symbols(trusted_result_symbols(Primitive::Int));
     let module = call_module(
         vec![Operand::Local(lid(0)), Operand::Local(lid(2))],
@@ -351,7 +351,7 @@ fn typed_grant_checks_later_operands_markers_and_layout() {
     );
     let verify = |m: &MirModule| verify_module_with_grants(m, None, &grants);
     assert_eq!(
-        verify(&module).unwrap().foreign_signature(target_span()),
+        verify(&module).unwrap().foreign_signature(target_id()),
         Some(signature)
     );
     let mut bad = module.clone();
@@ -374,11 +374,11 @@ fn typed_grant_checks_later_operands_markers_and_layout() {
 #[test]
 fn multiple_string_borrows_end_in_reverse_order_after_a_scalar_call() {
     use yom_mir::ForeignSignature;
-    let scalar = span(60, 80);
+    let scalar = yom_mir::OperationId([3; 32]);
     let grants = ForeignGrants::typed([
         (scalar, ForeignSignature::signed(&[Primitive::Int]).unwrap()),
         (
-            target_span(),
+            target_id(),
             ForeignSignature::signed(&[Primitive::String; 2]).unwrap(),
         ),
     ])
@@ -444,23 +444,23 @@ fn signed_grant_identity_and_arity_are_independent() {
         verify_module_with_grants(&module, None, &grants)
     };
     let signed = ForeignSignature::signed(&[Primitive::String]).unwrap();
-    let verified = verify(target_span(), signed).unwrap();
-    assert_eq!(verified.foreign_signature(target_span()), Some(signed));
+    let verified = verify(target_id(), signed).unwrap();
+    assert_eq!(verified.foreign_signature(target_id()), Some(signed));
 
     expect_e9000(
-        &verify(span(500, 510), signed).unwrap_err(),
+        &verify(yom_mir::OperationId([2; 32]), signed).unwrap_err(),
         "ungranted foreign",
     );
     let wrong = ForeignSignature::signed(&[Primitive::String, Primitive::Int]).unwrap();
     expect_e9000(
-        &verify(target_span(), wrong).unwrap_err(),
+        &verify(target_id(), wrong).unwrap_err(),
         "foreign call expects",
     );
 }
 
 #[test]
 fn g1_identity_foreign_read_cannot_overlap_exclusive_loan() {
-    let grants = ForeignGrants::new([target_span()])
+    let grants = ForeignGrants::new([target_id()])
         .with_result_symbols(trusted_result_symbols(Primitive::Int));
     let mut module = valid_call_module();
     let function = &mut module.functions[0];
@@ -492,25 +492,25 @@ fn g1_identity_foreign_read_cannot_overlap_exclusive_loan() {
 }
 
 #[test]
-fn granted_exact_span_accepts_canonical_call() {
+fn granted_exact_operation_accepts_canonical_call() {
     let module = valid_call_module();
-    let grants = ForeignGrants::new([target_span()])
+    let grants = ForeignGrants::new([target_id()])
         .with_result_symbols(trusted_result_symbols(Primitive::Int));
     let verified = verify_module_with_grants(&module, None, &grants)
         .expect("granted canonical foreign call verifies");
     assert_eq!(verified.module().functions.len(), 1);
 
-    // The same call under a different (forged) span is ungranted.
-    let forged = ForeignGrants::new([span(500, 510)])
+    // The same call under a different (forged) operation is ungranted.
+    let forged = ForeignGrants::new([yom_mir::OperationId([2; 32])])
         .with_result_symbols(trusted_result_symbols(Primitive::Int));
     let diagnostics =
-        verify_module_with_grants(&module, None, &forged).expect_err("forged span must reject");
+        verify_module_with_grants(&module, None, &forged).expect_err("forged operation must reject");
     expect_e9000(&diagnostics, "ungranted foreign");
 }
 
 #[test]
 fn foreign_result_identity_rejects_equal_layout_substitution() {
-    let grants = ForeignGrants::new([target_span()])
+    let grants = ForeignGrants::new([target_id()])
         .with_result_symbols(trusted_result_symbols(Primitive::Int));
     let mut module = valid_call_module();
     let mut impostor = result_enum();
@@ -537,12 +537,12 @@ fn foreign_result_missing_or_wrong_trusted_binding_rejects() {
     use yom_mir::ForeignSignature;
 
     let module = valid_call_module();
-    let bound = ForeignGrants::new([target_span()])
+    let bound = ForeignGrants::new([target_id()])
         .with_result_symbols(trusted_result_symbols(Primitive::Int));
     assert_eq!(
         verify_module_with_grants(&module, None, &bound)
             .unwrap()
-            .foreign_signature(target_span()),
+            .foreign_signature(target_id()),
         Some(ForeignSignature::LegacyCount)
     );
 
@@ -550,13 +550,13 @@ fn foreign_result_missing_or_wrong_trusted_binding_rejects() {
     let wrong_symbol = SymbolId::from_index(78);
     for grants in [
         // Legacy grant with no trusted result binding at all.
-        ForeignGrants::new([target_span()]),
+        ForeignGrants::new([target_id()]),
         // Typed grant with no trusted result binding at all.
-        ForeignGrants::typed([(target_span(), signed)]),
+        ForeignGrants::typed([(target_id(), signed)]),
         // Bound, but to the wrong symbol for `Result[int, int]`.
-        ForeignGrants::typed([(target_span(), signed)])
+        ForeignGrants::typed([(target_id(), signed)])
             .with_result_symbols(HashMap::from([(Primitive::Int, wrong_symbol)])),
-        ForeignGrants::new([target_span()])
+        ForeignGrants::new([target_id()])
             .with_result_symbols(HashMap::from([(Primitive::Int, wrong_symbol)])),
     ] {
         let diagnostics = verify_module_with_grants(&module, None, &grants)
@@ -577,12 +577,12 @@ fn foreign_result_identity_rejects_signed_and_owned_equal_layout_substitutions()
     let mut impostor = result_enum();
     impostor.symbol = SymbolId::from_index(78);
     module.enums.push(impostor);
-    let grants = ForeignGrants::typed([(target_span(), signed)])
+    let grants = ForeignGrants::typed([(target_id(), signed)])
         .with_result_symbols(trusted_result_symbols(Primitive::Int));
     assert_eq!(
         verify_module_with_grants(&module, None, &grants)
             .unwrap()
-            .foreign_signature(target_span()),
+            .foreign_signature(target_id()),
         Some(signed)
     );
     module.functions[0].locals[1].ty = Type::Enum(SymbolId::from_index(78));
@@ -607,16 +607,16 @@ fn foreign_result_identity_rejects_signed_and_owned_equal_layout_substitutions()
         let mut impostor = module.enums[0].clone();
         impostor.symbol = SymbolId::from_index(78);
         module.enums.push(impostor);
-        let grants = ForeignGrants::typed([(target_span(), signature)])
+        let grants = ForeignGrants::typed([(target_id(), signature)])
             .with_result_symbols(trusted_result_symbols(output));
         assert_eq!(
             verify_module_with_grants(&module, None, &grants)
                 .unwrap()
-                .foreign_signature(target_span()),
+                .foreign_signature(target_id()),
             Some(signature)
         );
 
-        let unbound = ForeignGrants::typed([(target_span(), signature)]);
+        let unbound = ForeignGrants::typed([(target_id(), signature)]);
         let diagnostics = verify_module_with_grants(&module, None, &unbound)
             .expect_err("owned call without a trusted result binding must reject");
         expect_e9000(&diagnostics, "foreign call destination");
@@ -632,7 +632,7 @@ fn foreign_result_identity_rejects_signed_and_owned_equal_layout_substitutions()
 
 #[test]
 fn granted_span_still_rejects_bad_arity_type_and_destination() {
-    let grants = ForeignGrants::new([target_span()])
+    let grants = ForeignGrants::new([target_id()])
         .with_result_symbols(trusted_result_symbols(Primitive::Int));
 
     let arity = call_module(
@@ -663,7 +663,7 @@ fn granted_span_still_rejects_bad_arity_type_and_destination() {
 #[test]
 fn interpreter_preflight_returns_unsupported_before_any_output() {
     assert_eq!(DiagnosticCode::UNSUPPORTED_EXECUTION.as_str(), "E0003");
-    let grants = ForeignGrants::new([target_span()])
+    let grants = ForeignGrants::new([target_id()])
         .with_result_symbols(trusted_result_symbols(Primitive::Int));
     let function = foreign_function(
         "main",
@@ -672,7 +672,7 @@ fn interpreter_preflight_returns_unsupported_before_any_output() {
         vec![Operand::Local(lid(0))],
         Some(lid(1)),
         0,
-        target_span(),
+        target_id(),
         call_span(),
         true,
     );
@@ -699,7 +699,7 @@ fn interpreter_preflight_returns_unsupported_before_any_output() {
 
 #[test]
 fn interpreter_preflight_covers_tests_and_reports_first_span() {
-    let grants = ForeignGrants::new([target_span()])
+    let grants = ForeignGrants::new([target_id()])
         .with_result_symbols(trusted_result_symbols(Primitive::Int));
 
     // A test body starting with output still produces none.
@@ -710,7 +710,7 @@ fn interpreter_preflight_covers_tests_and_reports_first_span() {
         vec![Operand::Local(lid(0))],
         Some(lid(1)),
         0,
-        target_span(),
+        target_id(),
         call_span(),
         true,
     );
@@ -754,7 +754,7 @@ fn interpreter_preflight_covers_tests_and_reports_first_span() {
         vec![Operand::Local(lid(0))],
         Some(lid(1)),
         0,
-        target_span(),
+        target_id(),
         first,
         false,
     );
@@ -765,7 +765,7 @@ fn interpreter_preflight_covers_tests_and_reports_first_span() {
         vec![Operand::Local(lid(0))],
         Some(lid(1)),
         0,
-        target_span(),
+        target_id(),
         second,
         false,
     );
@@ -780,4 +780,87 @@ fn interpreter_preflight_covers_tests_and_reports_first_span() {
             span: Some(first),
         }
     );
+}
+
+#[test]
+fn f08_conflicting_operations_never_grant_linkage() {
+    use yom_mir::ForeignSignature;
+    let id = target_id();
+    let signature = ForeignSignature::signed(&[Primitive::String]).unwrap();
+    let first = (id, signature, "yni_a_v1_first".to_owned());
+    for conflict in [
+        (id, signature, "yni_a_v1_second".to_owned()),
+        (id, ForeignSignature::LegacyCount, first.2.clone()),
+        (yom_mir::OperationId([2; 32]), signature, first.2.clone()),
+    ] {
+        let grants = ForeignGrants::operations([first.clone(), conflict, first.clone()])
+            .with_result_symbols(trusted_result_symbols(Primitive::Int));
+        assert!(!grants.allows(id));
+        let errors = verify_module_with_grants(&valid_call_module(), None, &grants).unwrap_err();
+        expect_e9000(&errors, "conflicting foreign operation plans");
+    }
+}
+
+#[test]
+fn f08_equal_shape_grants_cannot_swap_call_sites() {
+    use yom_hir::{HirExprKind, HirStmtKind};
+    use yom_mir::{AggregateFacts, CollectionFacts, ForeignSignature, SignatureFacts, SignatureRow};
+    let source = concat!(
+        "fn prototype(x: int) -> Result[int, int]:\n",
+        "    return Result.Ok(x)\n",
+        "fn relay(x: int) -> Result[int, int]:\n",
+        "    return prototype(x)\n",
+    );
+    let file = yom_source::SourceFile::new(SourceId::from_index(0), "test.yom", source);
+    let parsed = yom_parser::parse(&yom_lexer::lex(&file).tokens);
+    let resolved = yom_resolve::resolve_module(&parsed.module);
+    let checked = yom_types::check_module(&parsed.module, &resolved.resolution);
+    assert!(!checked.has_errors(), "{:?}", checked.diagnostics);
+    let mut hir = yom_hir::lower_module(&parsed.module, &resolved.resolution, &checked.info).unwrap();
+    let HirStmtKind::Return { value: Some(call) } =
+        &mut hir.functions[1].body.statements[0].kind
+    else {
+        panic!("expected relay return");
+    };
+    let HirExprKind::Call { target, .. } = &mut call.kind else {
+        panic!("expected relay call");
+    };
+    *target = CallTarget::Foreign(target_id());
+    let mut facts = SignatureFacts::from_rows(SignatureRow::from_checked(&checked.info));
+    let mut module = yom_mir::lower_module_with_bindings(
+        &hir,
+        &checked.info.binding_types(),
+        &mut facts,
+    )
+    .unwrap();
+    let (result, _, _) = checked.info.result_bindings().next().unwrap();
+    let other = yom_mir::OperationId([2; 32]);
+    let signature = ForeignSignature::signed(&[Primitive::Int]).unwrap();
+    let grants = ForeignGrants::operations([
+        (target_id(), signature, "yni_a_v1_first".into()),
+        (other, signature, "yni_a_v1_second".into()),
+    ])
+    .with_result_symbols(HashMap::from([(Primitive::Int, result)]));
+    let verify = |module| {
+        yom_mir::verify_module_with_signature_facts(
+            module,
+            None,
+            &grants,
+            &CollectionFacts::default(),
+            &AggregateFacts::default(),
+            &facts,
+        )
+    };
+    verify(&module).expect("original operation");
+    let mut forged = false;
+    for block in &mut module.functions[1].blocks {
+        for instruction in &mut block.instructions {
+            if let InstructionKind::Call { target: CallTarget::Foreign(id), .. } = &mut instruction.kind {
+                *id = other;
+                forged = true;
+            }
+        }
+    }
+    assert!(forged);
+    expect_e9000(&verify(&module).unwrap_err(), "foreign operation binding mismatch");
 }

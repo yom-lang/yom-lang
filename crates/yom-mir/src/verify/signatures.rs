@@ -96,12 +96,15 @@ impl SignatureRow {
     }
 }
 
+type ForeignSite = (usize, usize, crate::OperationId, crate::LocalId);
+
 /// Trusted signatures in first insertion order, after relocation.
 #[derive(Clone, Debug, Default)]
 pub struct SignatureFacts {
     rows: Vec<SignatureRow>,
     locals: HashMap<SymbolId, Vec<(crate::LocalId, Type)>>,
     tests: Vec<Vec<(crate::LocalId, Type)>>,
+    foreign_sites: Vec<Vec<ForeignSite>>,
     bound: bool,
     pub(super) invalid: bool,
 }
@@ -127,6 +130,10 @@ impl SignatureFacts {
         facts
     }
 
+    pub(crate) fn bind_foreign_sites(&mut self, sites: Vec<ForeignSite>) {
+        self.foreign_sites.push(sites);
+    }
+
     pub(crate) fn bind_locals(
         &mut self,
         owner: Option<SymbolId>,
@@ -145,6 +152,33 @@ impl SignatureFacts {
             return;
         }
         if self.bound {
+            // Compare every site, including unreachable blocks. Two granted
+            // operations with equal signatures are still distinct effects.
+            let bodies = module.functions.iter().chain(module.tests.iter().map(|t| &t.function));
+            if self.foreign_sites.len() != module.functions.len() + module.tests.len() {
+                verifier.error_spanless("foreign operation binding count mismatch");
+            }
+            for (function, sites) in bodies.zip(&self.foreign_sites) {
+                let mut expected = sites.iter();
+                for (block, body) in function.blocks.iter().enumerate() {
+                    for (index, instruction) in body.instructions.iter().enumerate() {
+                        if let crate::InstructionKind::Call {
+                            target: crate::CallTarget::Foreign(id), dest, ..
+                        } = &instruction.kind
+                        {
+                            let site = expected.next();
+                            if !site.is_some_and(|&(b, i, op, slot)| {
+                                (b, i, op, Some(slot)) == (block, index, *id, *dest)
+                            }) {
+                                verifier.error(instruction.span, "foreign operation binding mismatch");
+                            }
+                        }
+                    }
+                }
+                if expected.next().is_some() {
+                    verifier.error(function.span, "missing foreign operation");
+                }
+            }
             let matches = |function: &MirFunction, bindings: &[(crate::LocalId, Type)]| {
                 bindings.iter().all(|(id, ty)| {
                     function

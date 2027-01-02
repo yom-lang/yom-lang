@@ -673,12 +673,12 @@ fn module_base(
 
 /// Builds the `lower_module_with_foreign` map for one source
 /// module's resolution: each external placeholder that names a
-/// native export maps to that export's virtual symbol span
+/// native export maps to its checked operation identity
 /// (ADR-034). Placeholders for ordinary source exports are absent.
 fn foreign_targets_for(
     resolution: &Resolution,
     prepared: &[PreparedModule],
-) -> HashMap<SymbolId, SourceSpan> {
+) -> HashMap<SymbolId, yom_hir::OperationId> {
     let mut targets = HashMap::new();
     for external in resolution.external_functions() {
         let Some(module) = prepared
@@ -696,7 +696,7 @@ fn foreign_targets_for(
             .enumerate()
             .find(|(index, _)| *index == external.export_symbol.index())
         {
-            targets.insert(external.symbol, export.1.symbol_span);
+            targets.insert(external.symbol, export.1.operation);
         }
     }
     targets
@@ -791,7 +791,7 @@ fn finish_verified_analysis(
         }
     }
     let env_grants = host_grants(prepared, bases, merged_keys);
-    let foreign_grants = yom_mir::ForeignGrants::typed(
+    let foreign_grants = yom_mir::ForeignGrants::operations(
         prepared
             .iter()
             .filter_map(|module| match &module.body {
@@ -799,7 +799,9 @@ fn finish_verified_analysis(
                     package
                         .exports
                         .iter()
-                        .map(|export| (export.symbol_span, export.signature)),
+                        .map(|export| {
+                            (export.operation, export.signature, export.symbol.clone())
+                        }),
                 ),
                 PreparedBody::Source { .. } => None,
             })
@@ -3140,8 +3142,8 @@ mod driver_signed_grant_tail {
         SourceSpan::from_bounds(SourceId::from_index(0), start, end).expect("valid span")
     }
 
-    fn target_span() -> SourceSpan {
-        span(10, 32)
+    fn target_id() -> yom_hir::OperationId {
+        yom_hir::OperationId([1; 32])
     }
 
     fn call_span() -> SourceSpan {
@@ -3234,7 +3236,7 @@ mod driver_signed_grant_tail {
                         instruction(
                             InstructionKind::Call {
                                 dest: Some(local_id(1)),
-                                target: CallTarget::Foreign(target_span()),
+                                target: CallTarget::Foreign(target_id()),
                                 args: vec![Operand::Local(local_id(0))],
                             },
                             call_span(),
@@ -3263,7 +3265,7 @@ mod driver_signed_grant_tail {
     }
 
     fn synthetic_package(
-        export_span: SourceSpan,
+        export_id: yom_hir::OperationId,
         signature: ForeignSignature,
     ) -> crate::native::NativePackage {
         crate::native::NativePackage {
@@ -3275,7 +3277,9 @@ mod driver_signed_grant_tail {
             exports: vec![crate::native::NativeExport {
                 signature,
                 name: "count".to_owned(),
-                symbol_span: export_span,
+                operation: export_id,
+                symbol: "yni_bytecount_v1_count".into(),
+                symbol_span: span(10, 32),
             }],
         }
     }
@@ -3316,13 +3320,13 @@ mod driver_signed_grant_tail {
     /// a single synthetic native prepared module. No warnings enter
     /// the analysis and the MIR itself is never mutated.
     fn synthetic_analysis(
-        export_span: SourceSpan,
+        export_id: yom_hir::OperationId,
         signature: ForeignSignature,
         merged_keys: HashMap<CanonicalType, SymbolId>,
     ) -> Analysis {
         let mir = valid_call_module();
         let prepared = vec![synthetic_prepared(synthetic_package(
-            export_span,
+            export_id,
             signature,
         ))];
         finish_verified_analysis(
@@ -3398,14 +3402,14 @@ mod driver_signed_grant_tail {
 
     fn assert_rejected_through_driver_tail(
         label: &str,
-        export_span: SourceSpan,
+        export_id: yom_hir::OperationId,
         signature: ForeignSignature,
         merged_keys: HashMap<CanonicalType, SymbolId>,
         needle: &str,
     ) {
         let temp = TempDir::new(label);
         let output = temp.path.join("app");
-        let analysis = synthetic_analysis(export_span, signature, merged_keys);
+        let analysis = synthetic_analysis(export_id, signature, merged_keys);
         assert!(
             analysis.internal,
             "rejected analysis must be internal: {:?}",
@@ -3522,7 +3526,7 @@ mod driver_signed_grant_tail {
         expected: &str,
     ) {
         let signature = ForeignSignature::signed(&[Primitive::String]).unwrap();
-        let package = synthetic_package(target_span(), signature);
+        let package = synthetic_package(target_id(), signature);
         let warning = Diagnostic::warning(DiagnosticCode::new("W0001"), "prior warning");
         let analysis = finish_verified_analysis(
             SourceMap::new(),
@@ -3563,7 +3567,7 @@ mod driver_signed_grant_tail {
     fn synthetic_signed_grant_success_is_verified_without_linking() {
         let signature = ForeignSignature::signed(&[Primitive::String]).unwrap();
         let analysis =
-            synthetic_analysis(target_span(), signature, trusted_result_keys(RESULT_SYMBOL));
+            synthetic_analysis(target_id(), signature, trusted_result_keys(RESULT_SYMBOL));
         assert!(
             analysis.diagnostics.is_empty(),
             "synthetic success diagnostics: {:?}",
@@ -3574,7 +3578,7 @@ mod driver_signed_grant_tail {
             .verified
             .as_ref()
             .expect("synthetic grant verifies");
-        assert_eq!(verified.foreign_signature(target_span()), Some(signature));
+        assert_eq!(verified.foreign_signature(target_id()), Some(signature));
         assert_eq!(analysis.native_inputs.len(), 1);
         assert_eq!(analysis.native_inputs[0].package, "bytecount");
         // Never link synthetic success: this analysis is dropped here
@@ -3582,11 +3586,11 @@ mod driver_signed_grant_tail {
     }
 
     #[test]
-    fn span_mutation_f1_rejected_through_driver_tail() {
+    fn operation_mutation_f1_rejected_through_driver_tail() {
         let signature = ForeignSignature::signed(&[Primitive::String]).unwrap();
         assert_rejected_through_driver_tail(
             "span",
-            span(500, 510),
+            yom_hir::OperationId([2; 32]),
             signature,
             trusted_result_keys(RESULT_SYMBOL),
             "ungranted foreign",
@@ -3598,7 +3602,7 @@ mod driver_signed_grant_tail {
         let signature = ForeignSignature::signed(&[Primitive::String, Primitive::Int]).unwrap();
         assert_rejected_through_driver_tail(
             "signature",
-            target_span(),
+            target_id(),
             signature,
             trusted_result_keys(RESULT_SYMBOL),
             "foreign call expects",
@@ -3610,7 +3614,7 @@ mod driver_signed_grant_tail {
         let signature = ForeignSignature::signed(&[Primitive::String]).unwrap();
         assert_rejected_through_driver_tail(
             "missing-result-key",
-            target_span(),
+            target_id(),
             signature,
             HashMap::new(),
             "foreign call destination",
@@ -3622,7 +3626,7 @@ mod driver_signed_grant_tail {
         let signature = ForeignSignature::signed(&[Primitive::String]).unwrap();
         assert_rejected_through_driver_tail(
             "wrong-result-key",
-            target_span(),
+            target_id(),
             signature,
             trusted_result_keys(78),
             "foreign call destination",

@@ -1688,11 +1688,11 @@ impl<'a> CodegenContext<'a> {
                 }
                 Ok(())
             }
-            CallTarget::Foreign(foreign_span) => {
+            CallTarget::Foreign(operation) => {
                 // ABI flavor comes only from the verified grant, not the operands.
                 let signature = self
                     .verified
-                    .foreign_signature(foreign_span)
+                    .foreign_signature(operation)
                     .ok_or_else(|| CodegenError::Unsupported("missing foreign grant".into()))?;
                 let legacy = signature == yom_mir::ForeignSignature::LegacyCount;
                 if args.len() != signature.params().len() {
@@ -1707,7 +1707,10 @@ impl<'a> CodegenContext<'a> {
                         "foreign call has no destination".to_owned(),
                     ));
                 };
-                let symbol = foreign_symbol_text(self.sources, foreign_span, signature)?;
+                let symbol = self.verified.foreign_symbol(operation).ok_or_else(|| {
+                    CodegenError::Unsupported("missing foreign operation symbol".into())
+                })?;
+                let symbol = foreign_symbol_text(symbol, signature)?;
                 let shell = resolve_foreign_result_shell(
                     self.mir,
                     local_type(function, dest_local)?,
@@ -6837,20 +6840,11 @@ fn is_valid_foreign_symbol(symbol: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
-/// Resolves and validates the foreign symbol text from its virtual
-/// source span (`sources.file(span.file()).text()[span.start..end]`),
-/// rejecting out-of-range or non-symbol text as unsupported.
+/// Defense in depth for trusted Rust callers of the verifier.
 fn foreign_symbol_text(
-    sources: &SourceMap,
-    span: SourceSpan,
+    symbol: &str,
     signature: yom_mir::ForeignSignature,
 ) -> Result<String, CodegenError> {
-    let file = sources.file(span.file()).ok_or_else(|| {
-        CodegenError::Unsupported("foreign symbol span has no source file".to_owned())
-    })?;
-    let symbol = file.text().get(span.start()..span.end()).ok_or_else(|| {
-        CodegenError::Unsupported("foreign symbol span is out of range".to_owned())
-    })?;
     if signature != yom_mir::ForeignSignature::LegacyCount {
         let prefix = if signature.capacity().is_some() {
             "yni3_"

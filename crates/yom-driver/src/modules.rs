@@ -810,10 +810,7 @@ fn load_imports(
             };
             record_protected_path(&mut state.protected_paths, &canonical_manifest);
             for export in &package.exports {
-                let symbol = sources
-                    .file(export.symbol_span.file())
-                    .expect("validated export")
-                    .text();
+                let symbol = export.symbol.as_str();
                 let owner = format!("{name}.{}", export.name);
                 if let Some(previous) = state
                     .native_symbols

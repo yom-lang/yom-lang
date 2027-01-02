@@ -55,6 +55,8 @@ pub(crate) enum NativeArtifactKind {
 /// compiler-private virtual symbol span.
 #[derive(Clone, Debug)]
 pub(crate) struct NativeExport {
+    pub operation: yom_hir::OperationId,
+    pub symbol: String,
     pub signature: yom_mir::ForeignSignature,
     /// Yom export name (`[a-z][a-z0-9_]*`).
     pub name: String,
@@ -943,13 +945,44 @@ pub(crate) fn validate_native_package(
     // order. Every plan is built before any virtual source is
     // minted, so a semantic rejection publishes nothing.
     let plans = build_native_plans(schema, package, &raw.exports.0)?;
+    // Length framing keeps native paths (including non-UTF8 paths) distinct.
+    // Hash only validated facts in canonical order, not JSON whitespace,
+    // source identifiers, key order or local symbol allocation order.
+    let mut identity = Sha256::new();
+    for path in [&canonical_root, &canonical_descriptor] {
+        let bytes = path.as_os_str().as_encoded_bytes();
+        identity.update(bytes.len().to_le_bytes());
+        identity.update(bytes);
+    }
+    identity.update(schema.to_le_bytes());
+    identity.update(1_u32.to_le_bytes()); // ABI major
+    for token in [package, target, artifact_sha256] {
+        identity.update(token.as_bytes());
+        identity.update([0]);
+    }
+    for plan in &plans {
+        identity.update(plan.symbol.as_bytes());
+        identity.update([0]);
+        for ty in plan.signature.params() {
+            identity.update(ty.name().as_bytes());
+            identity.update([0]);
+        }
+        identity.update([0]);
+        identity.update(plan.signature.result().name().as_bytes());
+        identity.update([0]);
+        identity.update(plan.signature.capacity().unwrap_or_default().to_le_bytes());
+    }
     let mut exports = Vec::with_capacity(plans.len());
     for (index, plan) in plans.iter().enumerate() {
         let virtual_name = format!("__native_{package}_{}_{index}", plan.name);
         let file_id: SourceId = sources.add_file(virtual_name, plan.symbol.clone());
         let symbol_span = SourceSpan::from_bounds(file_id, 0, plan.symbol.len())
             .ok_or_else(|| "virtual native symbol span is out of range".to_owned())?;
+        let mut operation = identity.clone();
+        operation.update(plan.symbol.as_bytes());
         exports.push(NativeExport {
+            operation: yom_hir::OperationId(operation.finalize().into()),
+            symbol: plan.symbol.clone(),
             signature: plan.signature,
             name: plan.name.clone(),
             symbol_span,
