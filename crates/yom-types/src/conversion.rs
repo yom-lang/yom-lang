@@ -18,7 +18,7 @@ const INTEGERS: [Primitive; 10] = [
 pub enum ConversionMode {
     /// The destination contains the entire source range.
     Total,
-    /// Some source values fall outside the destination range.
+    /// Some source values cannot be represented exactly.
     Checked,
 }
 
@@ -132,9 +132,22 @@ impl IntegerConversion {
     /// Tests mathematical representability in both types without converting.
     /// Even a total pair rejects values outside the source range.
     pub fn accepts(self, value: i128) -> bool {
-        [self.source, self.destination].into_iter().all(|ty| {
+        [self.source, self.destination]
+            .into_iter()
+            .all(|ty| Self::represents_integer(ty, value))
+    }
+
+    /// Whether this mathematical integer is exact in the requested format.
+    pub fn represents_integer(ty: Primitive, value: i128) -> bool {
+        if ty.is_float() {
+            let magnitude = value.unsigned_abs();
+            let precision = if ty == Primitive::F32 { 24 } else { 53 };
+            // Every i128 magnitude fits the exponent range of both formats.
+            magnitude == 0
+                || 128 - magnitude.leading_zeros() - magnitude.trailing_zeros() <= precision
+        } else {
             ty.integer_range()
                 .is_some_and(|(min, max)| (min..=max).contains(&value))
-        })
+        }
     }
 }

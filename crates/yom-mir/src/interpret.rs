@@ -547,19 +547,13 @@ fn convert_number(input: Value, destination: Primitive) -> Result<Value, usize> 
         Value::F64(x) => return convert_float(x, destination, integer),
         _ => unreachable!("verified numeric conversion"),
     };
-    if let Some((min, max)) = destination.integer_range() {
-        return (min..=max).contains(&n).then(|| integer(n)).ok_or(0);
+    if !yom_types::IntegerConversion::represents_integer(destination, n) {
+        return Err(if destination.is_float() { 2 } else { 0 });
     }
-    let magnitude = n.unsigned_abs();
-    let single = destination == Primitive::F32;
-    let precision = if single { 24 } else { 53 };
-    if magnitude != 0 && 128 - magnitude.leading_zeros() - magnitude.trailing_zeros() > precision {
-        return Err(2);
-    }
-    Ok(if single {
-        Value::F32(n as f32)
-    } else {
-        Value::F64(n as f64)
+    Ok(match destination {
+        Primitive::F32 => Value::F32(n as f32),
+        Primitive::F64 | Primitive::Float => Value::F64(n as f64),
+        _ => integer(n),
     })
 }
 

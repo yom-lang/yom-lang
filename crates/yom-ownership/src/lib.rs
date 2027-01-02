@@ -1463,7 +1463,7 @@ fn apply_instruction(
                 &Operand::Local(*operand),
                 diagnostics.as_deref_mut(),
                 span,
-                "integer conversion",
+                "numeric conversion",
             );
             set_live(function, state, *dest, None);
         }

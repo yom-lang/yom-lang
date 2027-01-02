@@ -3,7 +3,9 @@
 use super::*;
 use cranelift_codegen::ir::Type as MachineType;
 
-pub(super) fn emit(
+/// Return the floating result (or widened float input for integer destinations),
+/// success predicate and failure tag. Integer materialization is deferred.
+pub(super) fn prepare(
     b: &mut FunctionBuilder,
     input: CraneliftValue,
     source: Primitive,
@@ -68,17 +70,7 @@ pub(super) fn emit(
         let range = b.ins().band(lower, upper);
         let truncated = b.ins().trunc(x);
         let exact = b.ins().fcmp(FloatCC::Equal, x, truncated);
-        let wide = if destination.is_signed_integer() {
-            b.ins().fcvt_to_sint_sat(types::I64, x)
-        } else {
-            b.ins().fcvt_to_uint_sat(types::I64, x)
-        };
-        let value = if machine == types::I64 {
-            wide
-        } else {
-            b.ins().ireduce(machine, wide)
-        };
-        (value, range, exact)
+        (x, range, exact)
     };
     let outside = b.ins().iconst(types::I64, 1);
     let reason = b.ins().select(range, inexact, outside);

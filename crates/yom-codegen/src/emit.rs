@@ -1005,16 +1005,11 @@ impl<'a> CodegenContext<'a> {
                     .ok_or_else(|| {
                     CodegenError::Unsupported("invalid conversion type".into())
                 })?;
-                let (value, valid, tag) = if source.is_float() || destination.is_float() {
-                    float_conversion::emit(builder, input, *source, *destination, machine)
+                let (scalar, valid, tag) = if source.is_float() || destination.is_float() {
+                    float_conversion::prepare(builder, input, *source, *destination, machine)
                 } else {
                     let signed = source.is_signed_integer();
                     let wide = to_i64(builder, input, signed);
-                    let value = if machine == types::I64 {
-                        wide
-                    } else {
-                        builder.ins().ireduce(machine, wide)
-                    };
                     let (lo, hi) = source.integer_range().expect("verified source");
                     let (min, max) = destination.integer_range().expect("verified destination");
                     let mut valid = builder.ins().iconst(types::I8, 1);
@@ -1035,9 +1030,28 @@ impl<'a> CodegenContext<'a> {
                         let upper = builder.ins().icmp(cc, wide, limit);
                         valid = builder.ins().band(valid, upper);
                     }
-                    (value, valid, builder.ins().iconst(types::I64, 0))
+                    (wide, valid, builder.ins().iconst(types::I64, 0))
+                };
+                // Narrow or change integer sign only on a proven success path.
+                let convert = |builder: &mut FunctionBuilder| {
+                    if destination.is_float() {
+                        return scalar;
+                    }
+                    let wide = if source.is_integer() {
+                        scalar
+                    } else if destination.is_signed_integer() {
+                        builder.ins().fcvt_to_sint_sat(types::I64, scalar)
+                    } else {
+                        builder.ins().fcvt_to_uint_sat(types::I64, scalar)
+                    };
+                    if machine == types::I64 {
+                        wide
+                    } else {
+                        builder.ins().ireduce(machine, wide)
+                    }
                 };
                 if *mode == yom_types::ConversionMode::Total {
+                    let value = convert(builder);
                     return store_local(builder, *dest, slots, value);
                 }
                 let shell =
@@ -1052,6 +1066,7 @@ impl<'a> CodegenContext<'a> {
                 let join = builder.create_block();
                 builder.ins().brif(valid, ok, &[], fail, &[]);
                 builder.switch_to_block(ok);
+                let value = convert(builder);
                 let result =
                     self.emit_result_with_payload(builder, layout, 0, ok_offset, value, span)?;
                 store_local(builder, *dest, slots, result)?;
