@@ -340,7 +340,9 @@ fn predicate_calls(expr: &HirExpr, helpers: &mut HashSet<SymbolId>) -> bool {
                 pending.extend(args);
             }
             HirExprKind::Unary { operand, .. }
-            | HirExprKind::Member { object: operand, .. }
+            | HirExprKind::Member {
+                object: operand, ..
+            }
             | HirExprKind::Old(operand)
             | HirExprKind::MutArg(operand)
             | HirExprKind::MoveArg(operand)
