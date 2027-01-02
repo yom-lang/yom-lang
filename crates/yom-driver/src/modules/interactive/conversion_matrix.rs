@@ -42,7 +42,7 @@ fn expect_line(out: &mut String, (_, min, max): Interval, n: i128) {
     }
 }
 
-fn run(label: &str, path: &Path, expected: &str) {
+pub(super) fn run(label: &str, path: &Path, expected: &str) {
     let (_, verified) = analyze_ok(path);
     let native = build_native_program(label, path);
     assert_both_backends(label, &verified, &native, b"", expected);
@@ -137,7 +137,7 @@ fn manifest(name: &str) -> String {
     )
 }
 
-fn packages(root: &TempDir, name: &str, lib: &str, app: &str) -> PathBuf {
+pub(super) fn packages(root: &TempDir, name: &str, lib: &str, app: &str) -> PathBuf {
     for package in ["app", name] {
         fs::create_dir_all(root.join(&format!("{package}/src"))).unwrap();
     }

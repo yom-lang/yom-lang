@@ -33,6 +33,9 @@ use yom_types::{CanonicalType, Layout, Primitive, Type, check_module};
 mod conversion_matrix;
 
 #[cfg(test)]
+mod float_matrix;
+
+#[cfg(test)]
 mod observations;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);

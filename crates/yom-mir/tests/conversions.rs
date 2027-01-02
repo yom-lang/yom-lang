@@ -160,6 +160,57 @@ fn convert_modes_and_missing_facts() {
 }
 
 #[test]
+fn f04_float_dead_block_and_error_identity() {
+    let (original, info) = lower(&format!(
+        "fn g(x: float) -> Result[u8, FloatConversionError]:\n    return convert.try_u8(x)\n\n{CHECKED}"
+    ));
+    assert!(errors(&original, rows(&info)).is_empty());
+    let i = index(&original);
+    let integer_result = original.functions[1].return_type;
+    for why in ["mode", "source type", "destination type", "missing result identity"] {
+        let mut module = original.clone();
+        let f = &mut module.functions[0];
+        let block = f.blocks.len();
+        let mut dead = f.blocks[0].clone();
+        let InstructionKind::Convert {
+            source,
+            destination,
+            mode,
+            dest,
+            ..
+        } = &mut dead.instructions[i].kind
+        else {
+            unreachable!()
+        };
+        match why {
+            "mode" => *mode = ConversionMode::Total,
+            "source type" => *source = Primitive::F64,
+            "destination type" => {
+                let mut local = f.locals[dest.index()].clone();
+                local.ty = integer_result;
+                *dest = LocalId::from_index(f.locals.len());
+                f.locals.push(local);
+            }
+            _ => *destination = Primitive::U16,
+        }
+        f.blocks.push(dead);
+        reason(&errors(&module, rows(&info)), block, i, why);
+    }
+    let mut forged = original;
+    let error = forged
+        .enums
+        .iter_mut()
+        .find(|e| e.name == "FloatConversionError")
+        .unwrap();
+    error.variants.swap(0, 2);
+    assert!(
+        errors(&forged, rows(&info))
+            .iter()
+            .any(|d| d.message.contains("aggregate identity mismatch"))
+    );
+}
+
+#[test]
 fn convert_nominal_and_shell_identity() {
     let (original, info) = lower(&format!(
         "{CHECKED}\nenum RangeProblem:\n    OutOfRange\n\nfn other() -> Result[u8, RangeProblem]:\n    return Result.Err(RangeProblem.OutOfRange)\n"

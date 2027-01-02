@@ -256,6 +256,41 @@ fn convert_identity_and_generic_rejections() {
 }
 
 #[test]
+fn f04_float_diagnostic_precedence() {
+    for (body, code, primary, related) in [
+        ("convert.to_int(1.5)", "E2007", "convert.to_int", Some("1.5")),
+        ("convert.try_f64(1.5)", "E2007", "convert.try_f64", Some("1.5")),
+        ("convert.try_f32(true)", "E2005", "true", Some("convert.try_f32")),
+        ("convert.try_u8(1.5)", "E2025", "convert.try_u8(1.5)", None),
+        ("let n: int = 1.5", "E2005", "1.5", None),
+    ] {
+        reject(
+            &format!("import std.convert\n\nfn main():\n    {body}\n"),
+            code,
+            primary,
+            related,
+        );
+    }
+    for declaration in [
+        "struct FloatConversionError:\n    id: int",
+        "enum FloatConversionError:\n    NonFinite",
+    ] {
+        reject(
+            &format!("{declaration}\n\nfn main():\n    print(1)\n"),
+            "E2023",
+            "FloatConversionError",
+            None,
+        );
+    }
+    reject(
+        "import std.convert\n\nfn f(x: float) -> Result[u8, ConversionError]:\n    let byte = convert.try_u8(x)?\n    return Result.Ok(byte)\n",
+        "E2005",
+        "convert.try_u8(x)?",
+        None,
+    );
+}
+
+#[test]
 fn convert_no_implicit_coercion() {
     for (source, destination) in [
         ("float", "f64"),
