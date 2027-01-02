@@ -14,7 +14,7 @@ use yom_resolve::{
 };
 use yom_source::{SourceFile, SourceId, SourceSpan};
 
-const ALL_TRUSTED_OPS: [TrustedPrivateOp; 32] = [
+const ALL_TRUSTED_OPS: [TrustedPrivateOp; 38] = [
     TrustedPrivateOp::EnvArgs,
     TrustedPrivateOp::EnvEmptyArgs,
     TrustedPrivateOp::EnvAppend,
@@ -47,6 +47,12 @@ const ALL_TRUSTED_OPS: [TrustedPrivateOp; 32] = [
     TrustedPrivateOp::ProcessFinish,
     TrustedPrivateOp::ProcessCancel,
     TrustedPrivateOp::ProcessStdinClosed,
+    TrustedPrivateOp::FsReadBytes,
+    TrustedPrivateOp::FsWriteBytes,
+    TrustedPrivateOp::BufferStore,
+    TrustedPrivateOp::BufferReserve,
+    TrustedPrivateOp::BufferAppendRange,
+    TrustedPrivateOp::BufferCopyWithin,
 ];
 
 fn parse_source(source: &str) -> Module {
@@ -838,4 +844,14 @@ fn process_child_ops_bind_as_shared_builtins_only_with_capability() {
         "__process_spawn is the user's function, not a builtin"
     );
     assert_eq!(shadowed.resolution.symbol_at(spans[1]), Some(decl));
+}
+
+#[test]
+fn f06_binary_operations_need_their_own_capability() {
+    for &op in &ALL_TRUSTED_OPS[32..] {
+        let source = format!("fn probe():\n    {}()\n", op.name());
+        assert!(!resolve_trusted(&source, &[op]).has_errors());
+        let wrong = resolve_trusted(&source, &ALL_TRUSTED_OPS[..32]);
+        assert!(wrong.diagnostics.iter().any(|d| d.code.as_str() == "E2002"));
+    }
 }

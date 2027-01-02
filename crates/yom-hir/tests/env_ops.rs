@@ -11,7 +11,7 @@ use yom_resolve::{Resolution, TrustedPrivateOp, resolve_module_with_trusted_ops}
 use yom_source::{SourceFile, SourceId};
 use yom_types::{EnvOp, Primitive, Type, check_module};
 
-const ALL_TRUSTED_OPS: [TrustedPrivateOp; 32] = [
+const ALL_TRUSTED_OPS: [TrustedPrivateOp; 38] = [
     TrustedPrivateOp::EnvArgs,
     TrustedPrivateOp::EnvEmptyArgs,
     TrustedPrivateOp::EnvAppend,
@@ -44,6 +44,12 @@ const ALL_TRUSTED_OPS: [TrustedPrivateOp; 32] = [
     TrustedPrivateOp::ProcessFinish,
     TrustedPrivateOp::ProcessCancel,
     TrustedPrivateOp::ProcessStdinClosed,
+    TrustedPrivateOp::FsReadBytes,
+    TrustedPrivateOp::FsWriteBytes,
+    TrustedPrivateOp::BufferStore,
+    TrustedPrivateOp::BufferReserve,
+    TrustedPrivateOp::BufferAppendRange,
+    TrustedPrivateOp::BufferCopyWithin,
 ];
 
 struct Lowered {
@@ -783,4 +789,31 @@ fn trusted_process_child_calls_lower_to_env_targets_with_written_modes() {
             );
         }
     }
+}
+
+#[test]
+fn f06_binary_operations_lower_by_granted_identity() {
+    let lowered = lower_trusted(
+        r#"fn transfer(mut data: buffer, source: buffer, path: string):
+    __buffer_reserve(mut data, 4)
+    __buffer_append_range(mut data, source, 0, 1)
+    __buffer_copy_within(mut data, 0, 0, 1)
+    __buffer_store(mut data, 0, 255)
+    let saved = __fs_write_bytes(path, data)
+    let loaded = __fs_read_bytes(path, 3)
+"#,
+    );
+    let calls = collect_calls(&lowered);
+    assert_eq!(
+        calls.iter().map(|c| c.target).collect::<Vec<_>>(),
+        [
+            EnvOp::BufferReserve,
+            EnvOp::BufferAppendRange,
+            EnvOp::BufferCopyWithin,
+            EnvOp::BufferStore,
+            EnvOp::WriteBytes,
+            EnvOp::ReadBytes
+        ]
+        .map(CallTarget::Env)
+    );
 }

@@ -8321,7 +8321,7 @@ mod tests {
 
     #[test]
     fn env_get_present_empty_absent_invalid_name_and_invalid_text() {
-        assert_eq!(EnvOp::ALL.len(), 32);
+        assert_eq!(EnvOp::ALL.len(), 38);
         for op in [
             EnvOp::Get,
             EnvOp::ReadText,

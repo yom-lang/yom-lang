@@ -458,6 +458,78 @@ mod tests {
     }
 
     #[test]
+    fn f06_binary_transfer_faults() {
+        use std::cell::Cell;
+        struct Short<'a> {
+            drops: &'a Cell<usize>,
+            transferred: usize,
+            fail: bool,
+        }
+        impl Drop for Short<'_> {
+            fn drop(&mut self) {
+                self.drops.set(self.drops.get() + 1);
+            }
+        }
+        impl Read for Short<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if self.transferred == 2 {
+                    return if self.fail {
+                        Err(io::Error::other("mid-read"))
+                    } else {
+                        Ok(0)
+                    };
+                }
+                buf[0] = 255;
+                self.transferred += 1;
+                Ok(1)
+            }
+        }
+        impl Write for Short<'_> {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                if self.fail && self.transferred == 1 {
+                    return Ok(0);
+                }
+                self.transferred += 1;
+                Ok(1)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        for fail in [false, true] {
+            let drops = Cell::new(0);
+            let stream = || Short {
+                drops: &drops,
+                transferred: 0,
+                fail,
+            };
+            let result = read_bytes_with_limit(stream(), 3);
+            assert_eq!(
+                result,
+                if fail {
+                    Err(FileError::Io)
+                } else {
+                    Ok(vec![255; 2])
+                }
+            );
+            assert_eq!(drops.get(), 1);
+            let result = write_bytes_to(&mut stream(), &[0, 255, 128]);
+            assert_eq!(result, if fail { Err(FileError::Io) } else { Ok(()) });
+            assert_eq!(drops.get(), 2);
+        }
+        let mut writer = PartialWriter {
+            stored: vec![],
+            budget: 3,
+            flush_fails: true,
+        };
+        assert_eq!(
+            write_bytes_to(&mut writer, &[0, 255, 128]),
+            Err(FileError::Io)
+        );
+        assert_eq!(writer.stored, [0, 255, 128]);
+    }
+
+    #[test]
     fn partial_write_and_flush_failures_are_io_and_leave_written_bytes() {
         let mut partial = PartialWriter {
             stored: Vec::new(),

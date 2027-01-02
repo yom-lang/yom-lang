@@ -283,6 +283,7 @@ pub(crate) struct GraphNode {
     /// Whether this canonical path was supplied as an open document.
     pub open: bool,
     pub bundled: bool,
+    pub trusted_ops: &'static [TrustedPrivateOp],
 }
 
 /// One resolved `import` edge of a trusted editor project graph.
@@ -1505,6 +1506,7 @@ fn finalize_trusted_graph(
             open: has_document(&state.documents, &node.canonical_path),
             text,
             bundled: false,
+            trusted_ops: &[],
         });
     }
     let mut catalog_modules = Vec::new();
@@ -1544,18 +1546,16 @@ fn finalize_trusted_graph(
     }
     let mut catalog_by_id = HashMap::new();
     for module in catalog_modules {
-        let source = BUNDLED_MODULES
-            .iter()
-            .find(|m| m.path == module.path)
-            .ok_or(TrustedGraphDenied)?;
+        let source = sources.file(module.source_id).ok_or(TrustedGraphDenied)?;
         nodes.push(GraphNode {
             source_id: module.source_id,
             identity: module.identity.clone(),
             path: module.path.clone(),
             canonical_path: None,
             open: false,
-            text: source.source.to_owned(),
+            text: source.text().to_owned(),
             bundled: true,
+            trusted_ops: module.trusted_ops,
         });
         catalog_by_id.insert(module.identity.clone(), module);
     }
@@ -1879,56 +1879,9 @@ struct ReviewedSignature {
     success: &'static str,
 }
 
-/// Validates the P3.26 bundled-source shape (ADR-015): only top-level
-/// functions over primitive types. Transitive imports, nominal types,
-/// tests, methods and non-primitive signatures are rejected (`E2024`)
-/// rather than silently dropped, so a future catalog entry cannot ship
-/// constructs the loader does not yet honor.
-///
-/// ADR-020 extends exactly two signatures beyond primitives: the
-/// catalog identity `std.io` must expose precisely
-/// `pub fn read_line() -> Result[string, InputError]` and `std.convert`
-/// precisely `pub fn parse_int(text: string) -> Result[int, InputError]`
-/// (public, no receiver, default read parameters), and deviations are
-/// rejected with `E2024` naming the expected reviewed signature.
-/// Everywhere else — including private helpers in those modules —
-/// parameters stay primitive-only (no `Result`/`Option`/array
-/// parameters) and returns stay primitive or the module's one reviewed
-/// `ResultOfInput` shape; for other modules returns stay primitive.
-///
-/// P3.40 (ADR-027) widens the shared shapes, still fail-closed and
-/// keyed by exact catalog identity plus exact function name, never by
-/// source spelling or a module-wide allowlist:
-///
-/// - `Option[int]` returns and `Option[string]` returns are allowed
-///   only for the reviewed `(module, function, shape)` rows in
-///   `REVIEWED_RETURN_SHAPES`.
-/// - `Option[int]` parameters (read mode: the value is Copy, so the
-///   caller keeps it) and `Option[string]` parameters (`take` mode:
-///   a non-Copy option is consumed by matching) are allowed only for
-///   the reviewed rows in `REVIEWED_PARAM_SHAPES` in `std.option`.
-/// - `Result[int, InputError]` parameters (read mode: the value is
-///   Copy, so a completed call discharges the caller's ADR-019
-///   obligation and the callee starts a fresh one it must handle
-///   explicitly — there is no implicit handling) are allowed only
-///   for the reviewed rows in `REVIEWED_PARAM_SHAPES` in `std.result`.
-/// - `Result[int, InputError]` returns are allowed only for the
-///   reviewed checked-write rows in `REVIEWED_RETURN_SHAPES`; the two
-///   exact ADR-020 signatures (`std.io.read_line`,
-///   `std.convert.parse_int`) go through the exact branch above.
-///
-/// Everything else — other payloads (`Option[bool]`, nested
-/// `Option[Option[int]]`, `Result[string, InputError]` parameters or
-/// unreviewed returns, arrays) — keeps the original `E2024`
-/// rejection, including in private helpers.
-///
-/// ADR-029 adds one more exact branch, keyed by the same catalog
-/// identity: `std.env` and `std.fs` must declare exactly their public wrappers
-/// of the `EnvOp` descriptor table (no private helpers), with the
-/// descriptor's parameter names, modes and canonical types; the
-/// generic primitive-only rules are not relaxed for any other
-/// module. The loader separately validates the env trusted-operation
-/// grant (see `validate_env_trusted_grant`).
+/// Validate exact privileged signatures before resolution. ADR-046 sends
+/// composable declarations through the ordinary project checker. Legacy
+/// leaf helpers retain their reviewed ADR-020 / P3.40 signature checks.
 pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec<Diagnostic> {
     let module = &parsed.module;
     let mut diagnostics = Vec::new();
@@ -2015,8 +1968,9 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
         for function in &module.functions {
             let is_legacy =
                 dotted == "std.json" && legacy_names.contains(&function.name.name.as_str());
+            let default_reader = dotted == "std.fs" && function.name.name == "read_bytes";
             if dotted != "std.bytes"
-                && !(dotted == "std.fs" && function.name.name == "read_bytes")
+                && !default_reader
                 && !is_legacy
                 && !operations.iter().any(|op| function.name.name == op.name())
             {
@@ -2095,6 +2049,47 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
                 }
             }
         }
+        if dotted == "std.fs" {
+            let mut readers = module
+                .functions
+                .iter()
+                .filter(|f| f.name.name == "read_bytes");
+            let plain = |ty: &yom_parser::yom_ast::TypeExpr, name: &str| {
+                ty.name.name == name
+                    && ty.qualifier.is_none()
+                    && ty.array.is_none()
+                    && ty.type_args.is_none()
+            };
+            let exact = readers.next().is_some_and(|f| {
+                let [path] = f.params.as_slice() else {
+                    return false;
+                };
+                let Some(result) = &f.return_type else {
+                    return false;
+                };
+                let Some([ok, err]) = result.type_args.as_deref() else {
+                    return false;
+                };
+                f.is_pub
+                    && f.receiver.is_none()
+                    && f.type_params.is_empty()
+                    && path.mode == yom_hir::ParamMode::Read
+                    && path.name.name == "path"
+                    && plain(&path.ty, "string")
+                    && result.name.name == "Result"
+                    && result.qualifier.is_none()
+                    && result.array.is_none()
+                    && plain(ok, "buffer")
+                    && plain(err, "FileError")
+            });
+            if !exact || readers.next().is_some() {
+                reject(
+                    &mut diagnostics,
+                    module.span,
+                    "expected pub fn read_bytes(path: string) -> Result[buffer, FileError]",
+                );
+            }
+        }
         for &op in operations {
             let signature = op.signature(module.span);
             let expected_signature = rendered_signature(op, &signature);
@@ -2138,11 +2133,12 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
                             && &param.name.name == expected_name
                             && param.ty.array.is_none()
                             && param.ty.type_args.is_none()
+                            && param.ty.qualifier.is_none()
                             && param.ty.name.name == canonical.display_name()
                     });
             let return_exact = match (&signature.return_type, &function.return_type) {
                 (CanonicalType::Primitive(Primitive::Void), None) => true,
-                (canonical, Some(ty)) if ty.array.is_none() => {
+                (canonical, Some(ty)) if ty.array.is_none() && ty.qualifier.is_none() => {
                     let (name, payloads) = match canonical {
                         CanonicalType::Result(ok, err) => ("Result".to_owned(), vec![ok, err]),
                         CanonicalType::Option(inner) => ("Option".to_owned(), vec![inner]),
@@ -2155,14 +2151,14 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
                                 !payloads.is_empty()
                                     && args.len() == payloads.len()
                                     && args.iter().zip(payloads).all(|(arg, expected)| {
-                                        if arg.array.is_some() {
+                                        if arg.array.is_some() || arg.qualifier.is_some() {
                                             return false;
                                         }
                                         match expected.as_ref() {
                                             CanonicalType::Option(inner) => arg.name.name
                                                 == "Option"
                                                 && arg.type_args.as_deref().is_some_and(|args| {
-                                                    matches!(args, [ty] if ty.array.is_none()
+                                                    matches!(args, [ty] if ty.array.is_none() && ty.qualifier.is_none()
                                                             && ty.type_args.is_none()
                                                             && ty.name.name == inner.display_name())
                                                 }),
@@ -2178,6 +2174,7 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
                 _ => false,
             };
             if function.receiver.is_some()
+                || !function.type_params.is_empty()
                 || function.is_pub == EnvOp::BYTES.contains(&op)
                 || !params_exact
                 || !return_exact

@@ -22,7 +22,7 @@ use yom_diagnostics::Diagnostic;
 use yom_lexer::{Keyword, Token, TokenKind, lex};
 use yom_parser::{ParseResult, parse};
 use yom_resolve::{
-    Resolution, Symbol, SymbolId, SymbolKind, TrustedPrivateOp, method_call_span_at_cursor,
+    Resolution, Symbol, SymbolId, SymbolKind, method_call_span_at_cursor,
     method_call_span_for_field, resolve_module, visible_symbol_ids,
 };
 use yom_source::{SourceFile, SourceId, SourceMap, SourceSpan};
@@ -443,21 +443,12 @@ fn workspace_query_inputs(
         let file = SourceFile::new(*source_id, display, node.text.clone());
         let lexed = lex(&file);
         let parsed = parse(&lexed.tokens);
-        let trusted_ops: &'static [TrustedPrivateOp] = if node.bundled {
-            crate::modules::BUNDLED_MODULES
-                .iter()
-                .find(|module| module.path == node.path.as_slice())
-                .map(|module| module.trusted_ops)
-                .unwrap_or(&[])
-        } else {
-            &[]
-        };
         inputs.push(crate::pipeline::QueryModuleInput {
             source_id: *source_id,
             identity: node.identity.clone(),
             path: node.path.clone(),
             bundled: node.bundled,
-            trusted_ops,
+            trusted_ops: node.trusted_ops,
             canonical_path: node.canonical_path.clone(),
             text: node.text.clone(),
             parsed,

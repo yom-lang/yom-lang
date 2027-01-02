@@ -156,7 +156,7 @@ fn reviewed_option_and_result_shapes_are_module_scoped() {
         ),
         (
             "std.bytes",
-            "pub fn decode_utf8(data: buffer) -> Option[string]:\n    return Option.None\n",
+            include_str!("../../../../stdlib/std/bytes.yom"),
         ),
         (
             "std.csv",

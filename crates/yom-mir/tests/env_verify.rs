@@ -3383,3 +3383,40 @@ fn missing_child_process_grants_are_rejected() {
         "env grant `Termination` canonical type is missing",
     );
 }
+
+#[test]
+fn f06_binary_grant_mode_owner_and_destination() {
+    let mut wrapper = write_text_wrapper();
+    wrapper.locals[1] = param_local(Type::primitive(Primitive::Buffer), ParamMode::Read);
+    wrapper.blocks[0].instructions[2] = env_call(
+        EnvOp::WriteBytes,
+        Some(2),
+        vec![Operand::Local(lid(0)), Operand::Local(lid(1))],
+    );
+    let mut granted = grants();
+    granted
+        .wrappers
+        .insert(sym(WRAPPER_WRITE_TEXT), EnvOp::WriteBytes);
+    let module = module_with(canonical_enums(), vec![wrapper.clone()]);
+    verify_module_with_env(&module, &granted).unwrap();
+    expect_invalid(&module, "signature does not match");
+    for (ty, mode) in [
+        (Type::Arguments, ParamMode::Read),
+        (Type::primitive(Primitive::String), ParamMode::Read),
+        (Type::primitive(Primitive::Buffer), ParamMode::Mut),
+    ] {
+        let mut bad = wrapper.clone();
+        bad.locals[1] = param_local(ty, mode);
+        expect_invalid_with(
+            &module_with(canonical_enums(), vec![bad]),
+            &granted,
+            "signature does not match",
+        );
+    }
+    wrapper.locals[2].ty = Type::Enum(sym(READ_TEXT_RESULT));
+    expect_invalid_with(
+        &module_with(canonical_enums(), vec![wrapper]),
+        &granted,
+        "destination type",
+    );
+}

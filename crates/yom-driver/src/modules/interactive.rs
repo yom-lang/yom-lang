@@ -25,9 +25,7 @@ use yom_mir::{
 };
 use yom_ownership::validate_result_handling;
 use yom_parser::{ParseResult, parse};
-use yom_resolve::{
-    SymbolId, SymbolKind, TrustedPrivateOp, resolve_module, resolve_module_with_trusted_ops,
-};
+use yom_resolve::{SymbolId, SymbolKind, TrustedPrivateOp, resolve_module_with_trusted_ops};
 use yom_source::{SourceMap, SourceSpan};
 use yom_types::{CanonicalType, Layout, Primitive, Type, check_module};
 
@@ -1030,7 +1028,36 @@ fn trusted_capability_binds_only_with_the_capability() {
     for catalog in BUNDLED_MODULES.iter().filter(|m| !m.trusted_ops.is_empty()) {
         let path_last = catalog.display_name;
         let parsed = parse_source(catalog.source);
-        let trusted = resolve_module_with_trusted_ops(&parsed.module, catalog.trusted_ops);
+        let mut sources = SourceMap::new();
+        let dependencies =
+            super::load_bundled_modules(&mut sources, &parsed, BUNDLED_MODULES).unwrap();
+        let inputs = dependencies
+            .into_iter()
+            .map(|m| {
+                let super::LoadedBody::Source(parsed) = m.body else {
+                    unreachable!()
+                };
+                crate::pipeline::QueryModuleInput {
+                    source_id: m.source_id,
+                    identity: m.identity,
+                    path: m.path,
+                    bundled: true,
+                    trusted_ops: m.trusted_ops,
+                    canonical_path: None,
+                    text: sources.file(m.source_id).unwrap().text().to_owned(),
+                    parsed,
+                }
+            })
+            .collect();
+        let bindings: Vec<_> = crate::pipeline::prepare_query_modules(inputs)
+            .into_iter()
+            .map(|m| yom_resolve::ImportedModule {
+                path: m.path,
+                exports: m.exports,
+            })
+            .collect();
+        let trusted =
+            yom_resolve::resolve_catalog_module(&parsed.module, &bindings, catalog.trusted_ops);
         assert!(
             trusted.diagnostics.is_empty(),
             "{path_last} with capability: {:?}",
@@ -1048,7 +1075,7 @@ fn trusted_capability_binds_only_with_the_capability() {
                 "{path_last}: {name} bound as a dedicated builtin"
             );
         }
-        let untrusted = resolve_module(&parsed.module);
+        let untrusted = yom_resolve::resolve_module_with_imports(&parsed.module, &bindings);
         assert!(
             untrusted
                 .diagnostics

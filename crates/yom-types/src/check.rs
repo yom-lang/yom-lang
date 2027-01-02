@@ -374,7 +374,7 @@ pub struct ExternalFunctionInfo {
 /// One trusted private operation (ADR-029/ADR-030/ADR-031): the
 /// six compiler intrinsics behind the bundled `std.env` wrappers
 /// (the five argument-list operations plus environment lookup),
-/// the two behind the bundled `std.fs` text-file wrappers, the
+/// the four `std.fs` and four `std.bytes` operations (ADR-046), the
 /// eight behind the bundled `std.json` wrappers, and the sixteen
 /// behind the bundled `std.process` wrappers (the six ADR-029
 /// capture operations plus the ten ADR-031 interactive-child
@@ -544,7 +544,8 @@ impl EnvOp {
     /// eight `std.json` operations, then the sixteen
     /// `std.process` operations (the six ADR-029 operations, then
     /// the ten ADR-031 interactive-child operations appended in
-    /// descriptor order).
+    /// descriptor order), then the two binary file operations and four
+    /// generic buffer operations (ADR-046).
     pub const ALL: [EnvOp; 38] = [
         EnvOp::Args,
         EnvOp::EmptyArgs,
@@ -597,7 +598,7 @@ impl EnvOp {
         EnvOp::Get,
     ];
 
-    /// The two trusted `std.fs` operations, in catalog order.
+    /// The four trusted `std.fs` operations, in catalog order.
     pub const FS: [EnvOp; 4] = [
         EnvOp::ReadText,
         EnvOp::WriteText,
@@ -690,8 +691,7 @@ impl EnvOp {
         }
     }
 
-    /// Public wrapper name within its `std.env` / `std.fs` /
-    /// `std.json` / `std.process` module. Private spellings come
+    /// Defining wrapper name (private for buffer operations). Intrinsic spellings come
     /// from `trusted().name()`.
     pub const fn name(self) -> &'static str {
         match self {

@@ -3063,7 +3063,7 @@ impl<'a> CodegenContext<'a> {
             EnvOp::ReadText | EnvOp::ReadBytes => {
                 let binary = op == EnvOp::ReadBytes;
                 let dest_local = dest.ok_or_else(|| {
-                    CodegenError::Unsupported("`__fs_read_text` call has no destination".to_owned())
+                    CodegenError::Unsupported("file read call has no destination".to_owned())
                 })?;
                 let shell = resolve_fs_read_shell(
                     self.mir,
@@ -3112,10 +3112,10 @@ impl<'a> CodegenContext<'a> {
                         .call(read_fn, &[path, out_addr, line_value, column_value])
                 };
                 let status = *builder.inst_results(call).first().ok_or_else(|| {
-                    CodegenError::Unsupported("yom_fs_read_text returned no value".to_owned())
+                    CodegenError::Unsupported("file read returned no value".to_owned())
                 })?;
                 // Private status: -1 success (the out slot holds the
-                // newly owned file text), otherwise the exact
+                // newly owned file contents), otherwise the exact
                 // nonnegative `FileError` tag with the out slot
                 // cleared by the runtime.
                 let success_block = builder.create_block();
@@ -3126,7 +3126,7 @@ impl<'a> CodegenContext<'a> {
                     .ins()
                     .brif(is_success, success_block, &[], failure_block, &[]);
                 builder.switch_to_block(success_block);
-                let string_ptr = builder
+                let payload_ptr = builder
                     .ins()
                     .stack_load(types::I64, types::I64, out_slot, 0);
                 let result_ptr = self.emit_tagged_shell(
@@ -3138,7 +3138,7 @@ impl<'a> CodegenContext<'a> {
                 let ok_offset = field_offset(shell.ok_offset)?;
                 builder
                     .ins()
-                    .store(MemFlagsData::new(), string_ptr, result_ptr, ok_offset);
+                    .store(MemFlagsData::new(), payload_ptr, result_ptr, ok_offset);
                 store_local(builder, dest_local, slots, result_ptr)?;
                 builder.ins().jump(continuation, &[]);
                 builder.switch_to_block(failure_block);
@@ -3167,12 +3167,9 @@ impl<'a> CodegenContext<'a> {
                     Primitive::String
                 };
                 let dest_local = dest.ok_or_else(|| {
-                    CodegenError::Unsupported(
-                        "`__fs_write_text` call has no destination".to_owned(),
-                    )
+                    CodegenError::Unsupported("file write call has no destination".to_owned())
                 })?;
-                let shell =
-                    resolve_fs_write_text_shell(self.mir, local_type(function, dest_local)?)?;
+                let shell = resolve_fs_write_shell(self.mir, local_type(function, dest_local)?)?;
                 check_operand(0, Type::primitive(Primitive::String))?;
                 check_operand(1, Type::primitive(payload))?;
                 // Both operands are evaluated in order and borrowed
@@ -3205,7 +3202,7 @@ impl<'a> CodegenContext<'a> {
                     .ins()
                     .call(write_fn, &[path, text, line_value, column_value]);
                 let status = *builder.inst_results(call).first().ok_or_else(|| {
-                    CodegenError::Unsupported("yom_fs_write_text returned no value".to_owned())
+                    CodegenError::Unsupported("file write returned no value".to_owned())
                 })?;
                 // Private status: -1 success, otherwise the exact
                 // nonnegative `FileError` tag. Success is the unit
@@ -6562,7 +6559,7 @@ struct EnvGetShell {
 /// Resolved `Result[string, FileError]` shell facts for
 /// `__fs_read_text` emission (ADR-029, P5.11).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct FsReadTextShell {
+struct FsReadShell {
     /// `Result` enum allocation layout.
     result_layout: Layout,
     /// `FileError` enum allocation layout.
@@ -6581,7 +6578,7 @@ struct FsReadTextShell {
 /// `__fs_write_text` emission (ADR-029, P5.11): the `Ok` variant
 /// is unit, so the shell carries no success payload offset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct FsWriteTextShell {
+struct FsWriteShell {
     /// `Result` enum allocation layout.
     result_layout: Layout,
     /// `FileError` enum allocation layout.
@@ -7186,35 +7183,33 @@ fn resolve_env_get_shell(mir: &MirModule, dest_ty: Type) -> Result<EnvGetShell, 
 /// `FileError` enum payload, and that enum's canonical variants
 /// must be unit with discriminants equal to their runtime tags.
 #[cfg(test)]
-fn resolve_fs_read_text_shell(
-    mir: &MirModule,
-    dest_ty: Type,
-) -> Result<FsReadTextShell, CodegenError> {
+fn resolve_fs_read_text_shell(mir: &MirModule, dest_ty: Type) -> Result<FsReadShell, CodegenError> {
     resolve_fs_read_shell(mir, dest_ty, Primitive::String)
 }
 fn resolve_fs_read_shell(
     mir: &MirModule,
     dest_ty: Type,
     payload: Primitive,
-) -> Result<FsReadTextShell, CodegenError> {
-    let result = mir_enum_for_type(mir, dest_ty, "`__fs_read_text` result")?;
-    let ok_variant = env_variant(result, "Ok", "`__fs_read_text` result")?;
-    let ok_field = env_single_payload(ok_variant, "`__fs_read_text` result")?;
+) -> Result<FsReadShell, CodegenError> {
+    let result = mir_enum_for_type(mir, dest_ty, "file read result")?;
+    let ok_variant = env_variant(result, "Ok", "file read result")?;
+    let ok_field = env_single_payload(ok_variant, "file read result")?;
     if ok_field.ty != Type::primitive(payload) {
         return Err(CodegenError::Unsupported(format!(
-            "`__fs_read_text` `Ok` payload type `{}` is not `string`",
-            ok_field.ty
+            "file read `Ok` payload type `{}` is not `{}`",
+            ok_field.ty,
+            Type::primitive(payload)
         )));
     }
-    let err_variant = env_variant(result, "Err", "`__fs_read_text` result")?;
-    let err_field = env_single_payload(err_variant, "`__fs_read_text` result")?;
-    let file_error = mir_enum_for_type(mir, err_field.ty, "`__fs_read_text` `Err` payload")?;
+    let err_variant = env_variant(result, "Err", "file read result")?;
+    let err_field = env_single_payload(err_variant, "file read result")?;
+    let file_error = mir_enum_for_type(mir, err_field.ty, "file read `Err` payload")?;
     check_tagged_unit_variants(
         file_error,
         &FILE_ERROR_VARIANTS_IN_TAG_ORDER,
-        "`__fs_read_text` error",
+        "file read error",
     )?;
-    Ok(FsReadTextShell {
+    Ok(FsReadShell {
         result_layout: result.layout,
         file_error_layout: file_error.layout,
         ok_discriminant: ok_variant.discriminant,
@@ -7230,10 +7225,7 @@ fn resolve_fs_read_shell(
 /// contributes no payload field), `Err` must carry exactly one
 /// `FileError` enum payload, and that enum's canonical variants
 /// must be unit with discriminants equal to their runtime tags.
-fn resolve_fs_write_text_shell(
-    mir: &MirModule,
-    dest_ty: Type,
-) -> Result<FsWriteTextShell, CodegenError> {
+fn resolve_fs_write_shell(mir: &MirModule, dest_ty: Type) -> Result<FsWriteShell, CodegenError> {
     let result = mir_enum_for_type(mir, dest_ty, "`__fs_write_text` result")?;
     let ok_variant = env_variant(result, "Ok", "`__fs_write_text` result")?;
     env_unit_variant(ok_variant, "`__fs_write_text` result")?;
@@ -7245,7 +7237,7 @@ fn resolve_fs_write_text_shell(
         &FILE_ERROR_VARIANTS_IN_TAG_ORDER,
         "`__fs_write_text` error",
     )?;
-    Ok(FsWriteTextShell {
+    Ok(FsWriteShell {
         result_layout: result.layout,
         file_error_layout: file_error.layout,
         ok_discriminant: ok_variant.discriminant,
@@ -8216,7 +8208,7 @@ mod tests {
     use super::{
         JsonResultShell, descriptor_bytes, is_heap_type, is_valid_foreign_symbol,
         resolve_env_args_shell, resolve_env_at_shell, resolve_env_get_shell,
-        resolve_foreign_result_shell, resolve_fs_read_text_shell, resolve_fs_write_text_shell,
+        resolve_foreign_result_shell, resolve_fs_read_text_shell, resolve_fs_write_shell,
         resolve_json_as_bool_shell, resolve_json_as_int_shell, resolve_json_as_string_shell,
         resolve_json_at_shell, resolve_json_error_shell, resolve_json_field_shell,
         resolve_json_parse_shell, resolve_process_close_stdin_shell, resolve_process_finish_shell,
@@ -9264,7 +9256,7 @@ mod tests {
         // equals its runtime tag.
         let file = SymbolId::from_index(61);
         let (module, dest_ty) = fs_result_module(Vec::new(), Type::Enum(file), None);
-        let shell = resolve_fs_write_text_shell(&module, dest_ty).expect("write shell resolves");
+        let shell = resolve_fs_write_shell(&module, dest_ty).expect("write shell resolves");
         assert_eq!(shell.result_layout, Layout { size: 16, align: 8 });
         assert_eq!(shell.file_error_layout, Layout { size: 8, align: 4 });
         assert_eq!(shell.ok_discriminant, 0);
@@ -9283,20 +9275,20 @@ mod tests {
         let file = SymbolId::from_index(61);
         let (module, _) = fs_result_module(Vec::new(), Type::Enum(file), None);
         for bad_dest in [Type::Arguments, Type::int()] {
-            let error = resolve_fs_write_text_shell(&module, bad_dest)
+            let error = resolve_fs_write_shell(&module, bad_dest)
                 .expect_err("non-enum destination must be rejected");
             assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
         }
         for ok_ty in [Type::void(), Type::primitive(Primitive::String)] {
             let (module, dest_ty) =
                 fs_result_module(vec![payload_field(ok_ty)], Type::Enum(file), None);
-            let error = resolve_fs_write_text_shell(&module, dest_ty)
+            let error = resolve_fs_write_shell(&module, dest_ty)
                 .expect_err("payload-carrying Ok must be rejected");
             assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
             assert!(error.to_string().contains("unit"), "{error}");
         }
         let (module, dest_ty) = fs_result_module(Vec::new(), Type::int(), None);
-        let error = resolve_fs_write_text_shell(&module, dest_ty)
+        let error = resolve_fs_write_shell(&module, dest_ty)
             .expect_err("non-enum Err payload must be rejected");
         assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
         assert!(error.to_string().contains("`Err` payload"), "{error}");
@@ -9305,14 +9297,14 @@ mod tests {
         missing_io.variants.retain(|variant| variant.name != "Io");
         let (module, dest_ty) = fs_result_module(Vec::new(), Type::Enum(file), Some(missing_io));
         let error =
-            resolve_fs_write_text_shell(&module, dest_ty).expect_err("missing Io must be rejected");
+            resolve_fs_write_shell(&module, dest_ty).expect_err("missing Io must be rejected");
         assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
         assert!(error.to_string().contains("Io"), "{error}");
 
         let mut retagged = file_error_enum(file);
         retagged.variants[0].discriminant = 9;
         let (module, dest_ty) = fs_result_module(Vec::new(), Type::Enum(file), Some(retagged));
-        let error = resolve_fs_write_text_shell(&module, dest_ty)
+        let error = resolve_fs_write_shell(&module, dest_ty)
             .expect_err("re-tagged InvalidPath must be rejected");
         assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
         assert!(error.to_string().contains("discriminant"), "{error}");
