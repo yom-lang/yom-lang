@@ -23,6 +23,8 @@ mod borrow_lifetimes;
 mod collections;
 mod conversions;
 mod env_calls;
+mod foreign;
+pub use foreign::FrameResult;
 mod iteration;
 mod nominal;
 mod observations;
@@ -59,6 +61,8 @@ pub use signatures::{SignatureFacts, SignatureRow};
 pub struct ForeignGrants {
     signatures: HashMap<crate::OperationId, ForeignSignature>,
     symbols: HashMap<crate::OperationId, String>,
+    frames: HashMap<crate::OperationId, FrameResult>,
+    target: Option<String>,
     invalid: bool,
     result_symbols: HashMap<Primitive, SymbolId>,
 }
@@ -72,6 +76,16 @@ pub enum ForeignSignature {
     Signed(SignedParams),
     /// Schema 3: one bounded, caller-owned output.
     Owned(OwnedSignature),
+    /// Schema 4: scalar or unit result with caller-owned frame.
+    Frame(FrameSignature),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameSignature {
+    params: [Primitive; 31],
+    len: usize,
+    result: Primitive,
+    detail: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,10 +142,41 @@ impl ForeignSignature {
         })
     }
 
+    /// Validate both source types and the expanded C ABI before granting.
+    pub fn frame(params: &[Primitive], result: Primitive, detail: u32) -> Option<Self> {
+        let scalar = |p| !matches!(p, Primitive::String | Primitive::Buffer | Primitive::Void
+            | Primitive::Int | Primitive::Float | Primitive::Usize);
+        if params.len() > 31 || detail > 65_536 || !(scalar(result) || result == Primitive::Void) {
+            return None;
+        }
+        let mut words = 1;
+        let mut slots = [Primitive::Void; 31];
+        for (i, &ty) in params.iter().enumerate() {
+            words += match ty {
+                Primitive::String | Primitive::Buffer => 2,
+                _ if scalar(ty) => 1,
+                _ => return None,
+            };
+            slots[i] = ty;
+        }
+        (words <= 32).then_some(Self::Frame(FrameSignature {
+            params: slots, len: params.len(), result, detail,
+        }))
+    }
+
+    /// Only schema 4 has an inline detail capacity, including zero.
+    pub fn detail_capacity(self) -> Option<u32> {
+        match self {
+            Self::Frame(frame) => Some(frame.detail),
+            _ => None,
+        }
+    }
+
     /// Exact type of the successful Result payload.
     pub fn result(self) -> Primitive {
         match self {
             Self::Owned(p) => p.result,
+            Self::Frame(p) => p.result,
             _ => Primitive::Int,
         }
     }
@@ -149,6 +194,7 @@ impl ForeignSignature {
         match self {
             Self::LegacyCount => &[Primitive::String],
             Self::Signed(p) => &p.params[..p.len],
+            Self::Frame(p) => &p.params[..p.len],
             Self::Owned(p) => &p.inputs.params[..p.inputs.len],
         }
     }
@@ -196,6 +242,13 @@ impl ForeignGrants {
         self
     }
 
+    /// Restrict linkage to the target checked at import.
+    pub fn with_target(mut self, target: &str) -> Self {
+        self.invalid |= self.target.as_deref().is_some_and(|old| old != target);
+        self.target = Some(target.to_owned());
+        self
+    }
+
     /// Whether this exact operation has a grant.
     pub fn allows(&self, id: crate::OperationId) -> bool {
         !self.invalid && self.signatures.contains_key(&id)
@@ -210,6 +263,7 @@ impl ForeignGrants {
 pub struct VerifiedMir {
     module: MirModule,
     foreign: ForeignGrants,
+    releases: Vec<Vec<(usize, usize, LocalId)>>,
 }
 
 impl VerifiedMir {
@@ -221,6 +275,17 @@ impl VerifiedMir {
     /// Exact linker name from the verified operation, never from source text.
     pub fn foreign_symbol(&self, id: crate::OperationId) -> Option<&str> {
         self.foreign.symbols.get(&id).map(String::as_str)
+    }
+
+    /// Descriptor target, when a native provider is involved.
+    pub fn foreign_target(&self) -> Option<&str> {
+        self.foreign.target.as_deref()
+    }
+
+    /// Scoped scratch releases in lowering order: (block, instruction gap,
+    /// call destination). The destination is only a key, never a pointer.
+    pub fn frame_releases(&self, body: usize) -> &[(usize, usize, LocalId)] {
+        self.releases.get(body).map_or(&[], Vec::as_slice)
     }
 
     /// Returns the verified MIR module.
@@ -420,6 +485,7 @@ pub fn verify_module_with_observation_facts(
         Ok(VerifiedMir {
             module: module.clone(),
             foreign: verifier.foreign_grants,
+            releases: signatures.releases.clone(),
         })
     } else {
         Err(verifier.diagnostics)
@@ -1739,7 +1805,11 @@ impl Verifier {
         }
         let dest_ty =
             dest.and_then(|local| function.locals.get(local.index()).map(|entry| entry.ty));
-        if !self.is_canonical_result(dest_ty, signature) {
+        if signature.detail_capacity().is_some() {
+            if !self.frame_result_matches(operation, dest_ty, signature.result()) {
+                self.error(span, "foreign call destination does not match package-local frame result");
+            }
+        } else if !self.is_canonical_result(dest_ty, signature) {
             self.error(
                 span,
                 format!(
@@ -4281,14 +4351,14 @@ impl Verifier {
                 ..
             } => {
                 let params = self.foreign_grants.signatures.get(target)?.params();
-                let mut types = [Type::int(); ForeignSignature::MAX_PARAMS];
+                let mut types = [Type::int(); 31];
                 for (ty, &param) in types.iter_mut().zip(params) {
                     *ty = Type::primitive(param);
                 }
                 Some(expected_borrows(
                     args,
                     &types[..params.len()],
-                    &[ParamMode::Read; ForeignSignature::MAX_PARAMS][..params.len()],
+                    &[ParamMode::Read; 31][..params.len()],
                 ))
             }
             InstructionKind::Call {

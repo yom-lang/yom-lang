@@ -476,7 +476,7 @@ mod tests {
         }
         let text = doc.to_string();
         read(&text).unwrap();
-        let padded = format!("{text:1048576}");
+        let padded = format!("{text:width$}", width = 1_048_576);
         read(&padded).unwrap();
         assert!(read(&format!("{padded} ")).unwrap_err().contains("1 MiB"));
         doc["exports"]["extra"] = Value::Null;

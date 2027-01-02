@@ -1741,6 +1741,33 @@ pub fn check_module_with_external_canonical(
     external: &HashMap<SymbolId, ExternalFunctionInfo>,
     materialize: &[(CanonicalType, SourceSpan)],
 ) -> TypeCheckResult {
+    check_module_with_native_results(module, resolution, external, materialize, &[])
+}
+
+/// A resolved schema 4 function with the defining declaration projected into
+/// this checker's symbol space. No compiler-global nominal is introduced.
+pub struct NativeFunctionInfo {
+    /// Import placeholder.
+    pub symbol: SymbolId,
+    /// Ordered read parameters.
+    pub inputs: Vec<(String, Primitive)>,
+    /// Scalar or void success.
+    pub success: Primitive,
+    /// Relocated NativeFailure declaration.
+    pub failure: SymbolId,
+    /// Descriptor diagnostic location.
+    pub span: SourceSpan,
+}
+
+/// Bind schema 4 error slots to checked declaration symbols in
+/// this resolution, not to globally named or exporter-local synthetic types.
+pub fn check_module_with_native_results(
+    module: &Module,
+    resolution: &Resolution,
+    external: &HashMap<SymbolId, ExternalFunctionInfo>,
+    materialize: &[(CanonicalType, SourceSpan)],
+    native: &[NativeFunctionInfo],
+) -> TypeCheckResult {
     let mut checker = TypeChecker::new(resolution);
     for (canonical, span) in materialize {
         let _ = checker.materialize_canonical(canonical, *span);
@@ -1760,6 +1787,17 @@ pub fn check_module_with_external_canonical(
                 return_type,
             },
         );
+    }
+    for function in native {
+        let return_type = checker.intern_result(
+            Type::Primitive(function.success), Type::Struct(function.failure), function.span,
+        );
+        checker.external_signatures.insert(function.symbol, FunctionSig {
+            params: function.inputs.iter().map(|(_, p)| Type::Primitive(*p)).collect(),
+            param_modes: vec![ParamMode::Read; function.inputs.len()],
+            param_names: function.inputs.iter().map(|(name, _)| name.clone()).collect(),
+            return_type,
+        });
     }
     let methods = module.generic_impl_methods();
     checker.check_module(module, &methods);

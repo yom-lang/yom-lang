@@ -105,6 +105,9 @@ pub struct SignatureFacts {
     locals: HashMap<SymbolId, Vec<(crate::LocalId, Type)>>,
     tests: Vec<Vec<(crate::LocalId, Type)>>,
     foreign_sites: Vec<Vec<ForeignSite>>,
+    pub(super) releases: Vec<Vec<(usize, usize, crate::LocalId)>>,
+    foreign_blocks: Vec<Option<Vec<crate::BasicBlock>>>,
+    operations: Option<super::ForeignGrants>,
     bound: bool,
     pub(super) invalid: bool,
 }
@@ -130,7 +133,15 @@ impl SignatureFacts {
         facts
     }
 
-    pub(crate) fn bind_foreign_sites(&mut self, sites: Vec<ForeignSite>) {
+    /// Record the independently prepared operations before MIR lowering.
+    pub fn bind_operations(&mut self, grants: super::ForeignGrants) {
+        self.invalid |= self.operations.replace(grants).is_some();
+    }
+
+    pub(crate) fn bind_foreign_sites(&mut self, sites: Vec<ForeignSite>,
+        releases: Vec<(usize, usize, crate::LocalId)>, blocks: &[crate::BasicBlock]) {
+        self.releases.push(releases);
+        self.foreign_blocks.push((!sites.is_empty()).then(|| blocks.to_vec()));
         self.foreign_sites.push(sites);
     }
 
@@ -148,6 +159,17 @@ impl SignatureFacts {
     }
 
     pub(super) fn verify(&self, module: &MirModule, verifier: &mut Verifier) {
+        if let Some(expected) = &self.operations {
+            let actual = &verifier.foreign_grants;
+            if expected.invalid || expected.frames != actual.frames || expected.target != actual.target
+                || expected.symbols != actual.symbols || expected.signatures != actual.signatures
+            {
+                verifier.error_spanless("foreign operation plan substitution");
+            }
+        }
+        if (!self.bound || self.operations.is_none()) && !verifier.foreign_grants.frames.is_empty() {
+            verifier.error_spanless("missing foreign operation cleanup bindings");
+        }
         if self.rows.is_empty() && !self.bound {
             return;
         }
@@ -158,7 +180,15 @@ impl SignatureFacts {
             if self.foreign_sites.len() != module.functions.len() + module.tests.len() {
                 verifier.error_spanless("foreign operation binding count mismatch");
             }
-            for (function, sites) in bodies.zip(&self.foreign_sites) {
+            for (body_index, (function, sites)) in bodies.zip(&self.foreign_sites).enumerate() {
+                // A cleanup gap must never be redirected by a candidate CFG,
+                // guard or ownership mutation. Compare against frozen lowering
+                // output only for bodies containing frame operations.
+                if sites.iter().any(|site| verifier.foreign_grants.frames.contains_key(&site.2))
+                    && self.foreign_blocks[body_index].as_deref() != Some(&function.blocks[..])
+                {
+                    verifier.error(function.span, "foreign scratch lifetime mismatch");
+                }
                 let mut expected = sites.iter();
                 for (block, body) in function.blocks.iter().enumerate() {
                     for (index, instruction) in body.instructions.iter().enumerate() {

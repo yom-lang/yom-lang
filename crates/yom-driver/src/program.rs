@@ -281,7 +281,13 @@ pub(crate) fn merge_project(inputs: &[ProjectInput<'_>]) -> MergedProject {
                 .resolution
                 .external_functions()
                 .iter()
-                .filter(|external| !registry.paths.contains_key(&external.module_path))
+                .filter(|external| {
+                    !registry.paths.contains_key(&external.module_path)
+                        || inputs.iter().any(|input| {
+                            matches!(input.owner, Some(ModuleIdentity::Native(_)))
+                                && input.path == external.module_path
+                        })
+                })
                 .map(|external| {
                     let mut external = external.clone();
                     external.symbol = remaps[index]

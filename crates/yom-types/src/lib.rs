@@ -27,7 +27,7 @@ pub use check::{
     ForSourceKind, FunctionInfo, INPUT_ERROR_VARIANTS, JSON_ERROR_VARIANTS, MethodInfo, OsEnum,
     ProtocolPrimitiveFunction, ProtocolPrimitiveOp, StructFieldInfo, StructInfo, TypeCheckResult,
     TypeInfo, check_module, check_module_with_external, check_module_with_external_canonical,
-    is_reserved_type_name,
+    NativeFunctionInfo, check_module_with_native_results, is_reserved_type_name,
 };
 pub use layout::{
     FieldLayout, HANDLE_LAYOUT, LayoutError, align_up, array_layout, array_slot_layout,

@@ -841,7 +841,7 @@ fn f08_equal_shape_grants_cannot_swap_call_sites() {
         (other, signature, "yni_a_v1_second".into()),
     ])
     .with_result_symbols(HashMap::from([(Primitive::Int, result)]));
-    let verify = |module| {
+    let verify = |module: &MirModule| {
         yom_mir::verify_module_with_signature_facts(
             module,
             None,

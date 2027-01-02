@@ -1370,6 +1370,72 @@ void yom_buffer_drop(YomBuffer *buffer) {
     yom_free(buffer);
 }
 
+/* ADR-048: the caller passes a private eight-byte cleanup slot, never a
+ * provider-controlled pointer. Access it by byte copy (no struct overlay).
+ * Width zero is unit; width 9 denotes the checked byte boolean. */
+void yom_frame_release(uint8_t *slot) {
+    uint8_t *frame = NULL;
+    memcpy(&frame, slot, sizeof(frame));
+    if (frame != NULL) {
+        yom_free(frame);
+        memset(slot, 0, sizeof(frame));
+    }
+}
+
+uint8_t *yom_frame_open(uint8_t *slot, uint64_t capacity, uint64_t width,
+                        int64_t line, int64_t column) {
+    if (capacity > 65536 || (width != 0 && width != 1 && width != 2 &&
+        width != 4 && width != 8 && width != 9)) yom_trap(5, line, column);
+    uint8_t *prior = NULL;
+    memcpy(&prior, slot, sizeof(prior));
+    if (prior != NULL) yom_trap(5, line, column);
+    uint64_t offset = (16 + capacity + 7) & ~UINT64_C(7);
+    uint8_t *frame = (uint8_t *)yom_alloc(offset + (width ? 8 : 0), 8, line, column);
+    frame[0] = frame[1] = UINT8_MAX;
+    memset(frame + 8, 0xff, 8);
+    if (width == 9) frame[offset] = UINT8_MAX;
+    memcpy(slot, &frame, sizeof(frame));
+    return frame;
+}
+
+/* -1 success (low natural-width bytes), 0 Transport, 1 Protocol, 2 Domain.
+ * The private output is not published until validation has finished. */
+int32_t yom_frame_check(uint8_t *slot, int32_t status, uint64_t capacity,
+                        uint64_t width, uint8_t *out, int64_t line, int64_t column) {
+    uint8_t *frame = NULL;
+    YomBuffer *detail = NULL;
+    uint64_t length = 0;
+    uint64_t offset = (16 + capacity + 7) & ~UINT64_C(7);
+    memcpy(&frame, slot, sizeof(frame));
+    memset(out, 0, 16);
+    if (status != 0) {
+        if (status < 1 || status > 3) goto protocol;
+        memcpy(out, &status, 4);
+        return 0;
+    }
+    if (frame[0] == 0) {
+        if (width == 9) {
+            if (frame[offset] > 1) goto protocol;
+            width = 1;
+        }
+        if (width) memcpy(out, frame + offset, (size_t)width);
+        return -1;
+    }
+    if (frame[0] != 1 || frame[1] > 1) goto protocol;
+    if (frame[1]) {
+        memcpy(&length, frame + 8, 8);
+        if (length > capacity) goto protocol;
+        detail = yom_copy_bytes(frame + 16, length, line, column);
+    }
+    memcpy(out, frame + 4, 4);
+    memcpy(out + 8, &detail, sizeof(detail));
+    return 2;
+protocol:
+    yom_buffer_drop(detail);
+    yom_frame_release(slot);
+    return 1;
+}
+
 YomBuffer *yom_buffer_clone(const YomBuffer *buffer, int64_t line,
                             int64_t column) {
     if (buffer == NULL) {

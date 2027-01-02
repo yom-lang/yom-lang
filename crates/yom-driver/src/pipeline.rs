@@ -1,5 +1,7 @@
 //! Compilation pipeline orchestration for the driver.
 
+mod native;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::fs;
@@ -431,17 +433,7 @@ fn public_exports(prepared: &PreparedModule) -> Vec<ModuleExport> {
         // Validated native exports: descriptor-local indices stay
         // unoffset (never merged bases) and spans are the descriptor
         // virtual symbol spans.
-        PreparedBody::Native(package) => package
-            .exports
-            .iter()
-            .enumerate()
-            .map(|(index, export)| ModuleExport {
-                name: export.name.clone(),
-                symbol: SymbolId::from_index(index),
-                span: export.symbol_span,
-                kind: ModuleExportKind::Function,
-            })
-            .collect(),
+        PreparedBody::Native(package) => native::exports(package),
         PreparedBody::Source { resolution, .. } => {
             let module = &prepared
                 .loaded
@@ -559,6 +551,10 @@ fn build_external_signatures(
                     module.loaded.dotted_path()
                 ))));
             };
+            if package.declarations.is_some() {
+                // Bound directly to G1 declaration symbols by native::check.
+                continue;
+            }
             let params = export.1.signature.params();
             external_signatures.insert(
                 external.symbol,
@@ -745,6 +741,7 @@ struct VerificationFacts<'a> {
     bases: &'a HashMap<crate::modules::ModuleIdentity, usize>,
     identities: crate::modules::MergedIdentities,
     observations: &'a yom_mir::ObservationFacts,
+    frames: Vec<(yom_hir::OperationId, yom_mir::FrameResult)>,
 }
 
 /// Shared final verification tail for both graph routes (separate
@@ -765,6 +762,7 @@ fn finish_verified_analysis(
         bases,
         identities,
         observations,
+        frames,
     } = facts;
     let merged_keys = identities.enum_keys;
     // Bind each validated native export signature to its trusted
@@ -781,6 +779,7 @@ fn finish_verified_analysis(
             continue;
         };
         for export in &package.exports {
+            if export.signature.detail_capacity().is_some() { continue; }
             let key = CanonicalType::Result(
                 Box::new(CanonicalType::Primitive(export.signature.result())),
                 Box::new(CanonicalType::Primitive(Primitive::Int)),
@@ -791,23 +790,7 @@ fn finish_verified_analysis(
         }
     }
     let env_grants = host_grants(prepared, bases, merged_keys);
-    let foreign_grants = yom_mir::ForeignGrants::operations(
-        prepared
-            .iter()
-            .filter_map(|module| match &module.body {
-                PreparedBody::Native(package) => Some(
-                    package
-                        .exports
-                        .iter()
-                        .map(|export| {
-                            (export.operation, export.signature, export.symbol.clone())
-                        }),
-                ),
-                PreparedBody::Source { .. } => None,
-            })
-            .flatten(),
-    )
-    .with_result_symbols(result_symbols);
+    let foreign_grants = native::grants(prepared, &frames).with_result_symbols(result_symbols);
     match yom_mir::verify_module_with_observation_facts(
         mir,
         env_grants.as_ref(),
@@ -984,7 +967,12 @@ pub(crate) fn analyze_graph_for_query(
     protected_paths: Vec<PathBuf>,
     query: Option<&mut Option<(Resolution, TypeInfo)>>,
 ) -> Analysis {
-    if modules.iter().any(needs_projection) {
+    // A source library importing a nominal native module must be checked
+    // with its defining declarations, just like a source nominal library.
+    let forwards_native = modules.iter().any(|m| matches!(&m.body,
+        crate::modules::LoadedBody::Native(p) if p.declarations.is_some()))
+        && modules.iter().any(|m| !m.bundled && m.parsed().is_some());
+    if forwards_native || modules.iter().any(needs_projection) {
         return analyze_merged_project_graph(sources, parsed, modules, protected_paths, query);
     }
     // Warning-severity diagnostics from an earlier stage (currently
@@ -1133,7 +1121,7 @@ pub(crate) fn analyze_graph_for_query(
     // Public exports of each imported module, by exporter-local symbol.
     let bindings = import_bindings(parsed, &prepared);
 
-    let resolved = resolve_module_with_imports(&parsed.module, &bindings);
+    let mut resolved = resolve_module_with_imports(&parsed.module, &bindings);
     if resolved.has_errors() {
         let mut diagnostics = warnings;
         diagnostics.extend(resolved.diagnostics);
@@ -1148,6 +1136,21 @@ pub(crate) fn analyze_graph_for_query(
     }
     warnings.extend(resolved.diagnostics);
 
+    let mut inputs = vec![crate::program::ProjectInput {
+        path: Vec::new(), owner: None, module: &parsed.module, resolution: &resolved.resolution,
+    }];
+    inputs.extend(prepared.iter().filter_map(native::declarations));
+    let projection = (inputs.len() > 1).then(|| crate::program::merge_project(&inputs));
+    let entry = if let Some(project) = &projection {
+        if !project.diagnostics.is_empty() {
+            return Analysis { sources, verified: None, protected_paths, native_inputs: Vec::new(),
+                diagnostics: project.diagnostics.clone(), internal: false };
+        }
+        resolved.resolution = project.resolution.clone();
+        &project.module
+    } else {
+        &parsed.module
+    };
     // Bind every external-function placeholder created for a qualified
     // use to the exporter's checked signature (for type checking) and,
     // after the entry module is checked, to its merged global symbol
@@ -1182,9 +1185,10 @@ pub(crate) fn analyze_graph_for_query(
         }
     };
 
-    let checked = check_module_with_external_canonical(
-        &parsed.module,
+    let checked = native::check(
+        entry,
         &resolved.resolution,
+        &prepared,
         &external_signatures,
         &materialize,
     );
@@ -1239,7 +1243,7 @@ pub(crate) fn analyze_graph_for_query(
     }
     let entry_foreign_targets = foreign_targets_for(&resolved.resolution, &prepared);
     let hir = match yom_hir::lower_module_with_foreign(
-        &parsed.module,
+        entry,
         &resolved.resolution,
         &checked.info,
         &entry_foreign_targets,
@@ -1322,6 +1326,9 @@ pub(crate) fn analyze_graph_for_query(
         }
     }
     let entry_enum_keys = canonical_enum_keys(&checked.info);
+    let origins = projection.as_ref().map(|p| p.origins.clone()).unwrap_or_else(|| {
+        crate::program::source_origins(entry, &resolved.resolution, 0)
+    });
     let (mut merged_hir, mut identities) = crate::modules::merge_hir_modules(
         hir,
         entry_total,
@@ -1330,7 +1337,7 @@ pub(crate) fn analyze_graph_for_query(
         &entry_enum_keys,
         crate::modules::CollectionBindings::checked(
             &checked.info,
-            &crate::program::source_origins(&parsed.module, &resolved.resolution, 0),
+            &origins,
         ),
     );
     if let Err(error) = yom_hir::monomorphize(&mut merged_hir) {
@@ -1350,6 +1357,8 @@ pub(crate) fn analyze_graph_for_query(
     // from the trusted monomorphized HIR before MIR lowering, so
     // verification checks them independently of candidate MIR.
     let observations = yom_mir::ObservationFacts::from_hir_module(&merged_hir);
+    let frames = native::frames(&prepared, &resolved.resolution, &checked.info);
+    identities.signatures.bind_operations(native::grants(&prepared, &frames));
     let mir = match lower_mir(&merged_hir, &identities.locals, &mut identities.signatures) {
         Ok(mir) => mir,
         Err(error) => {
@@ -1407,6 +1416,7 @@ pub(crate) fn analyze_graph_for_query(
             bases: &bases,
             identities,
             observations: &observations,
+            frames,
         },
         &mir,
     )
@@ -1571,6 +1581,7 @@ fn analyze_merged_project_graph(
             });
         }
     }
+    inputs.extend(prepared.iter().filter_map(native::declarations));
     let mut merged = crate::program::merge_project(&inputs);
     if !merged.diagnostics.is_empty() {
         let mut diagnostics = warnings;
@@ -1601,9 +1612,10 @@ fn analyze_merged_project_graph(
         }
     };
     let materialize = materialize_enums(&prepared);
-    let checked = check_module_with_external_canonical(
+    let checked = native::check(
         &merged.module,
         &merged.resolution,
+        &prepared,
         &external_signatures,
         &materialize,
     );
@@ -1778,6 +1790,8 @@ fn analyze_merged_project_graph(
     // from the trusted monomorphized HIR before MIR lowering, so
     // verification checks them independently of candidate MIR.
     let observations = yom_mir::ObservationFacts::from_hir_module(&merged_hir);
+    let frames = native::frames(&prepared, &merged.resolution, &checked.info);
+    identities.signatures.bind_operations(native::grants(&prepared, &frames));
     let mir = match lower_mir(&merged_hir, &identities.locals, &mut identities.signatures) {
         Ok(mir) => mir,
         Err(error) => {
@@ -1828,6 +1842,7 @@ fn analyze_merged_project_graph(
             bases: &bases,
             identities,
             observations: &observations,
+            frames,
         },
         &mir,
     )
@@ -3273,12 +3288,14 @@ mod driver_signed_grant_tail {
             artifact_file: PathBuf::from("lib/x.o"),
             artifact_sha256: crate::native::sha256_hex(b"abc"),
             plan_digest: None,
+            declarations: None,
             artifact_kind: crate::native::NativeArtifactKind::Object,
             system_libraries: Vec::new(),
             exports: vec![crate::native::NativeExport {
                 signature,
                 name: "count".to_owned(),
                 operation: export_id,
+                input_names: Vec::new(),
                 symbol: "yni_bytecount_v1_count".into(),
                 symbol_span: span(10, 32),
             }],
@@ -3345,6 +3362,7 @@ mod driver_signed_grant_tail {
                     signatures: Default::default(),
                 },
                 observations: &yom_mir::ObservationFacts::default(),
+                frames: Vec::new(),
             },
             &mir,
         )
@@ -3544,6 +3562,7 @@ mod driver_signed_grant_tail {
                     signatures,
                 },
                 observations: &yom_mir::ObservationFacts::default(),
+                frames: Vec::new(),
             },
             &valid_call_module(),
         );
