@@ -8,16 +8,15 @@ unrelated local edits, and never copy dirty files between workspaces.
 `dx/alpha5` is the unified development branch. [INT-03](native/INT-03.json)
 adopted `447d002` with Stage 7 at `f04f423` after independent review,
 server validation and [dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/53206971116).
-G1/D12 remains open. F05 observations and the private binary engine
-are accepted separately, not available in this compiler.
+[G1-01](native/G1-01.json) closed G1/D12 at `a4805779` after independent
+acceptance, server validation and [dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/53229915293).
+The compiler checks declaration and ordered generic identities, method
+signatures and declared local types. Source-project editor queries use
+compiler facts. Public field access, ownership and contract rules are unchanged.
 
-**Current work:** [G1-01](native/G1-01.json) is in independent review on
-`dx/g1-01`. Candidate `be72b071` passed server validation for declaration
-and generic identities, method and local verification, and source-project
-editor queries. [Dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/53227427188)
-passed. Independent acceptance is still required before integration.
-Preserve current public field access and all contract and ownership checks.
-No new native transport or F06 activation in this order.
+**Next:** Scope shared integration of the separately accepted F05 contract
+observations and private binary engine. Neither is available in this compiler.
+Public binary I/O and new native transport remain pending.
 
 **Coordination ledger:** Alpha and YNI share the separate checkout
 `../Yom-coordination` on `coordination/alpha5-yni` (locate with
@@ -179,13 +178,13 @@ record; declaration-key adoption from `ed065f7` passed its separate
 post-Stage-6 assessment (A5-012/YNI-017) in the integration review.
 [F05-04A](native/F05-04A.json) is included as isolated-acceptance
 metadata only (`2117f6f`): its compiler delta is not in this candidate
-and G1 still gates landing or shared availability. [EH-01](native/EH-01.json)
+and was gated on G1 at INT-03 acceptance. [EH-01](native/EH-01.json)
 comparison corrections accepted at `9476363` are included as
 [ERROR_HANDLING_COMPARISON.accepted.md](../docs/ERROR_HANDLING_COMPARISON.accepted.md);
 EH-02–04 remain unapproved, shorter error-handling syntax is deferred,
 and `match`/`?` are unchanged. `std.convert` (`to_int`/`try_u8`) is in
-the `447d002` baseline; broader G1/D12 coverage and the private binary
-runtime landing remain gated, and structured native returns still
+the `447d002` baseline; G1/D12 subsequently passed in G1-01. The private
+binary runtime has not landed, and structured native returns still
 require F06/F08 and an approved wire contract. `dx/alpha5` fast-forwarded
 to the reviewed merge unchanged. No P4 gate, release or F06
 implementation is approved by INT-03. Owner rules retained: remove

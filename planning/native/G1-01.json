@@ -1,5 +1,9 @@
 {
-  "id":"G1-01","phase":4,"required_phase_gate":"P3","owner":"Lead","status":"review","review_required":true,
+  "id":"G1-01","phase":4,"required_phase_gate":"P3","owner":"Lead","status":"completed","review_required":true,
+  "correction_ci":"Listed gh workflow dispatch on a4805779ed8045f736bc61d7487d5413ee614f89 passed https://github.com/yom-lang/yom-lang/actions/runs/53229915293: Windows 164840338939, Linux 164840339172, comparison 164846308149; Integrated main 164840341303 skipped.",
+  "decision":"G1/D12 accepted for the specified source graph, verification, provenance and query scope. Promote unchanged code to dx/alpha5. Supplemental order; no roadmap count, phase gate, native metadata or release change.",
+  "correction_review":"Same independent reviewer on a4805779ed8045f736bc61d7487d5413ee614f89: B1 resolved by merged JSON tests on both backends. F02 ACCEPT, F03 ACCEPT, F05 provenance ACCEPT, source queries ACCEPT, integrated ACCEPT. No blockers.",
+  "correction_validation":"Clean a4805779ed8045f736bc61d7487d5413ee614f89 on server: all listed cargo commands passed, including fmt, check, Clippy and build. Focused 16 passed; workspace (--no-fail-fast) 2271 passed, 2 ignored; release driver 147 passed, 1 ignored; release MIR 78 passed, 1 ignored.",
   "correction_focused":"Clean 80bfc170338a9a9b54955e5fa1b7f9423587e98f: listed g1_identity_ command 16 passed, cargo test --locked -p yom-driver --test project_modules --test project_traits --test native_packages 61 passed. Only this ledger changed for review.",
   "correction":"B1 3c00b87f: interpreter and native tests in pipeline.rs and project_modules.rs force the merged graph with public Input and std.json success/error. No production changes.",
   "initial_review":"be72b071: F03, F05 and source queries ACCEPT. F02 and integrated CHANGES_REQUESTED B1: missing merged source graph regression with a bundled sealed owner and canonical enum on both backends. Existing std.math and function-only dependencies do not cover the combination.",
