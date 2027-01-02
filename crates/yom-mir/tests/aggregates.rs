@@ -13,6 +13,11 @@ use yom_source::{SourceFile, SourceId};
 use yom_types::{ArrayElement, Type, TypeInfo};
 
 fn lower(source: &str) -> (MirModule, TypeInfo) {
+    let (module, info, _) = lower_bound(source);
+    (module, info)
+}
+
+fn lower_bound(source: &str) -> (MirModule, TypeInfo, SignatureFacts) {
     let file = SourceFile::new(SourceId::from_index(0), "test.yom", source);
     let lexed = yom_lexer::lex(&file);
     assert!(lexed.diagnostics.is_empty(), "{:?}", lexed.diagnostics);
@@ -30,7 +35,9 @@ fn lower(source: &str) -> (MirModule, TypeInfo) {
         yom_hir::lower_module(&parsed.module, &resolved.resolution, &checked.info).unwrap();
     let emitted = yom_hir::monomorphize(&mut hir).unwrap();
     assert_eq!(emitted, checked.info.generic_instances().len());
-    (yom_mir::lower_module(&hir).unwrap(), checked.info)
+    let mut facts = SignatureFacts::from_rows(SignatureRow::from_checked(&checked.info));
+    let module = yom_mir::lower_module_with_bindings(&hir, &checked.info.binding_types(), &mut facts).unwrap();
+    (module, checked.info, facts)
 }
 
 fn verify(module: &MirModule, facts: &AggregateFacts) -> Result<VerifiedMir, Vec<Diagnostic>> {
@@ -103,7 +110,151 @@ struct Holder:
     assert_eq!(x.ty, Type::Struct(a.symbol));
     x.ty = Type::Struct(b.symbol);
     verify_module(&module).expect("structural checks cannot distinguish the unused formal");
-    signed(&module, &facts).expect("baseline: ordinary methods lack checked signature rows");
+    assert_eq!(
+        signed(&module, &facts).unwrap_err(),
+        [signature_error(module.functions[0].symbol.unwrap())]
+    );
+}
+
+#[test]
+fn g1_identity_method_modes_targets_and_hook() {
+    let (module, info) = lower(
+        "struct A:
+    value: int
+struct B:
+    value: int
+struct Holder:
+    value: int
+    fn update(mut self, a: A, mut b: A, take c: A) -> int:
+        return 7
+resource Ticket:
+    id: int
+    fn close(mut self):
+        self.id = 0
+",
+    );
+    let facts = signatures(&module, &info);
+    assert!(info.function_signatures().is_empty());
+    assert_eq!(info.method_signatures().len(), 2);
+    let update = &module.functions[0];
+    let error = signature_error(update.symbol.unwrap());
+    for (index, mode) in [ParamMode::MutReceiver, ParamMode::Read, ParamMode::Mut, ParamMode::Take].into_iter().enumerate() {
+        let mut changed = module.clone();
+        let method = &mut changed.functions[0];
+        let local = &mut method.locals[method.params[index].index()];
+        assert_eq!(local.param_mode, mode);
+        local.ty = Type::Struct(module.structs[1].symbol);
+        verify_module(&changed).unwrap();
+        assert_eq!(signed(&changed, &facts).unwrap_err(), from_ref(&error));
+    }
+    let mut changed = module.clone();
+    changed.functions[0].return_type = Type::bool();
+    assert!(signed(&changed, &facts).unwrap_err().contains(&error));
+    for duplicate in [false, true] {
+        let mut changed = module.clone();
+        if duplicate {
+            changed.functions.push(update.clone());
+        } else {
+            changed.functions.remove(0);
+        }
+        assert!(signed(&changed, &facts).unwrap_err().contains(&error));
+    }
+}
+
+#[test]
+fn g1_identity_same_named_implementations_are_distinct() {
+    let (module, info) = lower(
+        "struct A:
+    value: int
+trait First:
+    fn read(self, n: int) -> int
+trait Second:
+    fn read(self, n: int) -> int
+impl First for A:
+    fn read(self, n: int) -> int:
+        return 1
+impl Second for A:
+    fn read(self, n: int) -> int:
+        return 2
+",
+    );
+    let facts = signatures(&module, &info);
+    assert_eq!(module.functions.len(), 2);
+    assert_ne!(module.functions[0].symbol, module.functions[1].symbol);
+    for i in 0..2 {
+        let mut changed = module.clone();
+        let f = &mut changed.functions[i];
+        f.locals[f.params[1].index()].ty = Type::bool();
+        let expected = signature_error(f.symbol.unwrap());
+        verify_module(&changed).unwrap();
+        assert_eq!(signed(&changed, &facts).unwrap_err(), [expected]);
+    }
+}
+
+#[test]
+fn g1_identity_phantom_order_and_coherent_local_substitution() {
+    use yom_mir::InstructionKind;
+    let (mut module, info, facts) = lower_bound(
+        "struct A:
+    value: int
+struct B:
+    value: int
+struct Tag[X, Y]:
+    n: int
+fn probe():
+    let first: Tag[A, B] = Tag { n: 1 }
+    let second: Tag[B, A] = Tag { n: 2 }
+    print(first.n + second.n)
+",
+    );
+    signed(&module, &facts).unwrap();
+    let a = module.structs[0].symbol;
+    let b = module.structs[1].symbol;
+    let ab = module.structs[2].symbol;
+    let ba = module.structs[3].symbol;
+    assert_ne!(ab, ba);
+    assert_eq!(module.structs[2].layout, module.structs[3].layout);
+    let (template, args) = info.application(ab).unwrap();
+    assert_eq!(args, &[Type::Struct(a), Type::Struct(b)]);
+    assert_eq!(info.application(ba), Some(&(*template, vec![Type::Struct(b), Type::Struct(a)])));
+    let origins = [(a, (0, 0)), (b, (0, 1)), (*template, (0, 2))].into_iter().collect();
+    let rows = AggregateRow::from_source(&info, &origins);
+    let aggregates = AggregateFacts::from_rows(rows.clone());
+    verify(&module, &aggregates).unwrap();
+    let mut conflict = rows.clone();
+    for row in &mut conflict {
+        row.remap(&|id| id, &|ty| {
+            *ty = match *ty {
+                Type::Struct(id) if id == a => Type::Struct(b),
+                Type::Struct(id) if id == b => Type::Struct(a),
+                other => other,
+            }
+        });
+    }
+    let invalid = AggregateFacts::from_rows(rows.into_iter().chain(conflict));
+    assert_eq!(verify(&module, &invalid).unwrap_err()[0].code, DiagnosticCode::INVALID_MIR);
+    let function = &mut module.functions[0];
+    for local in &mut function.locals {
+        if local.ty == Type::Struct(ab) {
+            local.ty = Type::Struct(ba);
+        }
+    }
+    for instruction in function.blocks.iter_mut().flat_map(|b| &mut b.instructions) {
+        match &mut instruction.kind {
+            InstructionKind::StructAlloc { struct_symbol, .. }
+            | InstructionKind::FieldStore { struct_symbol, .. }
+            | InstructionKind::FieldLoad { struct_symbol, .. } if *struct_symbol == ab => *struct_symbol = ba,
+            _ => {}
+        }
+    }
+    verify_module(&module).unwrap();
+    verify(&module, &aggregates).unwrap();
+    let errors = signed(&module, &facts).unwrap_err();
+    assert_eq!(errors, [invalid_local()]);
+}
+
+fn invalid_local() -> Diagnostic {
+    invalid("internal compiler error: invalid MIR: declared local identity mismatch")
 }
 
 #[test]

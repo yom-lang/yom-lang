@@ -11,6 +11,7 @@ use super::{MirFunction, MirModule, ParamMode, Verifier};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SignatureRow {
     symbol: SymbolId,
+    application: Option<(SymbolId, Vec<Type>)>,
     params: Vec<(Type, ParamMode)>,
     result: Type,
     invalid: bool,
@@ -20,9 +21,10 @@ impl SignatureRow {
     /// Project ordinary declarations first, then concrete targets in demand order.
     pub fn from_checked(info: &TypeInfo) -> Vec<Self> {
         let mut rows = Vec::new();
-        for (symbol, function) in info.function_signatures() {
+        for (symbol, function) in info.function_signatures().iter().chain(info.method_signatures()) {
             let mut row = Self {
                 symbol: *symbol,
+                application: None,
                 params: function
                     .params
                     .iter()
@@ -39,6 +41,7 @@ impl SignatureRow {
             // The checker already includes the receiver in the ordered formals.
             let mut row = Self {
                 symbol: instance.target,
+                application: Some((instance.template, instance.arguments.clone())),
                 params: instance
                     .params
                     .iter()
@@ -60,6 +63,12 @@ impl SignatureRow {
     /// Relocate the target and each signature slot into the merged graph.
     pub fn remap(&mut self, map: &dyn Fn(SymbolId) -> SymbolId, remap_type: &dyn Fn(&mut Type)) {
         self.symbol = map(self.symbol);
+        if let Some((template, arguments)) = &mut self.application {
+            *template = map(*template);
+            for ty in arguments {
+                remap_type(ty);
+            }
+        }
         for (ty, _) in &mut self.params {
             remap_type(ty);
         }
@@ -87,6 +96,9 @@ impl SignatureRow {
 #[derive(Clone, Debug, Default)]
 pub struct SignatureFacts {
     rows: Vec<SignatureRow>,
+    locals: HashMap<SymbolId, Vec<(crate::LocalId, Type)>>,
+    tests: Vec<Vec<(crate::LocalId, Type)>>,
+    bound: bool,
     pub(super) invalid: bool,
 }
 
@@ -95,11 +107,15 @@ impl SignatureFacts {
     pub fn from_rows(rows: impl IntoIterator<Item = SignatureRow>) -> Self {
         let mut facts = Self::default();
         let mut indices = HashMap::<SymbolId, usize>::new();
+        let mut instances = HashMap::new();
         for row in rows {
             facts.invalid |= row.invalid;
             if let Some(&index) = indices.get(&row.symbol) {
                 facts.invalid |= facts.rows[index] != row;
             } else {
+                if let Some(key) = &row.application {
+                    facts.invalid |= instances.insert(key.clone(), row.symbol).is_some();
+                }
                 indices.insert(row.symbol, facts.rows.len());
                 facts.rows.push(row);
             }
@@ -107,9 +123,38 @@ impl SignatureFacts {
         facts
     }
 
+    pub(crate) fn bind_locals(
+        &mut self,
+        owner: Option<SymbolId>,
+        bindings: Vec<(crate::LocalId, Type)>,
+    ) {
+        self.bound = true;
+        if let Some(symbol) = owner {
+            self.invalid |= self.locals.insert(symbol, bindings).is_some();
+        } else {
+            self.tests.push(bindings);
+        }
+    }
+
     pub(super) fn verify(&self, module: &MirModule, verifier: &mut Verifier) {
-        if self.rows.is_empty() {
+        if self.rows.is_empty() && !self.bound {
             return;
+        }
+        if self.bound {
+            let matches = |function: &MirFunction, bindings: &[(crate::LocalId, Type)]| {
+                bindings.iter().all(|(id, ty)| {
+                    function.locals.get(id.index()).is_some_and(|local| !local.is_param && local.ty == *ty)
+                })
+            };
+            if self.locals.len() != module.functions.len()
+                || self.tests.len() != module.tests.len()
+                || module.functions.iter().any(|f| {
+                    !f.symbol.and_then(|id| self.locals.get(&id)).is_some_and(|rows| matches(f, rows))
+                })
+                || module.tests.iter().zip(&self.tests).any(|(t, rows)| !matches(&t.function, rows))
+            {
+                verifier.error_spanless("declared local identity mismatch");
+            }
         }
         // Structural lookup can hide duplicates. None records multiple raw
         // definitions permanently, even if their headers are identical.

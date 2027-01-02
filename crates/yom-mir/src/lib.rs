@@ -23,7 +23,7 @@ pub use ir::{
     MirVariant, Operand, ParamMode, Terminator, TerminatorKind, TrapKind,
     is_valid_contract_detail_label,
 };
-pub use lower::lower_module;
+pub use lower::{lower_module, lower_module_with_bindings};
 pub use verify::{
     AggregateFacts, AggregateRow, CollectionFacts, EnvGrants, ForeignGrants, ForeignSignature,
     SignatureFacts, SignatureRow, VerifiedMir, verify_module, verify_module_with_aggregate_facts,

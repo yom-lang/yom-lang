@@ -13,6 +13,9 @@ use crate::{MirEnum, MirModule, MirStruct};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AggregateRow {
     origin: Origin,
+    definition: Option<(usize, usize)>,
+    application: Option<(SymbolId, Vec<Type>)>,
+    hook: Option<SymbolId>,
     symbol: SymbolId,
     // Synthesized Result display names are not declaration identities.
     name: Option<String>,
@@ -21,6 +24,7 @@ pub struct AggregateRow {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Origin {
+    MissingDefinition,
     Declaration,
     Result(Type, Type),
     ConversionError,
@@ -44,12 +48,18 @@ impl AggregateRow {
     pub fn from_checked(info: &TypeInfo) -> Vec<Self> {
         let structs = info.declared_structs().map(|s| Self {
             origin: Origin::Declaration,
+            definition: None,
+            application: None,
+            hook: None,
             symbol: s.symbol,
             name: Some(s.name.clone()),
             members: Members::Struct(s.fields.iter().map(|f| (f.name.clone(), f.ty)).collect()),
         });
         let enums = info.declared_enums().map(|e| Self {
             origin: Origin::Declaration,
+            definition: None,
+            application: None,
+            hook: None,
             symbol: e.symbol,
             name: Some(e.name.clone()),
             members: Members::Enum(
@@ -66,12 +76,46 @@ impl AggregateRow {
         structs.chain(enums).collect()
     }
 
+    /// Full source projection. Edges reference interned nodes; traversing the
+    /// expanded type tree would duplicate shared subgraphs and lose phantoms.
+    pub fn from_source(
+        info: &TypeInfo,
+        origins: &HashMap<SymbolId, (usize, usize)>,
+    ) -> Vec<Self> {
+        let structs = info.structs().iter().filter(|s| s.collection.is_none()).map(|s| Self {
+            origin: source_origin(info, origins, s.symbol, s.template),
+            definition: origins.get(&s.template.unwrap_or(s.symbol)).copied(),
+            application: info.application(s.symbol).cloned(),
+            hook: s.close_symbol,
+            symbol: s.symbol,
+            name: Some(s.name.clone()),
+            members: Members::Struct(s.fields.iter().map(|f| (f.name.clone(), f.ty)).collect()),
+        });
+        let enums = info.declared_enums().chain(info.enums().iter().filter(|e| e.template.is_some())).map(|e| Self {
+            origin: source_origin(info, origins, e.symbol, e.template),
+            definition: origins.get(&e.template.unwrap_or(e.symbol)).copied(),
+            application: info.application(e.symbol).cloned(),
+            hook: None,
+            symbol: e.symbol,
+            name: Some(if e.template.is_some() { format!("user.{}", e.name) } else { e.name.clone() }),
+            members: Members::Enum(e.variants.iter().map(|v| Variant {
+                name: v.name.clone(),
+                discriminant: v.discriminant,
+                payload: v.payload.iter().map(|f| f.ty).collect(),
+            }).collect()),
+        });
+        structs.chain(enums).collect()
+    }
+
     /// Bind the logical Result shell directly from checker provenance, not
     /// from lowered variants or their physical representation.
     pub fn from_results(info: &TypeInfo) -> Vec<Self> {
         info.result_bindings()
             .map(|(symbol, ok, err)| Self {
                 origin: Origin::Result(ok, err),
+                definition: None,
+                application: None,
+                hook: None,
                 symbol,
                 name: None,
                 members: Members::Enum(vec![
@@ -102,6 +146,9 @@ impl AggregateRow {
             .map(|e| Self {
                 symbol: e.symbol,
                 origin: Origin::ConversionError,
+                definition: None,
+                application: None,
+                hook: None,
                 name: Some("ConversionError".into()),
                 members: Members::Enum(vec![Variant {
                     name: "OutOfRange".into(),
@@ -116,6 +163,13 @@ impl AggregateRow {
     /// once per field, including references to types outside this projection.
     pub fn remap(&mut self, map: &dyn Fn(SymbolId) -> SymbolId, remap_type: &dyn Fn(&mut Type)) {
         self.symbol = map(self.symbol);
+        self.hook = self.hook.map(map);
+        if let Some((template, arguments)) = &mut self.application {
+            *template = map(*template);
+            for ty in arguments {
+                remap_type(ty);
+            }
+        }
         if let Origin::Result(ok, err) = &mut self.origin {
             remap_type(ok);
             remap_type(err);
@@ -141,7 +195,7 @@ impl AggregateRow {
             (Members::Struct(fields), Declaration::Struct(s)) => {
                 self.name.as_ref() == Some(&s.name)
                     && s.collection.is_none()
-                    && s.destruction_hook.is_none()
+                    && s.destruction_hook == self.hook
                     && fields
                         .iter()
                         .map(|(name, ty)| (name, *ty))
@@ -164,6 +218,21 @@ impl AggregateRow {
             }
             _ => false,
         }
+    }
+}
+
+fn source_origin(
+    info: &TypeInfo,
+    origins: &HashMap<SymbolId, (usize, usize)>,
+    symbol: SymbolId,
+    template: Option<SymbolId>,
+) -> Origin {
+    if origins.contains_key(&template.unwrap_or(symbol))
+        && info.application(symbol).map(|key| key.0) == template
+    {
+        Origin::Declaration
+    } else {
+        Origin::MissingDefinition
     }
 }
 
@@ -193,13 +262,23 @@ impl AggregateFacts {
     pub fn from_rows(rows: impl IntoIterator<Item = AggregateRow>) -> Self {
         let mut facts = Self::default();
         let mut indices = HashMap::<SymbolId, usize>::new();
+        let mut definitions = HashMap::new();
+        let mut instances = HashMap::new();
         for row in rows {
             if let Some(&index) = indices.get(&row.symbol) {
                 facts.invalid |= facts.rows[index] != row;
             } else {
                 indices.insert(row.symbol, facts.rows.len());
                 match row.origin {
-                    Origin::Declaration => {}
+                    Origin::MissingDefinition => facts.invalid = true,
+                    Origin::Declaration => {
+                        if let Some(key) = row.definition {
+                            let template = row.application.as_ref().map_or(row.symbol, |a| a.0);
+                            facts.invalid |= definitions.insert(key, template).is_some_and(|id| id != template);
+                            let args = row.application.as_ref().map(|a| a.1.clone());
+                            facts.invalid |= instances.insert((key, args), row.symbol).is_some();
+                        }
+                    }
                     Origin::ConversionError => {
                         facts.invalid |= facts.conversion_error.replace(row.symbol).is_some();
                     }

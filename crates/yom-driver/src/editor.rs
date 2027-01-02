@@ -12,6 +12,7 @@
 //! and from UTF-16.
 
 pub mod project;
+mod identity;
 
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
@@ -214,6 +215,7 @@ pub fn analyze_workspace(
     };
     let cursor = target_text.floor_char_boundary(cursor);
 
+    let mut checked = None;
     let raw_diagnostics = if !graph.load_diagnostics.is_empty() {
         graph.load_diagnostics
     } else {
@@ -224,7 +226,7 @@ pub fn analyze_workspace(
             protected_paths,
             ..
         } = graph;
-        crate::pipeline::analyze_graph(sources, &entry_parsed, modules, protected_paths).diagnostics
+        crate::pipeline::analyze_graph_for_query(sources, &entry_parsed, modules, protected_paths, Some(&mut checked)).diagnostics
     };
     let (diagnostics, related) =
         anchor_workspace_diagnostics(raw_diagnostics, target_id, &nodes, &edges);
@@ -236,12 +238,23 @@ pub fn analyze_workspace(
     let query = crate::pipeline::prepare_query_modules(inputs);
     let target_query = query.iter().find(|module| module.source_id == target_id)?;
     let resolution = &target_query.resolution;
-    let info = target_query.info.as_ref();
+    let info = checked.as_ref().map(|(_, info)| info);
+    let graph_resolution = checked.as_ref().map_or(resolution, |(graph, _)| graph);
 
-    let completions = completions_at(&target_text, cursor, &target_query.parsed, resolution);
+    let target_file = SourceFile::new(
+        target_id,
+        target_path.display().to_string(),
+        target_text.clone(),
+    );
+    let target_lexed = lex(&target_file);
+    let completions = identity::member_completions(&query, target_query, info, &target_lexed.tokens, cursor)
+        .unwrap_or_else(|| completions_at(&target_text, cursor, &target_query.parsed, resolution));
 
     let cursor_symbol = symbol_id_at_cursor(&target_query.parsed, resolution, info, cursor);
-    let (hover, definition, workspace_definition) = match cursor_symbol {
+    let projection = identity::projection(&query, target_query, graph_resolution, info, &target_lexed.tokens, cursor);
+    let (hover, definition, workspace_definition) = if let Some((label, path, text, range)) = projection {
+        (Some(label), (path == target_path).then(|| range.clone()), Some((path, text, range)))
+    } else { match cursor_symbol {
         Some(symbol_id) if resolution.external_function(symbol_id).is_some() => (
             exporter_signature(&query, resolution, symbol_id, true)
                 .map(|signature| signature.label),
@@ -261,16 +274,11 @@ pub fn analyze_workspace(
                 .map(|range| (target_path.clone(), target_text.clone(), range));
             (hover, definition, workspace_definition)
         }
-    };
+    }};
 
-    let target_file = SourceFile::new(
-        target_id,
-        target_path.display().to_string(),
-        target_text.clone(),
-    );
-    let target_lexed = lex(&target_file);
     let external_signature =
-        |placeholder: SymbolId| exporter_signature(&query, resolution, placeholder, false);
+        |placeholder: SymbolId| exporter_signature(&query, resolution, placeholder, false)
+            .or_else(|| identity::method_signature(&query, graph_resolution, placeholder, false));
     let signature = signature_at_cursor(
         &target_text,
         &target_lexed.tokens,
@@ -674,11 +682,14 @@ fn render_type(ty: Type, resolution: &Resolution, info: &TypeInfo) -> String {
         | Type::Child
         | Type::JsonValue
         | Type::Error => ty.name(),
-        Type::Struct(symbol) | Type::Enum(symbol) => resolution
-            .symbols()
-            .get(symbol)
-            .map(|symbol| symbol.name.clone())
-            .unwrap_or_else(|| ty.name()),
+        Type::Struct(symbol) | Type::Enum(symbol) => {
+            let name = match ty {
+                Type::Struct(_) => info.struct_by_symbol(symbol).map(|s| &s.name),
+                _ => info.enum_by_symbol(symbol).map(|e| &e.name),
+            };
+            name.or_else(|| resolution.symbols().get(symbol).map(|s| &s.name))
+                .cloned().unwrap_or_else(|| ty.name())
+        }
         Type::Array { element, length } => {
             format!(
                 "[{}; {length}]",
@@ -704,7 +715,7 @@ fn declared_signature(
             .structs
             .iter()
             .flat_map(|structure| structure.methods.iter()),
-    ) {
+    ).chain(parsed.module.impls.iter().flat_map(|implementation| implementation.methods.iter())) {
         if function.name.span != decl_span {
             continue;
         }
@@ -889,10 +900,9 @@ fn signature_at_cursor(
         }
         symbol_id?
     };
-    let symbol = resolution.symbols().get(symbol_id)?;
     let mut signature = match external_signature(symbol_id) {
         Some(signature) => signature,
-        None => signature_for_symbol(symbol, text, parsed)?,
+        None => signature_for_symbol(resolution.symbols().get(symbol_id)?, text, parsed)?,
     };
     signature.active = if signature.parameters.is_empty() {
         0

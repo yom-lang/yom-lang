@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use yom_codegen::EntryPoint;
 use yom_diagnostics::{Diagnostic, DiagnosticCode, Severity};
 use yom_lexer::lex;
-use yom_mir::{VerifiedMir, lower_module as lower_mir};
+use yom_mir::{VerifiedMir, lower_module_with_bindings as lower_mir};
 use yom_ownership::{validate_module as validate_ownership, validate_result_handling};
 use yom_parser::{ParseResult, parse};
 use yom_resolve::{
@@ -270,11 +270,7 @@ pub(crate) struct QueryModuleInput {
     pub parsed: ParseResult,
 }
 
-/// Resilient query facts for one captured module: its resolution
-/// even on error (so declarations survive for hover/definition),
-/// and checked type info only when its parse and resolution were
-/// clean and every external signature was available -- exactly the
-/// gate the single-buffer editor analysis applies.
+/// File-local scopes and public exports survive incomplete source graphs.
 pub(crate) struct QueryModule {
     pub source_id: SourceId,
     pub path: Vec<String>,
@@ -282,16 +278,11 @@ pub(crate) struct QueryModule {
     pub text: String,
     pub parsed: ParseResult,
     pub resolution: Resolution,
-    pub info: Option<TypeInfo>,
+    pub exports: Vec<ModuleExport>,
 }
 
-/// Prepares query facts for a captured graph in dependency-first
-/// order, reusing the pipeline's own import bindings, external
-/// signature building and enum materialization. Unlike
-/// `analyze_graph` this never stops at the first failing module:
-/// a broken dependency keeps its resilient resolution so the
-/// importer's facts can still attribute the exporter's declared
-/// signature, while its missing type info simply yields no facts.
+/// Preserve per-file scopes and external placeholders for resilient navigation.
+/// Types come only from the actual compiler check, never a second local checker.
 pub(crate) fn prepare_query_modules(inputs: Vec<QueryModuleInput>) -> Vec<QueryModule> {
     let mut prepared: Vec<PreparedModule> = Vec::with_capacity(inputs.len());
     let mut outputs: Vec<QueryModule> = Vec::with_capacity(inputs.len());
@@ -318,30 +309,6 @@ pub(crate) fn prepare_query_modules(inputs: Vec<QueryModuleInput>) -> Vec<QueryM
         } else {
             resolve_module_with_imports(&parsed.module, &bindings)
         };
-        let info = if parsed.has_errors() || resolved.has_errors() {
-            None
-        } else {
-            match build_external_signatures(&resolved.resolution, &prepared) {
-                Ok(external_signatures) => {
-                    let materialize = materialize_enums(&prepared);
-                    let checked =
-                        if bundled || (external_signatures.is_empty() && materialize.is_empty()) {
-                            check_module(&parsed.module, &resolved.resolution)
-                        } else {
-                            check_module_with_external_canonical(
-                                &parsed.module,
-                                &resolved.resolution,
-                                &external_signatures,
-                                &materialize,
-                            )
-                        };
-                    Some(checked.info)
-                }
-                Err(_) => None,
-            }
-        };
-        let enum_keys: HashMap<SymbolId, CanonicalType> =
-            info.as_ref().map(canonical_enum_keys).unwrap_or_default();
         let loaded = crate::modules::LoadedModule {
             path: path.clone(),
             identity: identity.clone(),
@@ -353,23 +320,24 @@ pub(crate) fn prepare_query_modules(inputs: Vec<QueryModuleInput>) -> Vec<QueryM
             trusted_ops,
             bundled,
         };
+        let module = PreparedModule {
+            loaded,
+            body: PreparedBody::Source {
+                resolution: resolved.resolution.clone(),
+                info: TypeInfo::default(),
+                enum_keys: HashMap::new(),
+            },
+        };
         outputs.push(QueryModule {
             source_id,
             path,
             canonical_path,
             text,
             parsed,
-            resolution: resolved.resolution.clone(),
-            info: info.clone(),
+            resolution: resolved.resolution,
+            exports: public_exports(&module),
         });
-        prepared.push(PreparedModule {
-            loaded,
-            body: PreparedBody::Source {
-                resolution: resolved.resolution,
-                info: info.unwrap_or_default(),
-                enum_keys,
-            },
-        });
+        prepared.push(module);
     }
     outputs
 }
@@ -972,6 +940,18 @@ pub(crate) fn analyze_graph(
     modules: Vec<crate::modules::LoadedModule>,
     protected_paths: Vec<PathBuf>,
 ) -> Analysis {
+    analyze_graph_for_query(sources, parsed, modules, protected_paths, None)
+}
+
+/// Entry symbols occupy the first range in either route. Keep the full
+/// resolution for checked targets outside that range, not for lexical scope.
+pub(crate) fn analyze_graph_for_query(
+    sources: SourceMap,
+    parsed: &ParseResult,
+    modules: Vec<crate::modules::LoadedModule>,
+    protected_paths: Vec<PathBuf>,
+    query: Option<&mut Option<(Resolution, TypeInfo)>>,
+) -> Analysis {
     if modules.iter().any(|module| {
         // Only non-bundled source dependencies declaring Alpha user
         // items trigger the merged route; native bodies have no parsed
@@ -981,7 +961,7 @@ pub(crate) fn analyze_graph(
                 .parsed()
                 .is_some_and(|parsed| module_declares_user_items(&parsed.module))
     }) {
-        return analyze_merged_project_graph(sources, parsed, modules, protected_paths);
+        return analyze_merged_project_graph(sources, parsed, modules, protected_paths, query);
     }
     // Warning-severity diagnostics from an earlier stage (currently
     // the resolver's `W2001` shadow warnings) must not stop the
@@ -1189,6 +1169,9 @@ pub(crate) fn analyze_graph(
         &external_signatures,
         &materialize,
     );
+    if let Some(query) = query {
+        *query = Some((resolved.resolution.clone(), checked.info.clone()));
+    }
     if checked.has_errors() {
         let mut diagnostics = warnings;
         diagnostics.extend(checked.diagnostics);
@@ -1295,7 +1278,7 @@ pub(crate) fn analyze_graph(
                 hir,
                 symbol_count: resolution.symbols().len() + info.synthetic_symbol_count(),
                 enum_keys: enum_keys.clone(),
-                bindings: crate::modules::CollectionBindings::checked(info),
+                bindings: crate::modules::CollectionBindings::checked(info, &crate::program::source_origins(&parsed_module.module, resolution, bundled_hirs.len() + 1)),
                 external_targets: module_external_targets,
             }),
             Err(error) => {
@@ -1313,13 +1296,13 @@ pub(crate) fn analyze_graph(
         }
     }
     let entry_enum_keys = canonical_enum_keys(&checked.info);
-    let (mut merged_hir, identities) = crate::modules::merge_hir_modules(
+    let (mut merged_hir, mut identities) = crate::modules::merge_hir_modules(
         hir,
         entry_total,
         &external_targets,
         bundled_hirs,
         &entry_enum_keys,
-        crate::modules::CollectionBindings::checked(&checked.info),
+        crate::modules::CollectionBindings::checked(&checked.info, &crate::program::source_origins(&parsed.module, &resolved.resolution, 0)),
     );
     if let Err(error) = yom_hir::monomorphize(&mut merged_hir) {
         let internal = error.code == DiagnosticCode::INTERNAL_ERROR;
@@ -1334,7 +1317,7 @@ pub(crate) fn analyze_graph(
             internal,
         };
     }
-    let mir = match lower_mir(&merged_hir) {
+    let mir = match lower_mir(&merged_hir, &identities.locals, &mut identities.signatures) {
         Ok(mir) => mir,
         Err(error) => {
             let mut diagnostics = warnings;
@@ -1400,6 +1383,7 @@ fn analyze_merged_project_graph(
     entry_parsed: &ParseResult,
     modules: Vec<crate::modules::LoadedModule>,
     protected_paths: Vec<PathBuf>,
+    query: Option<&mut Option<(Resolution, TypeInfo)>>,
 ) -> Analysis {
     let mut warnings: Vec<Diagnostic> = Vec::new();
     let mut prepared: Vec<PreparedModule> = Vec::with_capacity(modules.len());
@@ -1607,6 +1591,9 @@ fn analyze_merged_project_graph(
         &external_signatures,
         &materialize,
     );
+    if let Some(query) = query {
+        *query = Some((merged.resolution.clone(), checked.info.clone()));
+    }
     if checked.has_errors() {
         let mut diagnostics = warnings;
         diagnostics.extend(checked.diagnostics);
@@ -1714,7 +1701,7 @@ fn analyze_merged_project_graph(
                 hir,
                 symbol_count: resolution.symbols().len() + info.synthetic_symbol_count(),
                 enum_keys: enum_keys.clone(),
-                bindings: crate::modules::CollectionBindings::checked(info),
+                bindings: crate::modules::CollectionBindings::checked(info, &crate::program::source_origins(&parsed_module.module, resolution, inputs.len() + bundled_hirs.len())),
                 external_targets: module_external_targets,
             }),
             Err(error) => {
@@ -1732,13 +1719,13 @@ fn analyze_merged_project_graph(
         }
     }
     let entry_enum_keys = canonical_enum_keys(&checked.info);
-    let (mut merged_hir, identities) = crate::modules::merge_hir_modules(
+    let (mut merged_hir, mut identities) = crate::modules::merge_hir_modules(
         hir,
         entry_total,
         &external_targets,
         bundled_hirs,
         &entry_enum_keys,
-        crate::modules::CollectionBindings::checked(&checked.info),
+        crate::modules::CollectionBindings::checked(&checked.info, &merged.origins),
     );
     if let Err(error) = yom_hir::monomorphize(&mut merged_hir) {
         let internal = error.code == DiagnosticCode::INTERNAL_ERROR;
@@ -1753,7 +1740,7 @@ fn analyze_merged_project_graph(
             internal,
         };
     }
-    let mir = match lower_mir(&merged_hir) {
+    let mir = match lower_mir(&merged_hir, &identities.locals, &mut identities.signatures) {
         Ok(mir) => mir,
         Err(error) => {
             let mut diagnostics = warnings;
@@ -2524,6 +2511,68 @@ mod collection_project_tests {
     }
 
     #[test]
+    fn g1_identity_imported_invariant_span() {
+        let root = std::env::temp_dir().join(format!("yom-g1-invariant-{}", std::process::id()));
+        for name in ["app", "model"] {
+            fs::create_dir_all(root.join(name)).unwrap();
+            let deps = if name == "app" { "[dependencies]\nmodel = { path = \"../model\" }\n" } else { "" };
+            fs::write(root.join(name).join("yom.toml"), format!("schema_version = 1\n[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nentry = \"main.yom\"\n{deps}")).unwrap();
+        }
+        let exporter = "# model\npub struct Size:\n    width: int\n    invariant self.width > 0\n";
+        fs::write(root.join("model/main.yom"), exporter).unwrap();
+        let app = root.join("app/main.yom");
+        fs::write(&app, "import model\nfn main():\n    let value = model.Size { width: 0 }\n    print(value.width)\n").unwrap();
+        let analysis = analyze_path(&app);
+        fs::remove_dir_all(root).unwrap();
+        assert!(analysis.diagnostics.is_empty(), "{:?}", analysis.diagnostics);
+        let result = Interpreter::new().run_main(&analysis.verified.unwrap());
+        let ExecutionOutcome::Trapped { kind: yom_mir::TrapKind::InvariantFailed, span: Some(span) } = result.outcome else {
+            panic!("expected invariant failure");
+        };
+        let file = analysis.sources.file(span.file()).unwrap();
+        assert_eq!(file.text(), exporter);
+        assert_eq!(&file.text()[span.start()..span.end()], "invariant self.width > 0");
+    }
+
+    #[test]
+    fn g1_identity_guarded_owner_cleanup_on_all_normal_exits() {
+        let library = "pub struct Size:
+    width: int
+resource Ticket:
+    id: int
+    fn close(mut self):
+        print(self.id)
+fn choose(ok: bool) -> Result[int, int]:
+    if ok:
+        return Result.Ok(7)
+    return Result.Err(8)
+pub fn run(n: int) -> Result[int, int]:
+    ensures Result.Ok: true
+    ensures Result.Err: true
+    with ticket = Ticket { id: n }:
+        if n == 1:
+            return Result.Err(9)
+        let value = choose(n == 2)?
+        return Result.Ok(value)
+";
+        let source = "import lists
+fn show(n: int):
+    match lists.run(n):
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(code):
+            print(code)
+fn main():
+    show(1)
+    show(2)
+    show(3)
+    let ignored = lists.run(4)
+    discard_result(ignored)
+";
+        run_project("g1-cleanup", Some(library), source, "1\n9\n2\n7\n3\n8\n4\n");
+    }
+
+    #[test]
     fn direct_signature_file_error_projects() {
         let helper = "pub fn number() -> Result[int, FileError]:\n    return Result.Ok(3)\n";
         let main = "fn main():
@@ -3203,6 +3252,7 @@ mod driver_signed_grant_tail {
             &prepared,
             &HashMap::new(),
             crate::modules::MergedIdentities {
+                locals: Default::default(),
                 enum_keys: merged_keys,
                 collections: Default::default(),
                 aggregates: Default::default(),
@@ -3398,6 +3448,7 @@ mod driver_signed_grant_tail {
             &[synthetic_prepared(package)],
             &HashMap::new(),
             crate::modules::MergedIdentities {
+                locals: Default::default(),
                 enum_keys: trusted_result_keys(RESULT_SYMBOL),
                 collections,
                 aggregates,

@@ -30,6 +30,8 @@ pub(crate) struct ProjectInput<'a> {
 
 /// One checked-candidate merged project module.
 pub(crate) struct MergedProject {
+    /// Definition symbol -> interned package/module and declaration ordinal.
+    pub origins: HashMap<SymbolId, (usize, usize)>,
     /// All declarations with canonical internal names and rewritten references.
     pub module: Module,
     /// Whole-program resolution with per-module local symbol ranges.
@@ -47,6 +49,7 @@ struct DeclarationKey {
 }
 
 struct Declaration {
+    symbol: Option<SymbolId>,
     canonical: String,
     is_type: bool,
     exported_symbol: Option<SymbolId>,
@@ -61,6 +64,7 @@ struct ModuleDeclarations {
 
 #[derive(Default)]
 struct Registry<'a> {
+    origins: HashMap<SymbolId, (usize, usize)>,
     owners: HashMap<Option<&'a ProjectIdentity>, usize>,
     paths: HashMap<Vec<String>, usize>,
     modules: Vec<ModuleDeclarations>,
@@ -105,12 +109,16 @@ impl<'a> Registry<'a> {
                 Some(prefix) => format!("{prefix}.{name}"),
                 None => name.clone(),
             };
-            let exported_symbol = items
+            let defining_symbol = items
                 .symbols
                 .get(&ident.span)
-                .filter(|_| public)
                 .map(|symbol| SymbolId::from_index(base + symbol.index()));
+            if let Some(symbol) = defining_symbol {
+                self.origins.insert(symbol, (module, ordinal));
+            }
+            let exported_symbol = defining_symbol.filter(|_| public);
             items.declarations.push(Declaration {
+                symbol: defining_symbol,
                 canonical,
                 is_type,
                 exported_symbol,
@@ -129,6 +137,21 @@ impl<'a> Registry<'a> {
         let declaration = self.lookup(*self.paths.get(path)?, name)?;
         Some((&declaration.canonical, declaration.exported_symbol?))
     }
+}
+
+/// Single-checker graphs use the same ordinal allocation as a merged project.
+/// The caller reserves a distinct owner slot for each resolved module.
+pub(crate) fn source_origins(
+    module: &Module,
+    resolution: &Resolution,
+    owner: usize,
+) -> HashMap<SymbolId, (usize, usize)> {
+    let mut registry = Registry::default();
+    registry.reserve(&ProjectInput { path: Vec::new(), owner: None, module, resolution }, 0);
+    for key in registry.origins.values_mut() {
+        key.0 = owner;
+    }
+    registry.origins
 }
 
 pub(crate) fn merge_project(inputs: &[ProjectInput<'_>]) -> MergedProject {
@@ -269,6 +292,7 @@ pub(crate) fn merge_project(inputs: &[ProjectInput<'_>]) -> MergedProject {
         .collect();
     let resolution = Resolution::merge_parts(&parts, &extra_names);
     MergedProject {
+        origins: registry.origins,
         module: merged_module,
         resolution,
         entry_test_count,
@@ -432,18 +456,24 @@ impl Canonicalizer<'_> {
         module.symbols.get(&span).copied()
     }
 
-    fn local_type(&self, ident: &mut Ident) {
+    fn local_type(&mut self, ident: &mut Ident) {
         if let Some(item) = self.registry.lookup(self.handle, &ident.name)
             && item.is_type
         {
             ident.name.clone_from(&item.canonical);
+            if let Some(symbol) = item.symbol {
+                self.extra_names.push(ResolvedName { span: ident.span, symbol });
+            }
         }
     }
 
-    fn qualified_type(&self, qualifier: &str, ident: &mut Ident) {
+    fn qualified_type(&mut self, qualifier: &str, ident: &mut Ident) {
         let path = self.imports.get(qualifier).map_or(&[][..], Vec::as_slice);
         ident.name = match self.registry.export(path, &ident.name) {
-            Some((canonical, _)) => canonical.to_owned(),
+            Some((canonical, symbol)) => {
+                self.extra_names.push(ResolvedName { span: ident.span, symbol });
+                canonical.to_owned()
+            }
             None => format!("{}.{}", path.join("."), ident.name),
         };
     }

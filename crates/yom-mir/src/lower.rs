@@ -26,6 +26,16 @@ use crate::ir::{
 /// Lowers a typed HIR module into MIR functions, methods, tests and struct
 /// layout metadata.
 pub fn lower_module(module: &HirModule) -> Result<MirModule, Box<Diagnostic>> {
+    lower_module_with_bindings(module, &HashMap::new(), &mut crate::SignatureFacts::default())
+}
+
+/// Bind source declarations to allocated slots while lowering. The caller
+/// retains the checker table and the resulting facts outside candidate MIR.
+pub fn lower_module_with_bindings(
+    module: &HirModule,
+    types: &HashMap<SymbolId, Type>,
+    facts: &mut crate::SignatureFacts,
+) -> Result<MirModule, Box<Diagnostic>> {
     if !module.instances.is_empty() {
         return Err(Box::new(
             Diagnostic::error(
@@ -129,11 +139,11 @@ pub fn lower_module(module: &HirModule) -> Result<MirModule, Box<Diagnostic>> {
     }
     let mut functions = Vec::with_capacity(module.functions.len());
     for function in &module.functions {
-        functions.push(lower_function(module, function)?);
+        functions.push(lower_function(module, function, types, facts)?);
     }
     let mut tests = Vec::with_capacity(module.tests.len());
     for (index, test) in module.tests.iter().enumerate() {
-        tests.push(lower_test(module, index, test)?);
+        tests.push(lower_test(module, index, test, types, facts)?);
     }
     Ok(MirModule {
         structs,
@@ -156,6 +166,8 @@ fn internal_layout_diagnostic(span: SourceSpan, message: String) -> Box<Diagnost
 fn lower_function(
     module: &HirModule,
     function: &HirFunction,
+    types: &HashMap<SymbolId, Type>,
+    facts: &mut crate::SignatureFacts,
 ) -> Result<MirFunction, Box<Diagnostic>> {
     let requires: Vec<HirContractClause> = function
         .contracts
@@ -325,6 +337,7 @@ fn lower_function(
     if lowerer.exit_entry.is_none() {
         lowerer.emit_take_drops(function.span);
     }
+    lowerer.bind_declarations(Some(function.symbol), types, facts);
     let lowered = lowerer.finish()?;
     Ok(MirFunction {
         symbol: Some(function.symbol),
@@ -343,9 +356,12 @@ fn lower_test(
     module: &HirModule,
     index: usize,
     test: &HirTest,
+    types: &HashMap<SymbolId, Type>,
+    facts: &mut crate::SignatureFacts,
 ) -> Result<MirTest, Box<Diagnostic>> {
     let mut lowerer = FunctionLowerer::new(module, Type::void(), test.span, Vec::new(), None);
     lowerer.lower_block(&test.body)?;
+    lowerer.bind_declarations(None, types, facts);
     let lowered = lowerer.finish()?;
     let function = MirFunction {
         symbol: None,
@@ -533,6 +549,7 @@ impl LocalFlags {
 
 struct FunctionLowerer<'a> {
     module: &'a HirModule,
+    declarations: Vec<(SymbolId, LocalId)>,
     locals: Vec<MirLocal>,
     blocks: Vec<OpenBlock>,
     current: usize,
@@ -577,6 +594,7 @@ impl<'a> FunctionLowerer<'a> {
     ) -> Self {
         Self {
             module,
+            declarations: Vec::new(),
             locals: Vec::new(),
             blocks: vec![OpenBlock::new(entry_span, Vec::new())],
             current: 0,
@@ -609,6 +627,19 @@ impl<'a> FunctionLowerer<'a> {
             )
             .with_span(span),
         )
+    }
+
+    fn bind_declarations(
+        &mut self,
+        owner: Option<SymbolId>,
+        types: &HashMap<SymbolId, Type>,
+        facts: &mut crate::SignatureFacts,
+    ) {
+        let rows = self.declarations.drain(..).map(|(symbol, slot)| {
+            // Missing checker facts cannot be repaired by the candidate type.
+            (slot, types.get(&symbol).copied().unwrap_or(Type::Error))
+        }).collect();
+        facts.bind_locals(owner, rows);
     }
 
     fn add_local(
@@ -1780,6 +1811,7 @@ impl<'a> FunctionLowerer<'a> {
                 let local =
                     self.add_local(*ty, name, Some(statement.span), LocalFlags::local(*mutable));
                 self.symbols.insert(*symbol, local);
+                self.declarations.push((*symbol, local));
                 if let Some(scope) = self.scopes.last_mut()
                     && needs_drop_type(*ty)
                 {
@@ -1985,6 +2017,7 @@ impl<'a> FunctionLowerer<'a> {
                 let local =
                     self.add_local(*ty, name, Some(statement.span), LocalFlags::local(true));
                 self.symbols.insert(*symbol, local);
+                self.declarations.push((*symbol, local));
                 self.scopes.push(Vec::new());
                 if needs_drop_type(*ty)
                     && let Some(scope) = self.scopes.last_mut()
@@ -2192,6 +2225,7 @@ impl<'a> FunctionLowerer<'a> {
                     LocalFlags::local(false),
                 );
                 self.symbols.insert(binding.symbol, local);
+                self.declarations.push((binding.symbol, local));
                 dests.push(local);
                 if needs_drop_type(binding.ty) {
                     binding_locals.push(local);
@@ -2638,6 +2672,7 @@ impl<'a> FunctionLowerer<'a> {
         if self.symbols.insert(symbol, binding_local).is_some() {
             return Err(self.internal(span, format!("duplicate local symbol for `{name}`")));
         }
+        self.declarations.push((symbol, binding_local));
         let scope_depth = outer_scope_depth;
         self.loops.push(LoopTargets {
             break_block: break_target,

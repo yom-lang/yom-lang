@@ -1066,6 +1066,100 @@ fn editor_queries_remain_single_file_for_local_imports() {
 }
 
 #[test]
+fn g1_identity_model_facade_entry_ownership_and_tests() {
+    let root = TempDir::new("g1-model-facade");
+    root.write("model/yom.toml", &library_manifest("model"));
+    root.write("model/src/lib.yom", r#"pub struct Image:
+    width: int
+    pixels: buffer
+pub enum ImageError:
+    Invalid
+pub struct Size:
+    width: int
+test "model must not run":
+    assert false
+"#);
+    let model = "\n[dependencies]\nmodel = { path = \"../model\" }\n";
+    root.write("facade/yom.toml", &(library_manifest("facade") + model));
+    root.write("facade/src/lib.yom", r#"import model
+pub fn decode(ok: bool) -> Result[model.Image, model.ImageError]:
+    if not ok:
+        return Result.Err(model.ImageError.Invalid)
+    let data = buffer_new()
+    buffer_push(data, 0)
+    buffer_push(data, 255)
+    return Result.Ok(model.Image { width: 2, pixels: data })
+pub fn size() -> Result[Option[model.Size], model.ImageError]:
+    return Result.Ok(Option.Some(model.Size { width: 2 }))
+test "facade must not run":
+    assert false
+"#);
+    root.write("app/yom.toml", &(library_manifest("app") + model + "facade = { path = \"../facade\" }\n"));
+    let app = root.write("app/src/lib.yom", r#"import facade
+import model
+struct Size:
+    width: int
+fn exercise(ok: bool):
+    match facade.decode(ok):
+        case Result.Ok(image):
+            assert ok
+            assert image.width == 2
+            assert buffer_len(image.pixels) == 2
+            assert buffer_get(image.pixels, 0) == 0
+            assert buffer_get(image.pixels, 1) == 255
+        case Result.Err(reason):
+            match reason:
+                case model.ImageError.Invalid:
+                    assert not ok
+fn nested():
+    match facade.size():
+        case Result.Ok(item):
+            match item:
+                case Option.Some(value):
+                    let size: model.Size = value
+                    assert size.width == 2
+                case Option.None:
+                    assert false
+        case Result.Err(reason):
+            assert false
+fn main():
+    let base = live_allocations()
+    exercise(true)
+    exercise(false)
+    nested()
+    print(live_allocations() - base)
+test "only entry":
+    exercise(true)
+    exercise(false)
+    nested()
+"#);
+    let outcome = test_file(&app, None);
+    assert!(!outcome.has_errors(), "{:?}", outcome.diagnostics);
+    let report = outcome.report.unwrap();
+    assert_eq!((report.passed, report.failed), (1, 0));
+    assert_eq!(run_native("g1-image", &app), "0\n");
+}
+
+#[test]
+fn g1_identity_imported_invariant_and_protected_field() {
+    let library = "# defining module\n\npub struct Size:\n    width: int\n    invariant self.width > 0\n";
+    let root = TempDir::new("g1-invariant");
+    let app = result_app(&root, library, "fn main():\n    let bad = relay.Size { width: 0 }\n    print(bad.width)\n");
+    let exe = root.join(&executable_name("invariant"));
+    let built = build_file(&app, &exe);
+    assert!(!built.has_errors(), "{:?}", built.diagnostics);
+    let output = Command::new(exe).output().unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("invariant failed") && stderr.contains("line 5, column 5"), "{stderr}");
+    let app = result_app(&root, library, "fn main():\n    var s = relay.Size { width: 1 }\n    s.width = 0\n");
+    let rejected = check_file(&app);
+    assert!(!rejected.internal);
+    assert!(rejected.diagnostics.iter().any(|d| d.code.as_str() == "E2018"), "{:?}", rejected.diagnostics);
+}
+
+#[test]
 fn entry_tests_can_use_a_local_dependency() {
     let root = TempDir::new("tests");
     root.write("arithmetic/yom.toml", &library_manifest("arithmetic"));

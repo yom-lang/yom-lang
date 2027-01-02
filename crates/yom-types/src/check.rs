@@ -1163,6 +1163,10 @@ pub struct TypeInfo {
     symbol_types: Vec<(SymbolId, Type)>,
     function_returns: Vec<(SymbolId, Type)>,
     function_infos: Vec<(SymbolId, FunctionInfo)>,
+    method_infos: Vec<(SymbolId, FunctionInfo)>,
+    applications: HashMap<SymbolId, (SymbolId, Vec<Type>)>,
+    field_uses: HashMap<SourceSpan, (SymbolId, usize)>,
+    entry_methods: HashMap<Type, Vec<String>>,
     structs: Vec<StructInfo>,
     enums: Vec<EnumInfo>,
     /// Symbol -> constructor and index into `enums`, retained at both exits.
@@ -1184,6 +1188,45 @@ pub struct TypeInfo {
 }
 
 impl TypeInfo {
+    /// Methods with a unique, visible target from the entry source.
+    pub fn entry_methods(&self, receiver: Type) -> &[String] {
+        self.entry_methods.get(&receiver).map_or(&[], Vec::as_slice)
+    }
+
+    /// Concrete method headers, including the receiver, independent of lookup visibility.
+    pub fn method_signatures(&self) -> &[(SymbolId, FunctionInfo)] {
+        &self.method_infos
+    }
+
+    /// Graph-local interning edges, including arguments absent from the layout.
+    pub fn application(&self, symbol: SymbolId) -> Option<&(SymbolId, Vec<Type>)> {
+        self.applications.get(&symbol)
+    }
+
+    /// Checked declaration types, including fresh bindings in concrete generic bodies.
+    pub fn binding_types(&self) -> HashMap<SymbolId, Type> {
+        let mut types: HashMap<_, _> = self.symbol_types.iter().copied().collect();
+        for instance in &self.instances {
+            for &(original, fresh, slot) in &instance.locals {
+                let ty = match slot {
+                    Some(slot) => instance.resolve(slot),
+                    None => types.get(&original).copied(),
+                };
+                if let Some(ty) = ty {
+                    types.insert(fresh, ty);
+                }
+            }
+        }
+        types
+    }
+
+    /// Resolved field projection, never a lookup by an unqualified field name.
+    pub fn field_use(&self, span: SourceSpan) -> Option<(&StructInfo, &StructFieldInfo)> {
+        let &(symbol, index) = self.field_uses.get(&span)?;
+        let owner = self.struct_by_symbol(symbol)?;
+        Some((owner, owner.fields.get(index)?))
+    }
+
     /// Reserved direct target for a checked instantiation request.
     pub fn generic_target(&self, span: SourceSpan) -> Option<SymbolId> {
         self.generic_targets.get(&span).copied()
@@ -1552,6 +1595,8 @@ pub fn check_module_with_external(
         .collect();
     let methods = module.generic_impl_methods();
     checker.check_module(module, &methods);
+    checker.project_entry_methods(module.span.file());
+    checker.info.applications = checker.nominal_arguments;
     TypeCheckResult {
         info: checker.info,
         diagnostics: checker.diagnostics,
@@ -1596,6 +1641,8 @@ pub fn check_module_with_external_canonical(
     }
     let methods = module.generic_impl_methods();
     checker.check_module(module, &methods);
+    checker.project_entry_methods(module.span.file());
+    checker.info.applications = checker.nominal_arguments;
     TypeCheckResult {
         info: checker.info,
         diagnostics: checker.diagnostics,
@@ -1672,6 +1719,7 @@ struct FunctionSig {
 }
 
 struct TypeChecker<'a, 'm> {
+    nominal_uses: HashMap<SourceSpan, Type>,
     generics: HashMap<SymbolId, generics::Signature<'m>>,
     instance_symbols: HashMap<(SymbolId, Vec<Type>), SymbolId>,
     resolution: &'a Resolution,
@@ -1867,6 +1915,14 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             resolution,
             info: TypeInfo::default(),
             diagnostics: Vec::new(),
+            nominal_uses: resolution.names().iter().filter_map(|name| {
+                let ty = match resolution.symbols().get(name.symbol)?.kind {
+                    SymbolKind::Struct => Type::Struct(name.symbol),
+                    SymbolKind::Enum => Type::Enum(name.symbol),
+                    _ => return None,
+                };
+                Some((name.span, ty))
+            }).collect(),
             signatures: HashMap::new(),
             generics: HashMap::new(),
             instance_symbols: HashMap::new(),
@@ -2149,6 +2205,28 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 name.span,
             );
         }
+    }
+
+    fn project_entry_methods(&mut self, caller: SourceId) {
+        let mut visible = HashMap::<Type, Vec<String>>::new();
+        for owner in &self.info.structs {
+            let ty = Type::Struct(owner.symbol);
+            for (name, method) in &owner.methods {
+                let key = (ty, name.clone());
+                if owner.close_symbol != Some(method.symbol)
+                    && !self.trait_method_candidates.contains_key(&key)
+                    && !self.ambiguous_methods.contains(&key)
+                {
+                    visible.entry(ty).or_default().push(name.clone());
+                }
+            }
+        }
+        for ((ty, name), candidates) in &self.trait_method_candidates {
+            if candidates.iter().filter(|(id, _)| self.trait_visible_to(*id, caller)).take(2).count() == 1 {
+                visible.entry(*ty).or_default().push(name.clone());
+            }
+        }
+        self.info.entry_methods = visible;
     }
 
     fn check_module(&mut self, module: &'m Module, methods: &'m [Function]) {
@@ -3082,6 +3160,12 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             None => Type::void(),
         };
         self.info.record_function_return(method_symbol, return_type);
+        self.info.method_infos.push((method_symbol, FunctionInfo {
+            params: all_params.clone(),
+            param_modes: all_modes.clone(),
+            param_names: method_names.clone(),
+            return_type,
+        }));
         self.signatures.insert(
             method_symbol,
             FunctionSig {
@@ -3152,6 +3236,20 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         self.resolve_type_with(ty, allow_void, &TypeBindings::plain())
     }
 
+    // Merged uses carry the registry's declaring symbol. A standalone
+    // unqualified type may only resolve in its own defining source.
+    fn nominal_use(&self, ident: &Ident) -> Option<Type> {
+        if let Some(ty) = self.nominal_uses.get(&ident.span) {
+            return Some(*ty);
+        }
+        let local = |symbol: &&SymbolId| {
+            self.resolution.symbols().get(**symbol).and_then(|s| s.span)
+                .is_some_and(|span| span.file() == ident.span.file())
+        };
+        self.struct_symbols.get(&ident.name).filter(local).copied().map(Type::Struct)
+            .or_else(|| self.enum_symbols.get(&ident.name).filter(local).copied().map(Type::Enum))
+    }
+
     fn resolve_type_with(
         &mut self,
         ty: &TypeExpr,
@@ -3199,7 +3297,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             }
             return bindings.args.get(index).copied().unwrap_or(Type::Error);
         }
-        if let Some(&symbol) = self.struct_symbols.get(&ty.name.name)
+        let nominal = self.nominal_use(&ty.name);
+        if let Some(Type::Struct(symbol)) = nominal
             && let Some(&decl) = self.struct_templates.get(&symbol)
         {
             if bindings.validate_only {
@@ -3222,7 +3321,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 bindings,
             );
         }
-        if let Some(&symbol) = self.enum_symbols.get(&ty.name.name)
+        if let Some(Type::Enum(symbol)) = nominal
             && let Some(&(decl, _)) = self.enum_templates.get(&symbol)
         {
             if bindings.validate_only {
@@ -3634,11 +3733,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             }
             Some(primitive) => Type::Primitive(primitive),
             None => {
-                if let Some(symbol) = self.struct_symbols.get(&ty.name.name).copied() {
-                    return Type::Struct(symbol);
-                }
-                if let Some(symbol) = self.enum_symbols.get(&ty.name.name).copied() {
-                    return Type::Enum(symbol);
+                if let Some(ty) = nominal {
+                    return ty;
                 }
                 self.error(
                     DiagnosticCode::UNKNOWN_TYPE,
@@ -7878,10 +7974,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                         let field_ty = self
                             .info
                             .struct_by_symbol(symbol)
-                            .and_then(|info| info.fields.iter().find(|f| f.name == field.name))
-                            .map(|f| f.ty);
+                            .and_then(|info| info.fields.iter().enumerate().find(|(_, f)| f.name == field.name))
+                            .map(|(index, f)| (index, f.ty));
                         match field_ty {
-                            Some(ty) => ty,
+                            Some((index, ty)) => {
+                                self.info.field_uses.insert(field.span, (symbol, index));
+                                ty
+                            }
                             None => {
                                 self.error(
                                     DiagnosticCode::STRUCT_ERROR,
@@ -9403,7 +9502,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         span: SourceSpan,
         expected: Option<Type>,
     ) -> Type {
-        let Some(struct_symbol) = self.struct_symbols.get(&type_name.name).copied() else {
+        let Some(Type::Struct(struct_symbol)) = self.nominal_use(type_name) else {
             self.error(
                 DiagnosticCode::STRUCT_ERROR,
                 format!("unknown struct `{}`", type_name.name),

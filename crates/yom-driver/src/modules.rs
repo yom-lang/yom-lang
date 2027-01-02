@@ -2449,6 +2449,7 @@ pub(crate) fn validate_env_trusted_grant(
 /// bindings that map to one merged symbol.
 #[derive(Default)]
 pub(crate) struct CollectionBindings {
+    locals: Vec<(SymbolId, Type)>,
     aggregates: Vec<yom_mir::AggregateRow>,
     signatures: Vec<yom_mir::SignatureRow>,
     options: Vec<(SymbolId, Type)>,
@@ -2456,11 +2457,12 @@ pub(crate) struct CollectionBindings {
 }
 
 impl CollectionBindings {
-    pub(crate) fn checked(info: &yom_types::TypeInfo) -> Self {
-        let mut aggregates = yom_mir::AggregateRow::from_checked(info);
+    pub(crate) fn checked(info: &yom_types::TypeInfo, origins: &HashMap<SymbolId, (usize, usize)>) -> Self {
+        let mut aggregates = yom_mir::AggregateRow::from_source(info, origins);
         aggregates.extend(yom_mir::AggregateRow::from_results(info));
         aggregates.extend(yom_mir::AggregateRow::from_conversions(info));
         Self {
+            locals: info.binding_types().into_iter().collect(),
             aggregates,
             signatures: yom_mir::SignatureRow::from_checked(info),
             options: info.option_bindings().collect(),
@@ -2473,6 +2475,10 @@ impl CollectionBindings {
     }
 
     fn remap(&mut self, map: &dyn Fn(SymbolId) -> SymbolId) {
+        for (symbol, ty) in &mut self.locals {
+            *symbol = map(*symbol);
+            remap_type(ty, map);
+        }
         for row in &mut self.aggregates {
             row.remap(map, &|ty| remap_type(ty, map));
         }
@@ -2493,6 +2499,7 @@ impl CollectionBindings {
 }
 
 pub(crate) struct MergedIdentities {
+    pub locals: HashMap<SymbolId, Type>,
     pub aggregates: yom_mir::AggregateFacts,
     pub signatures: yom_mir::SignatureFacts,
     pub enum_keys: HashMap<CanonicalType, SymbolId>,
@@ -2625,6 +2632,7 @@ pub(crate) fn merge_hir_modules(
         };
         remap_hir_module(&mut imported.hir, &map);
         imported.bindings.remap(&map);
+        bindings.locals.extend(imported.bindings.locals);
         bindings.aggregates.extend(imported.bindings.aggregates);
         bindings.signatures.extend(imported.bindings.signatures);
         bindings.options.extend(imported.bindings.options);
@@ -2665,6 +2673,7 @@ pub(crate) fn merge_hir_modules(
         span,
     };
     let identities = MergedIdentities {
+        locals: bindings.locals.into_iter().collect(),
         aggregates: yom_mir::AggregateFacts::from_rows(bindings.aggregates),
         signatures: yom_mir::SignatureFacts::from_rows(bindings.signatures),
         enum_keys: merged_keys,
@@ -3414,6 +3423,10 @@ mod tests {
     }
 
     fn bundle(source: &str) -> super::BundledHir {
+        bundle_at(source, 0)
+    }
+
+    fn bundle_at(source: &str, owner: usize) -> super::BundledHir {
         use yom_types::Type;
 
         let parsed = parse_source(source);
@@ -3433,7 +3446,7 @@ mod tests {
             hir,
             symbol_count: resolved.resolution.symbols().len() + info.synthetic_symbol_count(),
             enum_keys,
-            bindings: super::CollectionBindings::checked(info),
+            bindings: super::CollectionBindings::checked(info, &crate::program::source_origins(&parsed.module, &resolved.resolution, owner)),
             external_targets: Default::default(),
         }
     }
@@ -3563,7 +3576,7 @@ enum Choice:
             Some(source.replace("inner", "other")),
         ];
         for extra in bundles {
-            let mut entry = bundle("struct Seed:\n    value: Option[int]\n");
+            let mut entry = bundle_at("struct Seed:\n    value: Option[int]\n", 1);
             let imported = bundle(source);
             let option = entry.bindings.options[0].0;
             let local_option = imported.bindings.options[0].0;

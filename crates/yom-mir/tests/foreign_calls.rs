@@ -459,6 +459,24 @@ fn signed_grant_identity_and_arity_are_independent() {
 }
 
 #[test]
+fn g1_identity_foreign_read_cannot_overlap_exclusive_loan() {
+    let grants = ForeignGrants::new([target_span()])
+        .with_result_symbols(trusted_result_symbols(Primitive::Int));
+    let mut module = valid_call_module();
+    let function = &mut module.functions[0];
+    function.locals[0].mutable = true;
+    function.locals[0].param_mode = ParamMode::Mut;
+    // The exclusive parameter may be reborrowed for a read, not while
+    // another exclusive marker on that same root spans the foreign call.
+    verify_module_with_grants(&module, None, &grants).unwrap();
+    let instructions = &mut module.functions[0].blocks[0].instructions;
+    instructions.insert(1, instr(InstructionKind::BorrowMut { arg_index: 0, local: lid(0) }, sp()));
+    instructions.push(instr(InstructionKind::EndBorrow { arg_index: 0, local: lid(0) }, sp()));
+    let errors = verify_module_with_grants(&module, None, &grants).unwrap_err();
+    expect_e9000(&errors, "borrow markers before call do not match");
+}
+
+#[test]
 fn granted_exact_span_accepts_canonical_call() {
     let module = valid_call_module();
     let grants = ForeignGrants::new([target_span()])

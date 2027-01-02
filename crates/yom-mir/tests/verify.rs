@@ -967,6 +967,27 @@ fn function_headers_reject_duplicates_bad_parameters_and_bad_locals() {
 }
 
 #[test]
+fn g1_identity_dead_read_skips_flow_but_not_operand_validation() {
+    let mut module = module_of(vec![function(
+        "read",
+        Some(SymbolId::from_index(0)),
+        Vec::new(),
+        vec![local(Type::int(), false)],
+        vec![
+            block(Vec::new(), TerminatorKind::Return { value: Some(Operand::Const(ConstValue::Int(1))) }),
+            block(Vec::new(), TerminatorKind::Return { value: Some(Operand::Local(lid(0))) }),
+        ],
+        Type::int(),
+    )]);
+    verify_module(&module).unwrap();
+    module.functions[0].blocks[0].terminator.kind = goto(1);
+    expect_invalid(&module, "uninitialized local %0");
+    module.functions[0].blocks[0].terminator.kind = TerminatorKind::Return { value: Some(Operand::Const(ConstValue::Int(1))) };
+    module.functions[0].locals[0].ty = Type::bool();
+    expect_invalid(&module, "does not match expected type");
+}
+
+#[test]
 fn unreachable_blocks_are_allowed_but_still_type_checked() {
     let unreachable_ok = function(
         "main",
