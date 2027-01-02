@@ -11,7 +11,7 @@
 //! field-specific `String` error that the loader reports as `E2024`
 //! at the importer's `import` span.
 
-mod schema4;
+pub(crate) mod schema4;
 
 use std::fmt;
 use std::fs;
@@ -74,6 +74,8 @@ pub(crate) struct NativePackage {
     pub artifact_file: PathBuf,
     /// Recorded (and verified) artifact SHA-256, lowercase hex.
     pub artifact_sha256: String,
+    /// SDK plan digest, absent on legacy packages.
+    pub plan_digest: Option<String>,
     /// Physical artifact kind for linker staging.
     pub artifact_kind: NativeArtifactKind,
     /// Declared host system libraries in descriptor order (ADR-035).
@@ -106,6 +108,8 @@ pub(crate) struct NativeLinkInput {
     pub path: PathBuf,
     /// Expected SHA-256, lowercase hex.
     pub sha256: String,
+    /// Rechecked against the digest-verified bytes at staging.
+    pub plan_digest: Option<String>,
     /// Physical artifact kind.
     pub kind: NativeArtifactKind,
     /// Declared host system libraries in descriptor order (ADR-035).
@@ -993,6 +997,7 @@ pub(crate) fn validate_native_package(
         package: package.to_owned(),
         artifact_file,
         artifact_sha256: artifact_sha256.to_owned(),
+        plan_digest: None,
         artifact_kind,
         system_libraries: raw.system_libraries.0.clone(),
         exports,
@@ -1005,6 +1010,7 @@ pub(crate) fn native_link_input(package: &NativePackage) -> NativeLinkInput {
         package: package.package.clone(),
         path: package.artifact_file.clone(),
         sha256: package.artifact_sha256.clone(),
+        plan_digest: package.plan_digest.clone(),
         kind: package.artifact_kind,
         system_libraries: package.system_libraries.clone(),
     }
@@ -1633,6 +1639,30 @@ mod tests {
     }
 
     #[test]
+    fn f08_native_plan_wrong_marker_valid_artifact_digest_is_atomic() {
+        let root = native_validator_root("wrong-plan-marker");
+        let bytes = format!("YNI4-PLAN:{}\0", "0".repeat(64));
+        let exports = serde_json::json!({"ok": {
+            "symbol": "yni4_bytecount_v1_ok", "inputs": [],
+            "result": "i32", "detail_capacity": 0
+        }});
+        let path = write_native_plan_descriptor(
+            &root,
+            4,
+            &sha256_hex(bytes.as_bytes()),
+            &exports.to_string(),
+        );
+        fs::write(root.join("artifact.a"), bytes).unwrap();
+        let mut sources = SourceMap::new();
+        sources.add_file("existing.yom", "fn main():\n    print(1)\n");
+        let before = native_plan_snapshot(&sources);
+        let error = validate_native_package(&root, &path, "bytecount", &mut sources).unwrap_err();
+        let _ = fs::remove_dir_all(&root);
+        assert!(error.starts_with("artifact.path:"), "{error}");
+        assert_eq!(native_plan_snapshot(&sources), before);
+    }
+
+    #[test]
     fn native_plan_rejects_invalid_schema() {
         let digest = sha256_hex(b"native artifact");
         let root = native_validator_root("plan-schema5");
@@ -1904,6 +1934,7 @@ mod tests {
             package: "bytecount".to_owned(),
             artifact_file: PathBuf::from("bytecount/lib/libbytecount.a"),
             artifact_sha256: "00".to_owned(),
+            plan_digest: None,
             artifact_kind: NativeArtifactKind::Staticlib,
             system_libraries: vec!["ws2_32".to_owned(), "bcrypt".to_owned()],
             exports: Vec::new(),

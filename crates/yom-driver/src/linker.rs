@@ -267,6 +267,16 @@ fn link_entry_inner(
                 input.package, input.sha256
             )));
         }
+        if let Some(digest) = &input.plan_digest
+            && let Err(error) = crate::native::schema4::marker(&bytes, digest)
+        {
+            cleanup(&[&object_path, &archive_path, &temp_output]);
+            cleanup_paths(&staged_natives);
+            return Err(codegen_diagnostic(format!(
+                "native package `{}`: {error}",
+                input.package
+            )));
+        }
         let suffix = match input.kind {
             crate::native::NativeArtifactKind::Object => target.object_suffix(),
             crate::native::NativeArtifactKind::Staticlib => target.runtime_archive_suffix(),
@@ -795,6 +805,7 @@ mod tests {
             path: PathBuf::from(format!("{package}/lib.a")),
             sha256: "00".to_owned(),
             kind: NativeArtifactKind::Staticlib,
+            plan_digest: None,
             system_libraries: libraries.iter().map(|name| (*name).to_owned()).collect(),
         };
         let inputs = vec![
@@ -1087,6 +1098,7 @@ mod tests {
             path: artifact,
             sha256: crate::native::sha256_hex(bytes),
             kind: NativeArtifactKind::Staticlib,
+            plan_digest: None,
             system_libraries: vec!["-lssl".to_owned()],
         };
         let linker = LinkerCommand::inherited(case.sentinel.as_os_str().to_os_string());

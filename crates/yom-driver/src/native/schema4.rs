@@ -304,8 +304,11 @@ pub(super) fn plan(package: &str, exports: &Value) -> Result<(Vec<Operation>, St
     Ok((plans, sha256_hex(format!("{sdk}\n").as_bytes())))
 }
 
-pub(super) fn marker(bytes: &[u8], digest: &str) -> Result<(), String> {
+pub(crate) fn marker(bytes: &[u8], digest: &str) -> Result<(), String> {
     const PREFIX: &[u8] = b"YNI4-PLAN:";
+    if !super::is_lower_hex_digest(digest) {
+        return Err("artifact.path: invalid plan digest".into());
+    }
     let expected = format!("YNI4-PLAN:{digest}\0");
     let mut found = false;
     for (i, window) in bytes.windows(PREFIX.len()).enumerate() {
@@ -384,5 +387,107 @@ mod tests {
         }
         let duplicate = SCALAR.replacen("\"mode\":", "\"mode\":\"read\",\"mode\":", 1);
         assert!(read(&duplicate).unwrap_err().contains("exports.enabled.inputs[0].mode"));
+    }
+    fn export(result: Value) -> Value {
+        serde_json::json!({"ok": {
+            "symbol": "yni4_picture_v1_ok", "inputs": [],
+            "result": result, "detail_capacity": 0
+        }})
+    }
+
+    #[test]
+    fn f08_native_plan_names_shapes_and_policy() {
+        let mut valid = export("void".into());
+        valid["ok"]["detail_capacity"] = 65_536.into();
+        assert_eq!(plan("picture", &valid).unwrap().0[0].frame_bytes, 65_552);
+        for bad in [true.into(), (-1).into(), 65_537.into()] {
+            valid["ok"]["detail_capacity"] = bad;
+            assert!(plan("picture", &valid).unwrap_err().contains("detail_capacity"));
+        }
+        for name in ["requires", "test", "import"] {
+            assert!(identifier(name, "package", true).is_err());
+            assert!(identifier(name, "name", false).is_err());
+        }
+        for name in ["ok", "extern", "unsigned"] {
+            identifier(name, "name", true).unwrap();
+        }
+        for mode in ["mut", "take"] {
+            let mut bad = export("void".into());
+            bad["ok"]["inputs"] = serde_json::json!([{"name":"x","type":"i32","mode":mode}]);
+            assert!(plan("picture", &bad).unwrap_err().contains("inputs[0].mode"));
+        }
+        let mut bad = export("void".into());
+        bad["ok"].as_object_mut().unwrap().remove("result");
+        assert!(plan("picture", &bad).unwrap_err().contains(".result"));
+        bad["ok"]["unknown"] = true.into();
+        assert!(plan("picture", &bad).unwrap_err().contains(".unknown"));
+    }
+
+    #[test]
+    fn f08_native_plan_expanded_arity() {
+        let mut ops = export("bool".into());
+        let mut args = Vec::new();
+        for i in 0..15 {
+            args.push(serde_json::json!({"name":format!("x{i}"),"mode":"read","type":"string"}));
+        }
+        args.push(serde_json::json!({"name":"last","mode":"read","type":"bool"}));
+        ops["ok"]["inputs"] = Value::Array(args);
+        plan("picture", &ops).unwrap();
+        ops["ok"]["inputs"][15]["type"] = "buffer".into();
+        assert!(plan("picture", &ops).unwrap_err().contains("32 machine"));
+        ops["ok"]["inputs"][15]["name"] = "x0".into();
+        assert!(plan("picture", &ops).unwrap_err().contains("duplicate input"));
+    }
+
+    #[test]
+    fn f08_native_plan_structured_budgets_precede_activation_gate() {
+        let reject = |result| plan("picture", &export(result)).unwrap_err();
+        let mut ty = Value::from("u32");
+        for _ in 0..7 {
+            ty = serde_json::json!({"optional":ty});
+        }
+        assert!(reject(ty.clone()).contains("unsupported structured transport"));
+        assert!(reject(serde_json::json!({"optional":ty})).contains("depth"));
+        let record = |fields: Vec<Value>| serde_json::json!({"record":"Row", "fields":fields});
+        let field = |i, ty: Value| serde_json::json!({"name":format!("f{i}"), "type":ty});
+        let fields = |n| (0..n).map(|i| field(i, "i8".into())).collect();
+        assert!(reject(record(fields(64))).contains("unsupported structured transport"));
+        assert!(reject(record(fields(65))).contains("64 wire nodes"));
+        let slice = |n| serde_json::json!({"slice":"buffer","capacity":n});
+        let full = |n| record(vec![field(0, slice(16_777_216)), field(1, slice(n))]);
+        assert!(reject(full(16_777_184)).contains("unsupported structured transport"));
+        assert!(reject(full(16_777_185)).contains("frame exceeds"));
+        assert!(reject(slice(16_777_217)).contains("capacity"));
+        assert!(reject(record(vec![field(0, "void".into())])).contains("fields[0].type"));
+        let repeated = field(0, "bool".into());
+        assert!(reject(record(vec![repeated.clone(), repeated])).contains("duplicate field"));
+        assert!(reject(record(vec![field(0, record(fields(1)))])).contains("recursive"));
+    }
+
+    #[test]
+    fn f08_native_plan_raw_budgets() {
+        let mut doc = serde_json::json!({
+            "schema":4, "package":"picture", "abi_major":1, "target":"test",
+            "artifact":{"path":"a.a", "sha256":"test"}, "exports":{}
+        });
+        assert!(read(&doc.to_string()).is_err());
+        for i in 0..256 {
+            doc["exports"][format!("x{i}")] = Value::Null;
+        }
+        let text = doc.to_string();
+        read(&text).unwrap();
+        let padded = format!("{text:1048576}");
+        read(&padded).unwrap();
+        assert!(read(&format!("{padded} ")).unwrap_err().contains("1 MiB"));
+        doc["exports"]["extra"] = Value::Null;
+        assert!(read(&doc.to_string()).unwrap_err().contains("256"));
+        let mut nested = Value::Null;
+        for _ in 0..30 {
+            nested = Value::Array(vec![nested]);
+        }
+        doc["exports"] = serde_json::json!({"ok":nested});
+        read(&doc.to_string()).unwrap();
+        doc["exports"]["ok"] = Value::Array(vec![nested]);
+        assert!(read(&doc.to_string()).unwrap_err().contains("nesting"));
     }
 }

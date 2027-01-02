@@ -3272,6 +3272,7 @@ mod driver_signed_grant_tail {
             package: "bytecount".to_owned(),
             artifact_file: PathBuf::from("lib/x.o"),
             artifact_sha256: crate::native::sha256_hex(b"abc"),
+            plan_digest: None,
             artifact_kind: crate::native::NativeArtifactKind::Object,
             system_libraries: Vec::new(),
             exports: vec![crate::native::NativeExport {
