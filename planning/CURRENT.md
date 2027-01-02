@@ -40,8 +40,10 @@ Schema 4 [SDK](native/F08-04A.json) and [compiler](native/F08-04B.json)
 completed at `e314e9c7` after independent acceptance and
 [dual-host qualification](https://github.com/yom-lang/yom-lang/actions/runs/53311004165).
 Ordinary imports support prepared C and Rust providers returning scalar or
-void successes and package-local typed failures. Next: F09 structured
-returns and the PNG application. No ABI freeze or phase approval.
+void successes and package-local typed failures. F09 [structured transport](native/F09-03A.json)
+and [ordinary Yom consumers](native/F09-03B.json) are in progress after
+combined design acceptance at `34e5e412`. The real libpng application
+follows F09 qualification. No ABI freeze or phase approval.
 
 **Coordination ledger:** Alpha and YNI share the separate checkout
 `../Yom-coordination` on `coordination/alpha5-yni` (locate with
