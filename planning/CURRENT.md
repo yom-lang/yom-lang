@@ -20,7 +20,7 @@ acceptance, server validation and [dual-host CI](https://github.com/yom-lang/yom
 Contracts can read byte counts with `buffer_len` and `string_len` and
 capture entry lengths with `old(...)`.
 
-**Next:** [Public F06](native/foundation/F06.md): bundled module composition,
+**Ready:** [Public F06](native/F06-04A.json): bundled module composition,
 binary file I/O, endian codecs and checked bulk buffer operations. Public
 binary APIs and structured native returns remain pending.
 

@@ -1,5 +1,6 @@
 {
-  "id":"F06-04A","title":"Public binary files, byte operations and bundled source composition","phase":4,"required_phase_gate":"P3","owner":"Lead","status":"pending","review_required":true,
+  "id":"F06-04A","title":"Public binary files, byte operations and bundled source composition","phase":4,"required_phase_gate":"P3","owner":"Lead","status":"ready","review_required":true,
+  "design_review":"Independent combined design ACCEPT 9448f326 against b17ca1ba, 06a-d, no blockers. Lead refinement 48432ca5 specifies private forwarder names, arithmetic and storage invariants within reviewed interfaces. All ten dependencies reconfirmed completed and P3 approved. No implementation or phase acceptance.",
   "authorization":"Owner requested the end-to-end public F06 package after INT-04. Supplemental assignment of foundation/F06.md 06a-d, not a phase transition or roadmap count change. One builder owns overlapping compiler, catalog and runtime surfaces on dx/f06-public in ../Yom-f06-public based on b17ca1ba7947d50f78dabe979553a0403e392a8a.",
   "dependencies":["F01-01","F02-03B","F03-07A","G1-01","F04-04A","F05-04A","F06-01","F06-02A","F06-03A","INT-04"],
   "specifications":["planning/native/foundation/F06.md","planning/native/foundation/dispatch.md G2","docs/ADR-020.md","docs/ADR-029.md","docs/ADR-043.md","docs/ADR-044.md","docs/ADR-045.md","docs/ADR-046.md","docs/CONTRACTS.md","docs/ADR-002.md"],
