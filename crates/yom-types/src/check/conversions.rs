@@ -28,13 +28,13 @@ impl TypeChecker<'_, '_> {
         if explicit || args.len() != 1 {
             self.error(
                 DiagnosticCode::INVALID_CALL,
-                "integer conversion takes one argument and no type arguments",
+                "numeric conversion takes one argument and no type arguments",
                 span,
             );
             return None;
         }
         if argument_mode(&args[0]) != ParamMode::Read {
-            self.check_argument_mode(&args[0], ParamMode::Read, "value", "integer conversion");
+            self.check_argument_mode(&args[0], ParamMode::Read, "value", "numeric conversion");
             return None;
         }
         Some(&args[0])
@@ -43,7 +43,7 @@ impl TypeChecker<'_, '_> {
     pub(super) fn nonconcrete_conversion(&mut self, span: SourceSpan) {
         self.error(
             DiagnosticCode::INVALID_GENERIC,
-            "integer conversion needs a concrete source type at definition",
+            "numeric conversion needs a concrete source type at definition",
             span,
         );
     }
@@ -75,24 +75,27 @@ impl TypeChecker<'_, '_> {
             self.diagnostics.push(
                 Diagnostic::error(
                     DiagnosticCode::TYPE_MISMATCH,
-                    format!("expected an integer, found `{}`", self.display_type(source)),
+                    format!("expected a number, found `{}`", self.display_type(source)),
                 )
                 .with_span(argument)
-                .with_related(RelatedDiagnostic::new("integer conversion", Some(callee))),
+                .with_related(RelatedDiagnostic::new("numeric conversion", Some(callee))),
             );
             return Type::Error;
         };
         if row.mode() != mode {
             let source = row.source();
-            let (lo, hi) = source.integer_range().expect("integer source");
-            let (min, max) = destination.integer_range().expect("integer destination");
             let member = IntegerConversion::member(destination, row.mode());
+            let describe = |p: Primitive| match p.integer_range() {
+                Some((lo, hi)) => format!("`{p}` [{lo}, {hi}]"),
+                None => format!("`{p}`"),
+            };
             self.diagnostics.push(
                 Diagnostic::error(
                     DiagnosticCode::INVALID_OPERATION,
                     format!(
-                        "converting `{source}` [{lo}, {hi}] to `{destination}` [{min}, {max}] \
-                         requires `convert.{member}`"
+                        "converting {} to {} requires `convert.{member}`",
+                        describe(source),
+                        describe(destination)
                     ),
                 )
                 .with_span(callee)
@@ -105,7 +108,7 @@ impl TypeChecker<'_, '_> {
         match mode {
             ConversionMode::Total => ty,
             ConversionMode::Checked => {
-                let error = self.intern_compiler_nominal(CompilerNominal::ConversionError, span);
+                let error = self.intern_compiler_nominal(row.error_kind(), span);
                 self.intern_result(ty, error, span)
             }
         }

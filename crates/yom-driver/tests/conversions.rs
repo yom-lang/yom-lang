@@ -144,9 +144,9 @@ fn convert_diagnostic_precedence() {
         ("convert.to_bool(true)", "E2024", "to_bool"),
         ("convert.try_bool(true)", "E2024", "try_bool"),
         ("convert.try_string(1)", "E2024", "try_string"),
-        ("convert.to_f32(1)", "E2024", "to_f32"),
+        ("convert.to_f32(1)", "E2007", "convert.to_f32"),
         ("convert.to_i128(1)", "E2024", "to_i128"),
-        ("convert.try_f32(1)", "E2024", "try_f32"),
+        ("convert.try_f32(1)", "E2025", "convert.try_f32(1)"),
         ("let x = convert", "E2010", "convert"),
         ("convert.to_int()", "E2010", "convert.to_int()"),
         ("convert.to_u8(true, 1)", "E2010", "convert.to_u8(true, 1)"),
@@ -173,7 +173,6 @@ fn convert_diagnostic_precedence() {
     }
     for arg in [
         "true",
-        "1.5",
         "\"text\"",
         "buffer_new()",
         "[1, 2]",

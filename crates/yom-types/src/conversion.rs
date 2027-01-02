@@ -22,7 +22,9 @@ pub enum ConversionMode {
     Checked,
 }
 
-/// An ordered integer pair, retaining distinct types even for equal ranges.
+const FLOATS: [Primitive; 3] = [Primitive::F32, Primitive::F64, Primitive::Float];
+
+/// An ordered numeric pair, retaining distinct types even for equal ranges.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IntegerConversion {
     source: Primitive,
@@ -33,11 +35,11 @@ pub struct IntegerConversion {
 impl IntegerConversion {
     /// Ordered synthetic exports. Only publish families with concrete rows.
     pub fn families() -> impl Iterator<Item = (Primitive, ConversionMode)> {
-        INTEGERS.into_iter().flat_map(|dest| {
+        INTEGERS.into_iter().chain(FLOATS).flat_map(|dest| {
             [ConversionMode::Total, ConversionMode::Checked]
                 .into_iter()
                 .filter_map(move |mode| {
-                    Self::catalog()
+                    Self::numeric_catalog()
                         .any(|row| row.destination == dest && row.mode == mode)
                         .then_some((dest, mode))
                 })
@@ -53,11 +55,25 @@ impl IntegerConversion {
         format!("{prefix}_{dest}")
     }
 
-    /// Classifies the pair, returning `None` if either type is not an integer.
+    /// Classifies the pair, returning `None` if either type is not numeric.
     pub fn new(source: Primitive, destination: Primitive) -> Option<Self> {
-        let (source_min, source_max) = source.integer_range()?;
-        let (dest_min, dest_max) = destination.integer_range()?;
-        let mode = if dest_min <= source_min && source_max <= dest_max {
+        let total = if destination.is_float() {
+            let precision = if destination == Primitive::F32 { 24 } else { 53 };
+            if source.is_float() {
+                source == Primitive::F32 || precision == 53
+            } else {
+                source.integer_range()?.1 < (1_i128 << precision)
+            }
+        } else {
+            let (min, max) = destination.integer_range()?;
+            if source.is_float() {
+                false
+            } else {
+                let (lo, hi) = source.integer_range()?;
+                min <= lo && hi <= max
+            }
+        };
+        let mode = if total {
             ConversionMode::Total
         } else {
             ConversionMode::Checked
@@ -82,6 +98,25 @@ impl IntegerConversion {
     /// Returns the source type.
     pub fn source(self) -> Primitive {
         self.source
+    }
+
+    /// Includes the ADR-047 extensions without changing integer catalog order.
+    pub fn numeric_catalog() -> impl Iterator<Item = Self> {
+        INTEGERS.into_iter().chain(FLOATS).flat_map(|source| {
+            INTEGERS
+                .into_iter()
+                .chain(FLOATS)
+                .filter_map(move |destination| Self::new(source, destination))
+        })
+    }
+
+    /// Nominal error for a checked conversion.
+    pub fn error_kind(self) -> crate::CompilerNominal {
+        if self.source.is_float() || self.destination.is_float() {
+            crate::CompilerNominal::FloatConversionError
+        } else {
+            crate::CompilerNominal::ConversionError
+        }
     }
 
     /// Returns the destination type.

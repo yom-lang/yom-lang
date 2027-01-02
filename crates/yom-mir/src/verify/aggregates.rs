@@ -27,7 +27,7 @@ enum Origin {
     MissingDefinition,
     Declaration,
     Result(Type, Type),
-    ConversionError,
+    ConversionError(yom_types::CompilerNominal),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -152,22 +152,33 @@ impl AggregateRow {
         use yom_types::{CanonicalType, CompilerNominal};
         info.enums()
             .iter()
-            .filter(|e| {
-                info.canonical_type_of(Type::Enum(e.symbol))
-                    == Some(CanonicalType::Nominal(CompilerNominal::ConversionError))
-            })
-            .map(|e| Self {
-                symbol: e.symbol,
-                origin: Origin::ConversionError,
-                definition: None,
-                application: None,
-                hook: None,
-                name: Some("ConversionError".into()),
-                members: Members::Enum(vec![Variant {
-                    name: "OutOfRange".into(),
-                    discriminant: 0,
-                    payload: vec![],
-                }]),
+            .filter_map(|e| {
+                let CanonicalType::Nominal(kind) = info.canonical_type_of(Type::Enum(e.symbol))?
+                else {
+                    return None;
+                };
+                if kind == CompilerNominal::InputError {
+                    return None;
+                }
+                let variants = kind
+                    .variants()
+                    .iter()
+                    .enumerate()
+                    .map(|(index, name)| Variant {
+                        name: (*name).into(),
+                        discriminant: index as u32,
+                        payload: vec![],
+                    })
+                    .collect();
+                Some(Self {
+                    symbol: e.symbol,
+                    origin: Origin::ConversionError(kind),
+                    definition: None,
+                    application: None,
+                    hook: None,
+                    name: Some(kind.name().into()),
+                    members: Members::Enum(variants),
+                })
             })
             .collect()
     }
@@ -215,7 +226,7 @@ impl AggregateRow {
                         .eq(s.fields.iter().map(|f| (&f.name, f.ty)))
             }
             (Members::Enum(variants), Declaration::Enum(e)) => {
-                (self.origin != Origin::ConversionError
+                (!matches!(self.origin, Origin::ConversionError(_))
                     || (e.layout.size == 4 && e.layout.align == 4))
                     && self.name.as_ref().is_none_or(|name| name == &e.name)
                     && variants.len() == e.variants.len()
@@ -258,7 +269,7 @@ enum Declaration<'a> {
 /// Independent checker declarations in first insertion order.
 #[derive(Clone, Debug, Default)]
 pub struct AggregateFacts {
-    pub(super) conversion_error: Option<SymbolId>,
+    pub(super) conversion_errors: HashMap<yom_types::CompilerNominal, SymbolId>,
     pub(super) results: HashMap<(Type, Type), SymbolId>,
     rows: Vec<AggregateRow>,
     pub(super) invalid: bool,
@@ -294,8 +305,8 @@ impl AggregateFacts {
                             facts.invalid |= instances.insert((key, args), row.symbol).is_some();
                         }
                     }
-                    Origin::ConversionError => {
-                        facts.invalid |= facts.conversion_error.replace(row.symbol).is_some();
+                    Origin::ConversionError(kind) => {
+                        facts.invalid |= facts.conversion_errors.insert(kind, row.symbol).is_some();
                     }
                     Origin::Result(ok, err) => {
                         facts.invalid |= facts.results.insert((ok, err), row.symbol).is_some();

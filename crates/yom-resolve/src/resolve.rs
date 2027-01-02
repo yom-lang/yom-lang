@@ -1496,6 +1496,7 @@ impl Resolver {
                 || ident.name == "Result"
                 || ident.name == "InputError"
                 || ident.name == "ConversionError"
+                || ident.name == "FloatConversionError"
                 || ident.name == "FileError"
                 || ident.name == "EnvError"
                 || ident.name == "ProcessError"

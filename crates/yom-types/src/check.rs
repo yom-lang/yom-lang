@@ -264,6 +264,8 @@ pub enum CompilerNominal {
     InputError,
     /// Checked integer conversions (ADR-043).
     ConversionError,
+    /// Checked conversions involving a floating type (ADR-047).
+    FloatConversionError,
 }
 
 impl CompilerNominal {
@@ -271,6 +273,7 @@ impl CompilerNominal {
         match name {
             "InputError" => Some(Self::InputError),
             "ConversionError" => Some(Self::ConversionError),
+            "FloatConversionError" => Some(Self::FloatConversionError),
             _ => None,
         }
     }
@@ -280,6 +283,7 @@ impl CompilerNominal {
         match self {
             Self::InputError => "InputError",
             Self::ConversionError => "ConversionError",
+            Self::FloatConversionError => "FloatConversionError",
         }
     }
 
@@ -288,6 +292,7 @@ impl CompilerNominal {
         match self {
             Self::InputError => &INPUT_ERROR_VARIANTS,
             Self::ConversionError => &["OutOfRange"],
+            Self::FloatConversionError => &["NonFinite", "OutOfRange", "Inexact"],
         }
     }
 }
@@ -10122,6 +10127,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     ident.span,
                 );
             }
+            if self.is_fallback_name(ident, "FloatConversionError") {
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    "construct a `FloatConversionError` variant instead of using the type as a value",
+                    ident.span,
+                );
+            }
             if self.is_fallback_name(ident, "ConversionError") {
                 self.error(
                     DiagnosticCode::INVALID_CALL,
@@ -11069,6 +11081,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     "`Result` alone is not callable or a concrete type; write \
                      `Result[T, E]` as a type or `Result.Ok(...)` / \
                      `Result.Err(...)` as a value",
+                    ident.span,
+                );
+            }
+            if self.is_fallback_name(ident, "FloatConversionError") {
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    "`FloatConversionError` alone is not callable",
                     ident.span,
                 );
             }

@@ -42,17 +42,19 @@ fn check(
     if operand == dest {
         return Err("invalid local");
     }
-    let (lo, hi) = source.integer_range().ok_or("noninteger pair")?;
-    let (min, max) = destination.integer_range().ok_or("noninteger pair")?;
+    let row = yom_types::IntegerConversion::new(*source, *destination).ok_or("noninteger pair")?;
     if input.ty != Type::Primitive(*source) {
         return Err("source type");
     }
-    if (min <= lo && hi <= max) != (*mode == ConversionMode::Total) {
+    if row.mode() != *mode {
         return Err("mode");
     }
     let mut expected = Type::Primitive(*destination);
     if *mode == ConversionMode::Checked {
-        let error = facts.conversion_error.ok_or("missing error identity")?;
+        let error = *facts
+            .conversion_errors
+            .get(&row.error_kind())
+            .ok_or("missing error identity")?;
         let symbol = facts
             .results
             .get(&(expected, Type::Enum(error)))

@@ -755,6 +755,9 @@ impl Lowerer<'_> {
                                 "Result" => &["Ok", "Err"],
                                 "InputError" => &yom_types::INPUT_ERROR_VARIANTS,
                                 "ConversionError" => &["OutOfRange"],
+                                "FloatConversionError" => {
+                                    yom_types::CompilerNominal::FloatConversionError.variants()
+                                }
                                 "JsonError" => &yom_types::JSON_ERROR_VARIANTS,
                                 other => {
                                     let Some(os) = yom_types::OsEnum::ALL
@@ -1040,6 +1043,7 @@ impl Lowerer<'_> {
                 let name_matches = |info_name: &str| match ident.name.as_str() {
                     "InputError" => info_name == "InputError",
                     "ConversionError" => info_name == "ConversionError",
+                    "FloatConversionError" => info_name == "FloatConversionError",
                     "JsonError" => info_name == "JsonError",
                     "Option" => info_name.starts_with("Option["),
                     "Result" => info_name.starts_with("Result["),

@@ -110,16 +110,31 @@ fn byte_and_int_anchors() {
 }
 
 #[test]
-fn noninteger_pairs_have_no_row() {
-    let integers = RANGES.map(|(ty, _, _)| ty);
+fn f04_float_numeric_catalog() {
     let mut rejected = 0;
+    let mut added = 0;
     for src in Primitive::ALL {
         for dst in Primitive::ALL {
-            if !integers.contains(&src) || !integers.contains(&dst) {
+            if !src.is_numeric() || !dst.is_numeric() {
                 assert_eq!(IntegerConversion::new(src, dst), None, "{src:?} {dst:?}");
                 rejected += 1;
+            } else if src.is_float() || dst.is_float() {
+                added += 1;
+                let row = IntegerConversion::new(src, dst).unwrap();
+                let total = match dst {
+                    Primitive::F32 => matches!(
+                        src,
+                        Primitive::F32 | Primitive::I8 | Primitive::I16 | Primitive::U8 | Primitive::U16
+                    ),
+                    Primitive::F64 | Primitive::Float => !matches!(
+                        src,
+                        Primitive::I64 | Primitive::Int | Primitive::U64 | Primitive::Usize
+                    ),
+                    _ => false,
+                };
+                assert_eq!(row.mode() == ConversionMode::Total, total, "{row:?}");
             }
         }
     }
-    assert_eq!(rejected, 189);
+    assert_eq!((added, rejected), (69, 120));
 }
