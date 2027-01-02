@@ -9,5 +9,12 @@
   "outputs":"Deterministic explicit offline generator per shared contract. Typed provider-facing bindings, positional local identifiers, validated borrowed inputs, bounded output writers, no retained pointers, unsafe invariants documented and reviewed, generation never compiles or loads code. No new dependencies.",
   "fixtures":"All shared 08a-d, independent cross-language compiled probes for generated C and Rust including image exact frame, Measurement and nested optional counted text with embedded NUL, malformed bool, absent vs empty, provider transport failure and domain code 987 with detail 00ff. Reject invalid.json at exports.decode.inputs[0].mode without creating destination. Cross-check archive marker, byte identical reordered documents, no SDK exceptions by package name.",
   "validation_commands":["python3 -B native-lab/sdk/yni/check4.py","cargo test --locked -p yom-driver --test f08_sdk","cargo fmt --all -- --check"],
+  "focused_validation":{
+    "revision":"38237869ac07f999f30a2c98c6ed89227ff1145e",
+    "checkout":"Linux server Yom-f08-sdk, clean",
+    "results":"All three validation_commands passed. Six opposite-language probes (scalar, image and nested, both provider languages); Rust launcher 1 passed, 0 failed with CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0. git diff --check 0ed94877..38237869 clean.",
+    "preparation":"Lead consumer preparation at 61ed335c against this SDK verified C and Rust archive SHA-256, one exact scalar plan marker each, package contents limited to archive, descriptor and manifest. No schema 4 Yom execution claimed.",
+    "remaining":"Joined compiler validation, dual-host CI and combined independent implementation review."
+  },
   "acceptance_criteria":"All assigned checks plus shared qualification and independent acceptance. No activation of F09 or ABI freeze. Withdraw isolated SDK change on failure."
 }
