@@ -1,5 +1,6 @@
 {
-  "id":"G1-01","phase":4,"required_phase_gate":"P3","owner":"Lead","status":"review","review_required":true,
+  "id":"G1-01","phase":4,"required_phase_gate":"P3","owner":"Lead","status":"changes_requested","review_required":true,
+  "initial_review":"be72b071: F03, F05 and source queries ACCEPT. F02 and integrated CHANGES_REQUESTED B1: missing merged source graph regression with a bundled sealed owner and canonical enum on both backends. Existing std.math and function-only dependencies do not cover the combination.",
   "checkpoint_implementation":"Lead preserved builder changes at 25637fdd, formatted at 81ad76e8. Builder corrected the dead-block diagnostic expectation only at be72b071.",
   "initial_validation":"Clean be72b07137e987a2c84f3376253bf715fe4320a3: all listed cargo commands passed on server (workspace test with --no-fail-fast). Focused 14; workspace 2269 passed, 2 ignored; release driver 146 passed, 1 ignored; release MIR 78 passed, 1 ignored. Listed gh workflow dispatch on this SHA passed https://github.com/yom-lang/yom-lang/actions/runs/53227427188: Windows 164832278028, Linux 164832278674, comparison 164836653612; Integrated main 164832279559 skipped.",
   "design_review":"Independent ACCEPT 675a310cb50a90e0970b03be7695f5fd89efb3be, no blockers. P3 and all nine prerequisites confirmed. Mutate lowered MIR only. Query local size must show arithmetic.Size, field width int and definition at exporter field token. Preserve old verifier APIs. Include two dependencies carrying tests for entry-only test selection.",
