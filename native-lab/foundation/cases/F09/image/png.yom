@@ -1,0 +1,52 @@
+import picture
+import std.convert
+
+pub struct Image:
+    width: int
+    height: int
+    pixels: buffer
+    invariant self.width > 0 and self.height > 0 and buffer_len(self.pixels) % 4 == 0 and (buffer_len(self.pixels) / 4) % self.width == 0 and (buffer_len(self.pixels) / 4) / self.width == self.height
+
+pub enum ImageErrorKind:
+    InvalidImage
+    TooLarge
+    Unknown
+    Transport
+    Protocol
+    InvalidResponse
+
+pub struct ImageError:
+    kind: ImageErrorKind
+    code: i32
+    detail: Option[buffer]
+
+fn classify(error: picture.NativeFailure) -> ImageErrorKind:
+    match error.kind:
+        case picture.NativeFailureKind.Transport:
+            return ImageErrorKind.Transport
+        case picture.NativeFailureKind.Protocol:
+            return ImageErrorKind.Protocol
+        case picture.NativeFailureKind.Domain:
+            if error.code == 1:
+                return ImageErrorKind.InvalidImage
+            if error.code == 2:
+                return ImageErrorKind.TooLarge
+            return ImageErrorKind.Unknown
+
+pub fn map_failure(error: picture.NativeFailure) -> ImageError:
+    return ImageError { kind: classify(error), code: error.code, detail: clone(error.detail) }
+
+pub fn validate(raw: picture.RawImage) -> Result[Image, ImageError]:
+    let w = convert.to_int(raw.width)
+    let h = convert.to_int(raw.height)
+    let n = buffer_len(raw.pixels)
+    if w <= 0 or h <= 0 or n % 4 != 0 or (n / 4) % w != 0 or (n / 4) / w != h:
+        return Result.Err(ImageError { kind: ImageErrorKind.InvalidResponse, code: 0, detail: Option.None })
+    return Result.Ok(Image { width: w, height: h, pixels: clone(raw.pixels) })
+
+pub fn decode(data: buffer) -> Result[Image, ImageError]:
+    match picture.decode(data):
+        case Result.Ok(raw):
+            return validate(raw)
+        case Result.Err(error):
+            return Result.Err(map_failure(error))

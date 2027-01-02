@@ -1,0 +1,37 @@
+import web
+
+pub struct Response:
+    status: u16
+    body: buffer
+
+pub enum HttpErrorKind:
+    Timeout
+    Unknown
+    Transport
+    Protocol
+    InvalidResponse
+
+pub struct HttpError:
+    kind: HttpErrorKind
+    code: i32
+    detail: Option[buffer]
+
+fn classify(error: web.NativeFailure) -> HttpErrorKind:
+    match error.kind:
+        case web.NativeFailureKind.Transport:
+            return HttpErrorKind.Transport
+        case web.NativeFailureKind.Protocol:
+            return HttpErrorKind.Protocol
+        case web.NativeFailureKind.Domain:
+            if error.code == 1:
+                return HttpErrorKind.Timeout
+            return HttpErrorKind.Unknown
+
+pub fn fetch(id: i32) -> Result[Response, HttpError]:
+    match web.fetch(id):
+        case Result.Ok(raw):
+            if raw.status < 100 or raw.status > 599:
+                return Result.Err(HttpError { kind: HttpErrorKind.InvalidResponse, code: 0, detail: Option.None })
+            return Result.Ok(Response { status: raw.status, body: clone(raw.body) })
+        case Result.Err(error):
+            return Result.Err(HttpError { kind: classify(error), code: error.code, detail: clone(error.detail) })
