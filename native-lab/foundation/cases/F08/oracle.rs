@@ -106,7 +106,7 @@ wire!(nested(id:i32,ptr:*mut u8) {
     0
 });
 fn main() {
-    let control=std::env::args().nth(1).is_some() as i32;
+    let control=std::env::args().nth(1).map_or(0,|s|s.parse::<i32>().unwrap());
     // SAFETY: single-threaded, abort-only; C run owns all its own allocations.
     #[cfg(provider)] unsafe { extern "C" {fn run(control:i32);} run(control); }
     #[cfg(not(provider))] caller::run(control);
@@ -138,7 +138,7 @@ mod caller {
         fn len(&self,off:usize,max:usize)->Option<usize> {
             let n=usize::from_le_bytes(self.get(off,8).try_into().unwrap()); (n<=max).then_some(n)
         }
-        fn validate(&self,status:i32)->Option<&'static str> {
+        fn validate(&self,status:i32,wrong_offset:bool)->Option<&'static str> {
             if status!=0 {return (1..=3).contains(&status).then_some("transport")}
             if self.bit(0)? {
                 let code=i32::from_le_bytes(self.get(4,4).try_into().unwrap());
@@ -147,7 +147,7 @@ mod caller {
                 return Some("unknown987:00ff")
             }
             let present=self.bit(64)?;
-            let a=self.len(32,3)?; let b=self.len(48,3)?;
+            let a=self.len(if wrong_offset {48} else {32},3)?; let b=self.len(48,3)?;
             let c=if present {Some(self.len(72,3)?)} else {None};
             assert!(self.bit(24)?);
             let text=|off,n| std::str::from_utf8(self.get(off,n)).ok();
@@ -187,9 +187,11 @@ mod caller {
             for id in 0..=21 {
                 let mut f=Frame::new(NESTED,&[24,64],&[32,48,72]);
                 let status=nested(id,f.ptr()); print!("{id} {status}");
+                if control==2 && id==3 { f.0[0]=0xff00; }
                 if control==1 && id==0 { f.get(72,8); }
-                let outcome=f.validate(status).unwrap_or("protocol"); println!(" {outcome}");
+                let outcome=f.validate(status,control==3 && id==1).unwrap_or("protocol"); println!(" {outcome}");
             }
+            if control==4 { scalar!(16,&[],yni4_picture_v1_flush(),&[]); }
             println!("calls {}",calls());
         }
     }

@@ -14,7 +14,7 @@ static void enter(byte *p) {
     assert(p && !((uintptr_t)p%8) && *p==255 && p[1]==255);
     count++;
 }
-int32_t API(version)(byte *p) { enter(p); *p=0; p[16]=1; return 0; }
+int32_t API(version)(byte *p) { enter(p); *p=0; int32_t version=1; memcpy(p+16,&version,4); return 0; }
 int32_t API(length)(const byte *b,uint64_t n,byte *p) {
     enter(p); assert(b && ((!n && !*b) || (n==3 && !memcmp(b,data,3))));
     *p=0; put(p+16,n); return 0;
@@ -35,7 +35,8 @@ int32_t API(limits)(LIMITS) {
     enter(p);
     assert(a==INT8_MIN && b==INT16_MIN && c==INT32_MIN && d==INT64_MIN &&
            e==UINT8_MAX && f==UINT16_MAX && g==UINT32_MAX && h==UINT64_MAX);
-    assert(!memcmp(&i,&(float){-0.0f},4) && !memcmp(&j,&(double){-0.0},8));
+    uint32_t sign32=UINT32_C(1)<<31; uint64_t sign64=UINT64_C(1)<<63;
+    assert(!memcmp(&i,&sign32,4) && !memcmp(&j,&sign64,8));
     assert(k==FLT_TRUE_MIN && l==DBL_TRUE_MIN);
     int args[]={m,n,o,q,r,s,t,u,v,w,x,y,z,aa,ab,ac,ad,ae,af};
     for(int idx=0;idx<19;idx++) assert(args[idx]==idx+1);
@@ -96,7 +97,7 @@ static int text(const byte *b,int n) {
     }
     return 1;
 }
-static const char *validate(const byte *p,int status) {
+static const char *validate(const byte *p,int status,int wrong_offset) {
     if(status) return status>=1 && status<=3 ? "transport" : "protocol";
     uint64_t tag=get(p,0,1);
     if(tag>1) return "protocol";
@@ -111,7 +112,7 @@ static const char *validate(const byte *p,int status) {
     int offsets[]={FIRST,SECOND,MAYBE}, count=present?3:2;
     uint64_t lens[3], values[3]={0};
     for(int i=0;i<count;i++) {
-        lens[i]=get(p,offsets[i],8); if(lens[i]>3) return "protocol";
+        lens[i]=get(p,wrong_offset && !i ? SECOND : offsets[i],8); if(lens[i]>3) return "protocol";
     }
     uint64_t flag=get(p,FLAG,1); if(flag>1) return "protocol";
     for(int i=0;i<count;i++) if(lens[i]) {
@@ -152,9 +153,11 @@ void run(int control) {
     for(int id=0;id<=21;id++) {
         p=frame(END,FLAG,FIRST);
         int status=nested(id,p); printf("%d %d",id,status);
+        if(control==2 && id==3) p[0]=0;
         if(control==1 && !id) (void)get(p,MAYBE,8);
-        const char *out=validate(p,status); printf(" %s\n",out); free(p);
+        const char *out=validate(p,status,control==3 && id==1); printf(" %s\n",out); free(p);
     }
+    if(control==4) { p=frame(16,0,0); assert(!API(flush)(p)); free(p); }
     printf("calls %d\n",calls());
 }
 #endif
