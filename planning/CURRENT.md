@@ -15,7 +15,7 @@ are accepted separately, not available in this compiler.
 `dx/g1-01`. Candidate `be72b071` passed server validation for declaration
 and generic identities, method and local verification, and source-project
 editor queries. [Dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/53227427188)
-and review are required before integration.
+passed. Independent acceptance is still required before integration.
 Preserve current public field access and all contract and ownership checks.
 No new native transport or F06 activation in this order.
 
