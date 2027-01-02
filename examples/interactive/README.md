@@ -16,8 +16,8 @@ with divisor `-1` before dividing.
 Run from the repository root:
 
 ```text
-rbuild cargo run --locked -p yom-cli -- run examples/interactive/calculator.yom
-rbuild cargo run --locked -p yom-cli -- run examples/interactive/student_grades.yom
+yom run examples/interactive/calculator.yom
+yom run examples/interactive/student_grades.yom
 ```
 
 `yom run` passes stdin/stdout/stderr through to the program, and the
@@ -65,45 +65,16 @@ Note the `+90\r\n` case: the CRLF terminator loses its CR,
 ordinary `Ok("")` read whose parse is `InvalidInteger` — distinct
 from EOF's `EndOfInput`.
 
-## Before/after readability and length
+## Following a failed read
 
-The fixed-input originals are `examples/core/calculator.yom`
-(56 lines: five operations on 20 and 6, a guarded division by zero,
-an unknown operation code) and `examples/core/student_grades.yom`
-(51 lines: five fixed students with totals, average, highest and
-lowest, plus one guarded invalid score). The interactive versions
-are narrower single-calculation programs — one division, one
-grade — so line counts are compared with that scope difference in
-mind, not as a like-for-like compression claim:
+Previously the calculator nested its second `match` inside the first
+successful read. Now `calculate` puts the two prompts and reads in order.
+`read_number()?` returns early with the same `InputError` on failure.
+Enter `x` first and the second prompt never appears. `main` handles the
+error once; `print_input_error` matches all six variants.
 
-| Program | Fixed lines | Interactive lines | What changed |
-|---|---|---|---|
-| calculator | 56 | 47 | Inputs move from `let a = 20` / `let b = 6` literals to prompted reads; the operation-code dispatch and the other four operations fall away because the interactive program performs one division. The guarded zero divisor stays a visible `if` before the division, joined by the minimum-dividend guard. |
-| student_grades | 51 | 53 | The fixed class table, totals loop and summary fall away; the one score is read and parsed, range-checked in `main`, then graded by the same contract-checked `grade_for` ladder. Two extra lines buy the two import lines and the shared `read_number`/`print_input_error` helpers. |
-
-Before, the failure a reader had to trace was a contract trap:
-calling `grade_for(105)` or dividing by zero aborted, so both fixed
-programs pre-guarded every call and stated handled errors as
-printed text beside a `bool`/guard. After, the same decisions read
-in the same places, but the *reason* a value is missing is data:
-`match read_number()` either hands the caller a parsed integer to
-guard and use, or an `InputError` variant to print. A reader can
-trace a failure from the source alone — `x` fails the syntax pass
-in `parse_int` and prints `invalid integer`; EOF fails the read and
-prints `end of input` — without consulting compiler internals, and
-can predict that changing a grade threshold in `grade_for` still
-changes exactly that ladder's output for in-range scores.
-
-The one new rule a beginner must learn is the `InputError` match:
-six unit variants, matched exhaustively exactly like any other
-enum, printed as literal messages in tag order and never branched
-on by message text. No simpler existing spelling carries the same
-information: an empty string would confuse EOF with an empty line,
-a sentinel integer would confuse overflow with a genuine value,
-and printing inside `read_line`/`parse_int` would hide which layer
-failed. The `?` in the shared `read_number` helper is the existing
-propagation rule (ADR-018) with one shared error type, so the
-helper reads as two lines because both operations already return
-`Result[_, InputError]`. This assessment is the builder's
-before/after comparison for the independent reviewer; it is not
-itself the release readability verdict (see `docs/CORE.md`).
+In `report_grade`, 101 is a successful parse but not a valid score.
+The range check prints `out of range` instead of breaking `grade_for`'s
+contract. Compare the [fixed-input applications](../core/README.md):
+they also validate before calling functions with preconditions, but
+do not need to handle EOF or bad text.

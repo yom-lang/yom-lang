@@ -5,6 +5,14 @@ the local `task_core` package for task records, invariants, contracts, the
 `Display` protocol on `Task`, bounded generic algorithms over `List[Task]`,
 CSV record encoding, and text helpers from `std.string`.
 
+Trace `remove` in [main](src/main.yom): `parse_id`, `load_into` and
+`task_core.require_index` all return errors as strings, so `?` stops the
+command before saving if any step fails. [The library](task_core/src/lib.yom)
+keeps `task_index` for callers that want a position or `-1`. Removing a
+task requires a match, so the wrapper turns absence into `Task ID not found.`
+with the requested number in place of `ID`. Listing borrows tasks; marking
+one done uses `for mut` to change it in place.
+
 Run from the repository root with a development compiler:
 
 ```powershell

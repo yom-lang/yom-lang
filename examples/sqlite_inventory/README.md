@@ -7,6 +7,13 @@ read-only SQLite database. Stderr notes from the worker are printed as
 `worker: ...` lines before the stdout answer they precede; closing
 stdin gets a farewell line, and `finish` reports the exit status.
 
+In [the client](main.yom), `total_message` uses `?` to stop at the first
+missing or invalid number. `print_total` handles the error by showing the
+original line. A malformed reply is different from a broken pipe: the
+former leaves the session running, while a failed exchange returns and
+the owned child is cancelled and reaped. The pump handles partial lines
+and drains stderr as well as stdout.
+
 The database needs one table:
 
 ```sql
