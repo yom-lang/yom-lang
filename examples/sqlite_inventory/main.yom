@@ -43,44 +43,46 @@ fn print_status(status: Termination):
         case Termination.Signaled(signal):
             print("Worker signaled: " + to_string(signal))
 
-fn number_field(text: string, index: int) -> Option[int]:
+fn number_field(text: string, index: int) -> Result[int, string]:
     match string.split_at(text, " ", index):
         case Option.Some(field):
             match convert.parse_int(field):
                 case Result.Ok(number):
-                    return Option.Some(number)
+                    return Result.Ok(number)
                 case Result.Err(error):
-                    return Option.None
+                    return Result.Err("Invalid integer")
         case Option.None:
-            return Option.None
+            return Result.Err("Missing field")
+
+fn total_message(line: string) -> Result[string, string]:
+    let units = number_field(line, 1)?
+    let count = number_field(line, 2)?
+    return Result.Ok("Items: " + to_string(count) + ", units: " + to_string(units))
 
 fn print_total(line: string):
-    match number_field(line, 1):
-        case Option.Some(units):
-            match number_field(line, 2):
-                case Option.Some(count):
-                    print("Items: " + to_string(count) + ", units: " + to_string(units))
-                case Option.None:
-                    print("Worker TOTAL: " + line)
-        case Option.None:
+    match total_message(line):
+        case Result.Ok(message):
+            print(message)
+        case Result.Err(error):
             print("Worker TOTAL: " + line)
 
 fn print_value(line: string):
     match number_field(line, 1):
-        case Option.Some(cents):
+        case Result.Ok(cents):
             if cents >= 0:
                 let dollars = cents / 100
-                print("Stock value: " + to_string(dollars) + " dollars " + to_string(cents - dollars * 100) + " cents")
+                let change = cents % 100
+                print("Stock value: " + to_string(dollars) + " dollars " + to_string(change) + " cents")
             else:
                 print("Worker VALUE: " + line)
-        case Option.None:
+        case Result.Err(error):
             print("Worker VALUE: " + line)
 
 fn print_bye(line: string):
     match number_field(line, 1):
-        case Option.Some(requests):
+        case Result.Ok(requests):
             print("Worker answered " + to_string(requests) + " requests")
-        case Option.None:
+        case Result.Err(error):
             print("Worker farewell: " + line)
 
 fn await_answer(mut child: Child, input: buffer) -> Option[string]:

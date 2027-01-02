@@ -11,12 +11,11 @@ fn argument(args: Arguments, index: int) -> string:
         case Option.None:
             return ""
 
-fn quantity(text: string) -> int:
-    match convert.parse_int(text):
-        case Result.Ok(n):
-            return n
-        case Result.Err(error):
-            return -1
+fn direct_order(args: Arguments) -> Result[void, InputError]:
+    let target = convert.parse_int(argument(args, 0))?
+    let current = convert.parse_int(argument(args, 2))?
+    order(target, argument(args, 1), current)
+    return Result.Ok()
 
 fn order(target: int, item: string, current: int):
     if target < 0 or current < 0:
@@ -28,26 +27,17 @@ fn order(target: int, item: string, current: int):
     let amount = stock.needed(target, current)
     print(item + ": order " + to_string(amount))
 
-fn saved_target(text: string) -> Option[int]:
-    match json.parse(text):
-        case Result.Ok(document):
-            match json.field(document, "target"):
-                case Result.Ok(found):
-                    match found:
-                        case Option.Some(value):
-                            match json.as_int(value):
-                                case Result.Ok(target):
-                                    if target < 0:
-                                        return Option.None
-                                    return Option.Some(target)
-                                case Result.Err(error):
-                                    return Option.None
-                        case Option.None:
-                            return Option.None
-                case Result.Err(error):
-                    return Option.None
-        case Result.Err(error):
-            return Option.None
+fn saved_target(text: string) -> Result[Option[int], JsonError]:
+    let document = json.parse(text)?
+    let field = json.field(document, "target")?
+    match field:
+        case Option.Some(value):
+            let target = json.as_int(value)?
+            if target < 0:
+                return Result.Ok(Option.None)
+            return Result.Ok(Option.Some(target))
+        case Option.None:
+            return Result.Ok(Option.None)
 
 fn save_target(path: string, number: int):
     if number < 0:
@@ -64,14 +54,28 @@ fn save_target(path: string, number: int):
         case Result.Err(error):
             print("Could not save target.")
 
-fn load_target(path: string, item: string, number: int):
-    match fs.read_text(path):
-        case Result.Ok(text):
-            match saved_target(text):
+fn order_with_target(target: int, item: string, current: string):
+    match convert.parse_int(current):
+        case Result.Ok(number):
+            order(target, item, number)
+        case Result.Err(error):
+            print("Quantities must be nonnegative integers.")
+
+fn order_from_settings(text: string, item: string, current: string):
+    match saved_target(text):
+        case Result.Ok(found):
+            match found:
                 case Option.Some(target):
-                    order(target, item, number)
+                    order_with_target(target, item, current)
                 case Option.None:
                     print("Invalid saved target.")
+        case Result.Err(error):
+            print("Invalid saved target.")
+
+fn load_target(path: string, item: string, current: string):
+    match fs.read_text(path):
+        case Result.Ok(text):
+            order_from_settings(text, item, current)
         case Result.Err(error):
             match error:
                 case FileError.NotFound:
@@ -87,21 +91,29 @@ fn load_target(path: string, item: string, number: int):
                 case FileError.Io:
                     print("Could not read settings.")
 
-fn settings(path: string, item: string, number: int):
+fn settings(path: string, item: string, number: string):
     if item == "--set-target":
-        save_target(path, number)
+        match convert.parse_int(number):
+            case Result.Ok(target):
+                save_target(path, target)
+            case Result.Err(error):
+                print("Target must be a nonnegative integer.")
         return
     load_target(path, item, number)
 
 fn report(args: Arguments):
     if env.count(args) == 3:
-        order(quantity(argument(args, 0)), argument(args, 1), quantity(argument(args, 2)))
-        return
+        match direct_order(args):
+            case Result.Ok():
+                return
+            case Result.Err(error):
+                print("Quantities must be nonnegative integers.")
+                return
     if env.count(args) != 2:
         print("Usage: restock [TARGET] ITEM CURRENT | --set-target TARGET")
         return
     let item = argument(args, 0)
-    let number = quantity(argument(args, 1))
+    let number = argument(args, 1)
     match env.get("RESTOCK_SETTINGS"):
         case Result.Ok(setting):
             match setting:

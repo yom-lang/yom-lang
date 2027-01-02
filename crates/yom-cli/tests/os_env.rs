@@ -74,6 +74,14 @@ fn restock_persists_only_on_explicit_request() {
     );
     run(&["Green tea", "5"], "Green tea: order 7");
     run(
+        &["Green tea", "bad"],
+        "Quantities must be nonnegative integers.",
+    );
+    run(
+        &["--set-target", "bad"],
+        "Target must be a nonnegative integer.",
+    );
+    run(
         &["--set-target", "-1"],
         "Target must be a nonnegative integer.",
     );
@@ -83,6 +91,7 @@ fn restock_persists_only_on_explicit_request() {
     );
     std::fs::write(&settings, "oops").unwrap();
     run(&["Tea", "5"], "Invalid saved target.");
+    run(&["Tea", "bad"], "Invalid saved target.");
     assert_eq!(std::fs::read_to_string(&settings).unwrap(), "oops");
     std::fs::write(&settings, "{\"target\":-1}").unwrap();
     run(&["Tea", "5"], "Invalid saved target.");

@@ -11,6 +11,7 @@ fn measure(b: buffer) -> int:
 fn append_one(mut b: buffer) -> int:
     requires buffer_len(b) == 2
     ensures old(buffer_len(b)) == 2
+    ensures buffer_len(b) == old(buffer_len(b)) + 1
     ensures buffer_len(b) == 3
     ensures result == 3
     buffer_push(b, 65)
@@ -22,7 +23,7 @@ fn measure_text(s: string) -> int:
     return string_len(s)
 
 fn main():
-    var empty = buffer_new()
+    let empty = buffer_new()
     print(measure(empty))
 
     var bytes = buffer_new()
@@ -32,6 +33,7 @@ fn main():
     print(append_one(mut bytes))
     print(buffer_len(bytes))
 
-    var text = "é\0"
+    # Two UTF-8 bytes for é and one for the embedded zero.
+    let text = "é\0"
     print(measure_text(text))
     print(string_len(text))

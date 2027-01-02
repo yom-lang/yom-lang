@@ -3,6 +3,8 @@ pub fn needed(target: int, current: int) -> int:
     requires current >= 0
     ensures result >= 0
     ensures result <= target
+    ensures current < target or result == 0
+    ensures current >= target or result == target - current
     if current >= target:
         return 0
     return target - current

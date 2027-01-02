@@ -155,6 +155,8 @@ pub(crate) fn analyze_path(path: &Path) -> Analysis {
 mod argument_inputs;
 
 #[cfg(test)]
+mod modern_examples;
+#[cfg(test)]
 mod os_host;
 #[cfg(test)]
 mod os_json;

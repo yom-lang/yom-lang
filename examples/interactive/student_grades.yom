@@ -41,13 +41,18 @@ fn grade_for(score: int) -> string:
     else:
         return "F"
 
-fn main():
+fn report_grade() -> Result[void, InputError]:
     print("Score:")
-    match read_number():
-        case Result.Ok(score):
-            if score >= 0 and score <= 100:
-                print(grade_for(score))
-            else:
-                print("out of range")
+    let score = read_number()?
+    if score < 0 or score > 100:
+        print("out of range")
+    else:
+        print(grade_for(score))
+    return Result.Ok()
+
+fn main():
+    match report_grade():
+        case Result.Ok():
+            return
         case Result.Err(error):
             print_input_error(error)

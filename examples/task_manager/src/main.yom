@@ -159,9 +159,7 @@ fn remove_task(path: string, id_text: string) -> Result[void, string]:
     let id = parse_id(id_text)?
     var tasks: List[task_core.Task] = List()
     load_into(path, mut tasks)?
-    let index = task_core.task_index(tasks, id)
-    if index < 0:
-        return Result.Err("Task " + to_string(id) + " not found.")
+    let index = task_core.require_index(tasks, id)?
     match tasks.remove_at(index):
         case Option.Some(removed):
             save_tasks(path, tasks)?

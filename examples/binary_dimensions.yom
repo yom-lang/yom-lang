@@ -1,40 +1,64 @@
 import std.bytes
 import std.fs
 
-fn main():
+fn encode(mut header: buffer, offset: int, value: u32) -> Result[void, bytes.ByteError]:
+    bytes.write_u32_be(mut header, offset, value)?
+    let written = bytes.read_u32_be(header, offset)?
+    assert written == value
+    return Result.Ok()
+
+fn save_dimensions() -> Result[void, string]:
     var header = buffer_new()
-    while buffer_len(header) < 8:
+    for index in 0 .. 8:
         buffer_push(header, 0)
-    match bytes.write_u32_be(mut header, 0, 640):
+    match encode(mut header, 0, 640):
         case Result.Ok():
             assert buffer_len(header) == 8
         case Result.Err(error):
-            print("Cannot encode width")
-            return
-    match bytes.write_u32_be(mut header, 4, 480):
+            return Result.Err("Cannot encode width")
+    match encode(mut header, 4, 480):
         case Result.Ok():
             assert buffer_len(header) == 8
         case Result.Err(error):
-            print("Cannot encode height")
-            return
+            return Result.Err("Cannot encode height")
     match fs.write_bytes("dimensions.bin", header):
         case Result.Ok():
-            show_dimensions()
+            return Result.Ok()
         case Result.Err(error):
-            print("Cannot save dimensions")
+            return Result.Err("Cannot save dimensions")
+
+fn main():
+    match save_dimensions():
+        case Result.Ok():
+            show_dimensions()
+        case Result.Err(message):
+            print(message)
+
+fn show_field(data: buffer, offset: int, name: string):
+    match bytes.read_u32_be(data, offset):
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(error):
+            print("Missing " + name)
 
 fn show_dimensions():
     match fs.read_bytes_with_limit("dimensions.bin", 8):
         case Result.Ok(data):
-            match bytes.read_u32_be(data, 0):
-                case Result.Ok(width):
-                    print(width)
-                case Result.Err(error):
-                    print("Missing width")
-            match bytes.read_u32_be(data, 4):
-                case Result.Ok(height):
-                    print(height)
-                case Result.Err(error):
-                    print("Missing height")
+            show_field(data, 0, "width")
+            show_field(data, 4, "height")
         case Result.Err(error):
             print("Cannot read dimensions")
+
+test "a four-byte header has no height":
+    var data = buffer_new()
+    for index in 0 .. 4:
+        buffer_push(data, 0)
+    match bytes.read_u32_be(data, 4):
+        case Result.Ok(value):
+            assert false
+        case Result.Err(error):
+            match error:
+                case bytes.ByteError.Bounds:
+                    assert true
+                case bytes.ByteError.Overflow:
+                    assert false

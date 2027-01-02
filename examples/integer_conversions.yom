@@ -10,3 +10,13 @@ fn main():
             print(value)
         case Result.Err(error):
             print("Out of range")
+
+test "one above the largest byte does not wrap":
+    let number: int = 256
+    match convert.try_u8(number):
+        case Result.Ok(value):
+            assert false
+        case Result.Err(error):
+            match error:
+                case ConversionError.OutOfRange:
+                    assert true

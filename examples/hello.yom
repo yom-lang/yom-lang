@@ -3,10 +3,8 @@ fn add(a: int, b: int) -> int:
 
 fn main():
     let name = "Yom"
-    var count = 0
-    while count < 3:
+    for count in 0 .. 3:
         print(name)
-        count += 1
 
 test "addition":
     assert add(2, 3) == 5

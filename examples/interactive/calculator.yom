@@ -28,20 +28,22 @@ fn print_input_error(error: InputError):
         case InputError.Overflow:
             print("integer overflow")
 
-fn main():
+fn calculate() -> Result[void, InputError]:
     print("Dividend:")
-    match read_number():
-        case Result.Ok(dividend):
-            print("Divisor:")
-            match read_number():
-                case Result.Ok(divisor):
-                    if divisor == 0:
-                        print("division by zero")
-                    else if dividend == -9223372036854775808 and divisor == -1:
-                        print("integer overflow")
-                    else:
-                        print(dividend / divisor)
-                case Result.Err(error):
-                    print_input_error(error)
+    let dividend = read_number()?
+    print("Divisor:")
+    let divisor = read_number()?
+    if divisor == 0:
+        print("division by zero")
+    else if dividend == -9223372036854775808 and divisor == -1:
+        print("integer overflow")
+    else:
+        print(dividend / divisor)
+    return Result.Ok()
+
+fn main():
+    match calculate():
+        case Result.Ok():
+            return
         case Result.Err(error):
             print_input_error(error)

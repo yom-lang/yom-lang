@@ -152,11 +152,11 @@ fn loads_language_example_fixture() {
     let id = map.load_file(&path).expect("language example loads");
     let file = map.file(id).expect("file exists");
 
-    assert_eq!(file.line_count(), 13);
+    assert_eq!(file.line_count(), 11);
     assert_eq!(file.line_text(1), Some("fn add(a: int, b: int) -> int:"));
-    assert_eq!(file.line_text(11), Some("test \"addition\":"));
-    assert_eq!(file.line_text(12), Some("    assert add(2, 3) == 5"));
-    assert_eq!(file.line_text(13), Some(""));
+    assert_eq!(file.line_text(9), Some("test \"addition\":"));
+    assert_eq!(file.line_text(10), Some("    assert add(2, 3) == 5"));
+    assert_eq!(file.line_text(11), Some(""));
 }
 
 #[test]

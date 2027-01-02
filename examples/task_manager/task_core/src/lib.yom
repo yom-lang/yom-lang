@@ -63,6 +63,13 @@ pub fn task_index(tasks: List[Task], id: int) -> int:
         index += 1
     return found
 
+# Removal needs a matching record, not an optional position.
+pub fn require_index(tasks: List[Task], id: int) -> Result[int, string]:
+    let index = task_index(tasks, id)
+    if index < 0:
+        return Result.Err("Task " + to_string(id) + " not found.")
+    return Result.Ok(index)
+
 pub fn completed_count(tasks: List[Task]) -> int:
     ensures result >= 0
     var total = 0
