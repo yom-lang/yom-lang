@@ -2528,6 +2528,32 @@ mod collection_project_tests {
     }
 
     #[test]
+    fn g1_identity_merged_json_owner_and_error_interpreter() {
+        let library = concat!(
+            include_str!("../tests/fixtures/os_json/sample/lib.yom"),
+            "\npub struct Input:\n    text: string\n",
+        );
+        run_project(
+            "g1-merged-json",
+            Some(library),
+            r#"import lists
+import std.json
+fn show(input: lists.Input):
+    let parsed: Result[JsonValue, JsonError] = lists.parsed(input.text)
+    match parsed:
+        case Result.Ok(value):
+            print(json.serialize(value))
+        case Result.Err(error):
+            print("invalid")
+fn main():
+    show(lists.Input { text: "[7]" })
+    show(lists.Input { text: "[" })
+"#,
+            "[7]\ninvalid\n",
+        );
+    }
+
+    #[test]
     fn g1_identity_imported_invariant_span() {
         let root = std::env::temp_dir().join(format!("yom-g1-invariant-{}", std::process::id()));
         for name in ["app", "model"] {

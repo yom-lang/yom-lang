@@ -312,6 +312,37 @@ fn private_size_export_reports_merged_exposure_at_return_annotation() {
 }
 
 #[test]
+fn g1_identity_merged_json_owner_and_error_native() {
+    // The sample alone is functions-only. Input forces the merged project
+    // route while std.json still supplies separately checked wrappers.
+    let root = TempDir::new("g1-merged-json");
+    let library = concat!(
+        include_str!("fixtures/os_json/sample/lib.yom"),
+        "\npub struct Input:\n    text: string\n",
+    );
+    let app = result_app(
+        &root,
+        library,
+        r#"import std.json
+fn show(input: relay.Input):
+    let parsed: Result[JsonValue, JsonError] = relay.parsed(input.text)
+    match parsed:
+        case Result.Ok(value):
+            print(json.serialize(value))
+        case Result.Err(error):
+            print("invalid")
+fn main():
+    show(relay.Input { text: "[7]" })
+    show(relay.Input { text: "[" })
+"#,
+    );
+    let checked = check_file(&app);
+    assert!(!checked.internal, "{:?}", checked.diagnostics);
+    assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+    assert_eq!(run_native("g1-merged-json-bin", &app), "[7]\ninvalid\n");
+}
+
+#[test]
 fn os_results_and_copyable_status_survive_native_module_calls() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/os_types/app/main.yom");
     assert_eq!(
