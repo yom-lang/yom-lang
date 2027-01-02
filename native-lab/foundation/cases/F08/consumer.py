@@ -37,9 +37,8 @@ def prepare(root, language):
 
         if language == "rust":
             rust = ["rustc", "--edition=2021", "-C", "panic=abort", "-D", "warnings"]
-            run(*rust, "--crate-type=rlib", "--crate-name=provider", "provider.rs")
-            run(*rust, "--crate-type=staticlib", "adapter.rs", "--extern",
-                "provider=libprovider.rlib", "-o", archive)
+            run(*rust, "--crate-name=picture", "--crate-type=staticlib", "adapter.rs",
+                "-o", archive)
         elif WIN:
             run("cl", "/nologo", "/std:c11", "/WX", "/MD", "/c", "adapter.c", "provider.c")
             run("lib", "/nologo", f"/OUT:{archive}", "adapter.obj", "provider.obj")
