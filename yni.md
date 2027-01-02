@@ -504,3 +504,10 @@ Bundled composition, binary files, 24 codecs, bulk operations and binary
 dimensions example accepted. Server: 2,376 workspace and 13 release tests
 passed. Run 53268946297 passed (Linux 164964819114, Windows 164964819386,
 comparison 164968675327). No action requested, phase gate or release.
+
+## YNI-046 - 2027-01-02 - INFO - Float conversions and ABI oracles
+
+`dx/alpha5` at `941d9076` includes independently accepted `44001c77`
+(F04-05A, F08-03A/B). Server 2389 passed, 2 ignored. Run 53286515940
+passed (Linux 165021109953, Windows 165021110164, comparison 165026962680).
+Schema 4 production integration is next. No action, phase gate or release.
