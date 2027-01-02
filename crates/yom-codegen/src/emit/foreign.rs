@@ -58,7 +58,12 @@ impl CodegenContext<'_> {
                 Primitive::Bool => 9,
                 p => p.layout().size as i64,
             };
-            (builder.ins().iconst(types::I64, width), 16, "yom_frame_open", "yom_frame_check")
+            (
+                builder.ins().iconst(types::I64, width),
+                16,
+                "yom_frame_open",
+                "yom_frame_check",
+            )
         };
         let (line, column) = env_call_location(builder, self.sources, span);
         let open = declare_import(

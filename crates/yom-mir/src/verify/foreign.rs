@@ -55,7 +55,10 @@ impl ForeignGrants {
         for (id, tree) in trees {
             self.invalid |= !self.frames.contains_key(&id)
                 || !matches!(self.signatures.get(&id), Some(ForeignSignature::Frame(f)) if f.result.is_none());
-            self.invalid |= self.trees.insert(id, tree.clone()).is_some_and(|old| old != tree);
+            self.invalid |= self
+                .trees
+                .insert(id, tree.clone())
+                .is_some_and(|old| old != tree);
         }
         self
     }
@@ -77,26 +80,40 @@ impl ForeignGrants {
 }
 
 impl Verifier {
-    fn valid_node(&self, node: &FrameNode, depth: usize, count: &mut usize, cursor: &mut u32) -> bool {
+    fn valid_node(
+        &self,
+        node: &FrameNode,
+        depth: usize,
+        count: &mut usize,
+        cursor: &mut u32,
+    ) -> bool {
         if depth > 8 {
             return false;
         }
         if let FrameNode::Record(id, fields) = node {
-            let Some(info) = self.structs.get(id) else { return false };
-            if fields.is_empty() || fields.len() != info.fields.len() || info.collection.is_some()
-                || info.destruction_hook.is_some() {
+            let Some(info) = self.structs.get(id) else {
+                return false;
+            };
+            if fields.is_empty()
+                || fields.len() != info.fields.len()
+                || info.collection.is_some()
+                || info.destruction_hook.is_some()
+            {
                 return false;
             }
             let mut types = Vec::new();
             for ((name, child), field) in fields.iter().zip(&info.fields) {
-                if field.name != *name || field.ty != child.ty()
-                    || !self.valid_node(child, depth + 1, count, cursor) {
+                if field.name != *name
+                    || field.ty != child.ty()
+                    || !self.valid_node(child, depth + 1, count, cursor)
+                {
                     return false;
                 }
                 types.push(field.ty);
             }
             return struct_slot_layout(&types).is_ok_and(|(layout, offsets)| {
-                layout == info.layout && info.copyable == node.copyable()
+                layout == info.layout
+                    && info.copyable == node.copyable()
                     && info.fields.iter().map(|f| f.offset).eq(offsets)
             });
         }
@@ -112,24 +129,43 @@ impl Verifier {
                     return false;
                 }
                 *cursor = (*cursor + capacity).next_multiple_of(8);
-                *cursor <= 33_554_432 && match p {
-                    Primitive::Buffer | Primitive::String => true,
-                    Primitive::Void | Primitive::Int | Primitive::Usize | Primitive::Float => false,
-                    _ => depth > 1 && *capacity == 0,
-                }
+                *cursor <= 33_554_432
+                    && match p {
+                        Primitive::Buffer | Primitive::String => true,
+                        Primitive::Void | Primitive::Int | Primitive::Usize | Primitive::Float => {
+                            false
+                        }
+                        _ => depth > 1 && *capacity == 0,
+                    }
             }
             FrameNode::Optional(id, offset, child) => {
-                let Some(info) = self.enums.get(id) else { return false };
-                let Ok(slot) = slot_layout(child.ty()) else { return false };
+                let Some(info) = self.enums.get(id) else {
+                    return false;
+                };
+                let Ok(slot) = slot_layout(child.ty()) else {
+                    return false;
+                };
                 let align = slot.align.max(4);
-                *offset == start && self.valid_node(child, depth + 1, count, cursor)
+                *offset == start
+                    && self.valid_node(child, depth + 1, count, cursor)
                     && info.copyable == child.copyable()
-                    && info.layout == (Layout { size: 2 * align, align })
-                    && info.payload_offset == align && info.variants.len() == 2
-                    && info.variants[0].name == "None" && info.variants[0].discriminant == 0
+                    && info.layout
+                        == (Layout {
+                            size: 2 * align,
+                            align,
+                        })
+                    && info.payload_offset == align
+                    && info.variants.len() == 2
+                    && info.variants[0].name == "None"
+                    && info.variants[0].discriminant == 0
                     && info.variants[0].payload.is_empty()
-                    && info.variants[1].name == "Some" && info.variants[1].discriminant == 1
-                    && info.variants[1].payload.iter().map(|f| (f.ty, f.offset)).eq([(child.ty(), align)])
+                    && info.variants[1].name == "Some"
+                    && info.variants[1].discriminant == 1
+                    && info.variants[1]
+                        .payload
+                        .iter()
+                        .map(|f| (f.ty, f.offset))
+                        .eq([(child.ty(), align)])
             }
             FrameNode::Record(..) => unreachable!(),
         }
@@ -147,10 +183,15 @@ impl Verifier {
         if dest != Some(Type::Enum(graph.result)) {
             return false;
         }
-        let ForeignSignature::Frame(frame) = signature else { return false };
+        let ForeignSignature::Frame(frame) = signature else {
+            return false;
+        };
         if !self.foreign_grants.symbols.contains_key(&id)
-            || !matches!(self.foreign_grants.target.as_deref(),
-                Some("x86_64-unknown-linux-gnu" | "x86_64-pc-windows-msvc")) {
+            || !matches!(
+                self.foreign_grants.target.as_deref(),
+                Some("x86_64-unknown-linux-gnu" | "x86_64-pc-windows-msvc")
+            )
+        {
             return false;
         }
         let success = match (frame.result, self.foreign_grants.trees.get(&id)) {
@@ -223,10 +264,7 @@ impl Verifier {
             false,
         ) && valid(
             graph.result,
-            &[
-                ("Ok", success),
-                ("Err", Some(Type::Struct(graph.failure))),
-            ],
+            &[("Ok", success), ("Err", Some(Type::Struct(graph.failure)))],
             false,
         )
     }

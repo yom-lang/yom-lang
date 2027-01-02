@@ -1796,11 +1796,8 @@ pub fn check_module_with_native_results(
         for _ in 0..function.options {
             success = checker.intern_option(success, function.span);
         }
-        let return_type = checker.intern_result(
-            success,
-            Type::Struct(function.failure),
-            function.span,
-        );
+        let return_type =
+            checker.intern_result(success, Type::Struct(function.failure), function.span);
         checker.external_signatures.insert(
             function.symbol,
             FunctionSig {

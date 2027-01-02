@@ -153,7 +153,11 @@ impl ForeignSignature {
         Self::frame_signature(params, None, detail)
     }
 
-    fn frame_signature(params: &[Primitive], result: Option<Primitive>, detail: u32) -> Option<Self> {
+    fn frame_signature(
+        params: &[Primitive],
+        result: Option<Primitive>,
+        detail: u32,
+    ) -> Option<Self> {
         let scalar = |p| {
             !matches!(
                 p,
@@ -165,8 +169,10 @@ impl ForeignSignature {
                     | Primitive::Usize
             )
         };
-        if params.len() > 31 || detail > 65_536
-            || result.is_some_and(|p| !scalar(p) && p != Primitive::Void) {
+        if params.len() > 31
+            || detail > 65_536
+            || result.is_some_and(|p| !scalar(p) && p != Primitive::Void)
+        {
             return None;
         }
         let mut words = 1;

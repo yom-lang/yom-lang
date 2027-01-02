@@ -45,7 +45,10 @@ impl Output {
         for field in value["fields"].as_array().unwrap() {
             let key = field["name"].as_str().unwrap();
             let child = Self::new(&field["type"], records);
-            declaration.push_str(&format!("    {key}: {}\n", child.spelling(&records.ordered)));
+            declaration.push_str(&format!(
+                "    {key}: {}\n",
+                child.spelling(&records.ordered)
+            ));
             fields.push((key.to_owned(), child));
         }
         records.ordered[index].1 = declaration;

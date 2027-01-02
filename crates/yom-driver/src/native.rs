@@ -958,7 +958,8 @@ pub(crate) fn validate_native_package(
                 outputs.insert(operation.name.clone(), std::sync::Arc::new(output));
                 yom_mir::ForeignSignature::structured(&types, operation.detail_capacity)
             } else {
-                let result = yom_types::Primitive::from_name(operation.result.as_str().unwrap()).unwrap();
+                let result =
+                    yom_types::Primitive::from_name(operation.result.as_str().unwrap()).unwrap();
                 yom_mir::ForeignSignature::frame(&types, result, operation.detail_capacity)
             }
             .ok_or_else(|| format!("exports.{}: invalid frame signature", operation.name))?;

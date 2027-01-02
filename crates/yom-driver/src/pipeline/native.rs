@@ -32,7 +32,14 @@ pub(super) fn exports(package: &crate::native::NativePackage) -> Vec<ModuleExpor
         .collect();
     if let Some(types) = &package.declarations {
         for (name, kind) in std::iter::once((&types.module.enums[0].name, ModuleExportKind::Enum))
-            .chain(types.module.structs.iter().map(|s| (&s.name, ModuleExportKind::Struct))) {
+            .chain(
+                types
+                    .module
+                    .structs
+                    .iter()
+                    .map(|s| (&s.name, ModuleExportKind::Struct)),
+            )
+        {
             exports.push(ModuleExport {
                 name: name.name.clone(),
                 // Resolver placeholder keys share one namespace with exports;
@@ -93,7 +100,8 @@ pub(super) fn check(
             None => Type::Primitive(export.signature.result()),
             Some(Output::Leaf(p, _)) => Type::Primitive(*p),
             Some(Output::Record(i, _)) => Type::Struct(
-                resolution.symbol_at(types.module.structs[*i].name.span)
+                resolution
+                    .symbol_at(types.module.structs[*i].name.span)
                     .expect("projected native declarations"),
             ),
             Some(Output::Optional(_)) => unreachable!(),
@@ -121,7 +129,11 @@ pub(super) fn check(
     )
 }
 
-pub(super) type Binding = (yom_hir::OperationId, yom_mir::FrameResult, Option<Arc<FrameNode>>);
+pub(super) type Binding = (
+    yom_hir::OperationId,
+    yom_mir::FrameResult,
+    Option<Arc<FrameNode>>,
+);
 
 fn bind(
     output: &Output,
@@ -146,7 +158,10 @@ fn bind(
             let id = resolution.symbol_at(declarations.structs[*index].name.span)?;
             let mut bound = Vec::new();
             for (name, child) in fields {
-                bound.push((name.clone(), bind(child, declarations, resolution, info, cursor)?));
+                bound.push((
+                    name.clone(),
+                    bind(child, declarations, resolution, info, cursor)?,
+                ));
             }
             FrameNode::Record(id, bound)
         }
@@ -180,7 +195,8 @@ pub(super) fn frames(
         };
         for export in &package.exports {
             let tree = if let Some(output) = &export.structured {
-                let mut cursor = (16 + export.signature.detail_capacity().unwrap()).next_multiple_of(8);
+                let mut cursor =
+                    (16 + export.signature.detail_capacity().unwrap()).next_multiple_of(8);
                 let Some(node) = bind(output, &types.module, resolution, info, &mut cursor) else {
                     continue;
                 };
@@ -188,11 +204,14 @@ pub(super) fn frames(
             } else {
                 None
             };
-            let success = tree.as_deref().map(FrameNode::ty)
+            let success = tree
+                .as_deref()
+                .map(FrameNode::ty)
                 .unwrap_or_else(|| Type::Primitive(export.signature.result()));
-            let Some((result, _, _)) = info.result_bindings().find(|(_, ok, err)| {
-                *ok == success && *err == Type::Struct(failure)
-            }) else {
+            let Some((result, _, _)) = info
+                .result_bindings()
+                .find(|(_, ok, err)| *ok == success && *err == Type::Struct(failure))
+            else {
                 continue;
             };
             bindings.push((
@@ -211,10 +230,7 @@ pub(super) fn frames(
 }
 
 /// This table is frozen before lowering; no candidate MIR data is consulted.
-pub(super) fn grants(
-    prepared: &[PreparedModule],
-    frames: &[Binding],
-) -> yom_mir::ForeignGrants {
+pub(super) fn grants(prepared: &[PreparedModule], frames: &[Binding]) -> yom_mir::ForeignGrants {
     if !prepared
         .iter()
         .any(|m| matches!(&m.body, PreparedBody::Native(_)))
@@ -237,5 +253,9 @@ pub(super) fn grants(
     )
     .with_target(crate::target::DEFAULT_TARGET.triple())
     .with_frames(frames.iter().map(|(id, graph, _)| (*id, *graph)))
-    .with_trees(frames.iter().filter_map(|(id, _, tree)| Some((*id, tree.clone()?))))
+    .with_trees(
+        frames
+            .iter()
+            .filter_map(|(id, _, tree)| Some((*id, tree.clone()?))),
+    )
 }

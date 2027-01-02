@@ -521,16 +521,25 @@ mod tests {
         for _ in 0..7 {
             ty = serde_json::json!({"optional":ty});
         }
-        assert_eq!(plan("picture", &export(ty.clone())).unwrap().0[0].frame_bytes, 80);
+        assert_eq!(
+            plan("picture", &export(ty.clone())).unwrap().0[0].frame_bytes,
+            80
+        );
         assert!(reject(serde_json::json!({"optional":ty})).contains("depth"));
         let record = |fields: Vec<Value>| serde_json::json!({"record":"Row", "fields":fields});
         let field = |i, ty: Value| serde_json::json!({"name":format!("f{i}"), "type":ty});
         let fields = |n| (0..n).map(|i| field(i, "i8".into())).collect();
-        assert_eq!(plan("picture", &export(record(fields(64)))).unwrap().0[0].frame_bytes, 528);
+        assert_eq!(
+            plan("picture", &export(record(fields(64)))).unwrap().0[0].frame_bytes,
+            528
+        );
         assert!(reject(record(fields(65))).contains("64 wire nodes"));
         let slice = |n| serde_json::json!({"slice":"buffer","capacity":n});
         let full = |n| record(vec![field(0, slice(16_777_216)), field(1, slice(n))]);
-        assert_eq!(plan("picture", &export(full(16_777_184))).unwrap().0[0].frame_bytes, 33_554_432);
+        assert_eq!(
+            plan("picture", &export(full(16_777_184))).unwrap().0[0].frame_bytes,
+            33_554_432
+        );
         assert!(reject(full(16_777_185)).contains("frame exceeds"));
         assert!(reject(slice(16_777_217)).contains("capacity"));
         assert!(reject(record(vec![field(0, "void".into())])).contains("fields[0].type"));
