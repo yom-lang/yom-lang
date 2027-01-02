@@ -30,9 +30,10 @@ See [binary dimensions](../examples/binary_dimensions.yom).
 the owner's request after review was cancelled. The [examples](../examples/README.md)
 and inventory contract improvements remain merged at `19808730`.
 
-**Next:** [F08 native transport](native/foundation/F08.md) and
-[F09 structured returns](native/foundation/F09.md) remain pending for the
-PNG application. Wire decisions and qualification are still required.
+**Next:** [F08/F09 combined design](native/F08-03A.json) proposes
+[exact float conversions](../docs/ADR-047.md) and a [native wire contract](../docs/ADR-048.md)
+for structured returns. Owner decision and independent review are pending.
+Executable transport and the PNG application are not enabled.
 
 **Coordination ledger:** Alpha and YNI share the separate checkout
 `../Yom-coordination` on `coordination/alpha5-yni` (locate with

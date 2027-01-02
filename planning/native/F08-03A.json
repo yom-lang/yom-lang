@@ -1,0 +1,14 @@
+{
+  "id":"F08-03A","phase":4,"required_phase_gate":"P3","owner":"Lead","review_required":true,"status":"pending",
+  "title":"G4/G5 combined interface proposal and independent packet expectations",
+  "base":"cb90ef9f23cb65b6c688ea278f4447377daf0383","branch":"dx/alpha5",
+  "dependencies":["G1-01","INT-04","F03-07A","F04-04A","F05-04A","F06-04A","F08-02A","F08-02B","F09-01","F09-02A"],
+  "specifications":["planning/native/foundation/{execution,dispatch,F04,F08,F09,outcome-schema}.md","docs/ADR-034.md through ADR-046.md"],
+  "allowed_files":["docs/ADR-047.md","docs/ADR-048.md","native-lab/foundation/cases/F08/{image,invalid,expected}.json","planning/native/F08-03A.json","planning/CURRENT.md (status only)"],
+  "scope":"Design only. F04 float error and matrix decision, F08 version and operation identity, F09 layout, validation, ownership and domain mapping. No production activation, compiler change, CI edits or phase credit. Approval of this proposal is not executable acceptance.",
+  "fixtures":"08c/09a: image.json valid one-call packet, invalid.json differs only by take, expected.json independently hand-packed response for a fixture provider returning 2x1 red/green regardless of input (empty). No SDK support expected at base. Existing F09 logical vectors remain unchanged.",
+  "validation_commands":["python3 -B native-lab/sdk/yni/generate.py native-lab/foundation/cases/F08/image.json <fresh-output> (baseline red; after SDK exit 0)","python3 -B native-lab/sdk/yni/generate.py native-lab/foundation/cases/F08/invalid.json <fresh-output> (after SDK exit 1 exact field, no publication)","python3 -B native-lab/foundation/cases/F09/check.py","git diff --cached --check"],
+  "baseline":"Server cb90ef9f plus proposal and unrelated owner edits (no changes to SDK or F09). Both generator invocations exited 1: yni: expected schema = 2, no destinations. Python canonical JSON and independent struct <BB2xiQQI4xI4xQ8s comparison passed (56 bytes). F09 check.py passed 21 logical traces and rejected 9 mutations. All ten listed dependencies completed, P3 approved.",
+  "acceptance_criteria":"Canonical bytes, exact independently decoded offsets and known unsupported baseline. Independent combined design verdict and owner approval required. No dependency unlock by proposal alone.",
+  "handoff":"Refine separate executable orders before dispatch: F04 float parity, F08 independent C/Rust oracles and SDK, F08 verified compiler activation after F03–05 and oracles, F09 structured activation after accepted F08 and F06, then ordinary PNG app. Reuse combined reviewer. Rollback by withdrawing proposed documents and goldens; no existing integration affected."
+}
