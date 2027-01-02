@@ -26,10 +26,9 @@ Bundled modules can import one another. `std.fs` reads and writes binary
 files; `std.bytes` provides 24 endian codecs and checked bulk operations.
 See [binary dimensions](../examples/binary_dimensions.yom).
 
-**Pending acceptance:** [EX-01](native/EX-01.json) modernizes the
-[examples](../examples/README.md) and strengthens the inventory sale contract
-at `b6887466`. The owner requested development integration. Independent
-implementation review was cancelled without a verdict, so completion is blocked.
+**Closed without acceptance:** [EX-01](native/EX-01.json) was closed at
+the owner's request after review was cancelled. The [examples](../examples/README.md)
+and inventory contract improvements remain merged at `19808730`.
 
 **Next:** [F08 native transport](native/foundation/F08.md) and
 [F09 structured returns](native/foundation/F09.md) remain pending for the
