@@ -1,5 +1,6 @@
 {
-  "id":"INT-04","phase":4,"required_phase_gate":"P3","owner":"Lead","status":"pending","review_required":true,
+  "id":"INT-04","phase":4,"required_phase_gate":"P3","owner":"Lead","status":"ready","review_required":true,
+  "design_review":"Independent ACCEPT fb04766fdcbbc83e44570fce8f89cf8f41449dd9, no blockers. Original reviewer unavailable before review (quota and unavailable agent); replacement reviewed combined design and will review implementation. Lead confirmed P3 approved and all four prerequisites completed. Research confirms joint pipeline binding required and private runtime status is not public policy.",
   "authorization":"Owner approved proposed combined shared landing of contract observations and private binary runtime, followed separately by public F06. Single supplemental integration order, not reopening isolated tasks or changing roadmap counts.",
   "base":"dx/alpha5 bf26ed6566a7d29aa75f963521fcf33505853ade; isolated server dx/int-04 ../Yom-int04. Fast-forward unchanged accepted code after gates; leave unpromoted on failure.",
   "dependencies":["G1-01","F04-04A","F05-04A","F06-03A"],

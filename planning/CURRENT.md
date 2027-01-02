@@ -14,8 +14,9 @@ The compiler checks declaration and ordered generic identities, method
 signatures and declared local types. Source-project editor queries use
 compiler facts. Public field access, ownership and contract rules are unchanged.
 
-**Next:** Scope shared integration of the separately accepted F05 contract
-observations and private binary engine. Neither is available in this compiler.
+**Current work:** [INT-04](native/INT-04.json) integrates the separately
+accepted F05 contract observations and private binary engine on `dx/int-04`.
+Neither is available in the unified compiler yet.
 Public binary I/O and new native transport remain pending.
 
 **Coordination ledger:** Alpha and YNI share the separate checkout
