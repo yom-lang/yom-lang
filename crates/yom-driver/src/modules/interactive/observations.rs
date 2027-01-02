@@ -64,7 +64,11 @@ fn observation_int04_packet_wrong_result_traps_at_exporter() {
             assert_eq!(kind, yom_mir::TrapKind::PostconditionFailed);
             let span = span.expect("trap span");
             let file = sources.file(span.file()).expect("span file");
-            assert!(file.name().replace('\\', "/").ends_with("relay/src/lib.yom"));
+            assert!(
+                file.name()
+                    .replace('\\', "/")
+                    .ends_with("relay/src/lib.yom")
+            );
             assert_eq!(file.text(), wrong);
             assert_eq!(
                 file.line_column(span.start()),
