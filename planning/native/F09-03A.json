@@ -1,0 +1,12 @@
+{
+  "id":"F09-03A","title":"Verified structured native results and atomic conversion","phase":4,"required_phase_gate":"P3","owner":"Lead","review_required":true,"status":"pending",
+  "base":"b19ff007cb549977f86b77e913e4a6f1808b312e","branch":"dx/f09-transport",
+  "dependencies":["F09-01","F09-02A","F08-03A","F08-03B","F08-04A","F08-04B","F03-07A","G1-01","F04-05A","F05-04A","F06-04A","INT-04"],
+  "contract":"F08-03A executable handoff, foundation/g5-production.md shared rules and 03A; ADR-048, F09.md 09a-c, outcome-schema.md. No unresolved semantics; escalate conflicts.",
+  "allowed_files":["crates/yom-driver/src/{native,native/schema4,native/structured,pipeline,pipeline/native,modules,program,linker}.rs","crates/yom-driver/tests/{f09_transport,f08_transport}.rs","crates/yom-resolve/src/{lib,resolve,symbol}.rs","crates/yom-types/src/{lib,check,check/native,native}.rs","crates/yom-hir/src/{lib,lower,monomorphize}.rs","crates/yom-ownership/src/{lib,result_handling}.rs","crates/yom-mir/src/{lib,ir,lower,interpret,verify,foreign,verify/foreign,verify/aggregates,verify/nominal,verify/signatures,verify/borrow_lifetimes,verify/observations}.rs","crates/yom-mir/tests/{f09_transport,f08_transport,foreign_calls}.rs","crates/yom-codegen/src/{abi,emit,emit/foreign,emit/structured}.rs","crates/yom-codegen/tests/foreign_calls.rs","crates/yom-runtime/src/runtime.c (Lead authorizes generic checked frame and conversion helpers only)","docs/NATIVE_TRANSPORT.md"],
+  "inputs":"Approved descriptors, scalar transport and handwritten providers. Red g5-image.yom documented in shared contract.",
+  "outputs":"Ordinary Result[T, NativeFailure] for all approved structured T, checked identity, single call and ownership through both production routes.",
+  "fixtures":"Shared 21 logical vectors, exact ABI goldens, root/nesting/type and MIR adversarial controls, real acquisition rejection and ordered trace tests in named f09_transport suites.",
+  "validation_commands":["cargo fmt --all -- --check","cargo check --workspace --all-targets --locked","cargo test --locked -p yom-driver -p yom-mir --test f09_transport --test f08_transport --no-fail-fast","cargo test --locked -p yom-driver --lib native_plan","cargo test --locked -p yom-mir -p yom-codegen -p yom-hir --test foreign_calls"],
+  "acceptance_criteria":"Shared 03A and joined gates; no weakened legacy checks, no product-specific cases. Withdraw activation on failure."
+}

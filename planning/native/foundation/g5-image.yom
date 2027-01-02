@@ -1,0 +1,22 @@
+import picture
+
+fn main():
+    var data = buffer_new()
+    buffer_push(data, 0)
+    buffer_push(data, 255)
+    buffer_push(data, 0)
+    match picture.decode(data):
+        case Result.Ok(image):
+            print(image.width)
+            print(image.height)
+            print(buffer_len(image.pixels))
+            assert buffer_get(image.pixels, 0) == 255
+            assert buffer_get(image.pixels, 1) == 0
+            assert buffer_get(image.pixels, 2) == 0
+            assert buffer_get(image.pixels, 3) == 255
+            assert buffer_get(image.pixels, 4) == 0
+            assert buffer_get(image.pixels, 5) == 255
+            assert buffer_get(image.pixels, 6) == 0
+            assert buffer_get(image.pixels, 7) == 255
+        case Result.Err(error):
+            assert false

@@ -1,0 +1,12 @@
+{
+  "id":"F09-03B","title":"Ordinary Yom structured wrappers over generated C and Rust providers","phase":4,"required_phase_gate":"P3","owner":"Lead","review_required":true,"status":"pending",
+  "base":"b19ff007cb549977f86b77e913e4a6f1808b312e","branch":"dx/f09-consumer",
+  "dependencies":["F09-01","F09-02A","F08-03A","F08-03B","F08-04A","F08-04B","F04-05A","F06-04A","G1-01"],
+  "contract":"F08-03A executable handoff, foundation/g5-production.md shared rules and 03B, ADR-048, F09.md 09a-c. Independent preparation; full qualification requires 03A joined, not a released package.",
+  "allowed_files":["native-lab/foundation/cases/F08/consumer.py (parameterized reuse only)","native-lab/foundation/cases/F09/{consumer.py,README.md,image/main.yom,image/png.yom,nested/main.yom,web/main.yom,web/http.yom,web/description.json,web/provider.c,web/provider.h,web/provider.rs}"],
+  "inputs":"Accepted v4 image and nested providers, synthetic HTTP and F08 isolation. Baseline fails at import per shared contract.",
+  "outputs":"Typed wrappers and archive-only check/test/build/run over identical Yom applications on both provider languages. No compiler, SDK or real PNG changes.",
+  "fixtures":"Shared 03B image including g5-image.yom, measurement, nested and synthetic web scenarios and exact stdout. Test arithmetic rejects, detailed errors, one-call behavior and ownership.",
+  "validation_commands":["python3 -B native-lab/foundation/cases/F09/consumer.py --prepare-only","python3 -B native-lab/foundation/cases/F09/check.py","python3 -B native-lab/foundation/cases/F08/consumer.py target/debug/yom","python3 -B native-lab/foundation/cases/F09/consumer.py target/debug/yom (joined)"],
+  "acceptance_criteria":"Shared 03B and joined gates including unchanged F08 controls. Revert fixture changes if rejected."
+}
