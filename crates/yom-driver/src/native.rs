@@ -11,6 +11,8 @@
 //! field-specific `String` error that the loader reports as `E2024`
 //! at the importer's `import` span.
 
+mod schema4;
+
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -872,17 +874,28 @@ pub(crate) fn validate_native_package(
     }
     let text = fs::read_to_string(&canonical_descriptor)
         .map_err(|error| format!("cannot read native descriptor: {error}"))?;
-    let raw = parse_descriptor(&text)?;
+    // Dispatch only; both readers validate the original bytes with duplicate
+    // detection. Never use a last-key-wins projection for validation.
+    let (raw, schema4_exports) = if schema4::selected(&text) {
+        let (raw, exports) = schema4::read(&text)?;
+        (raw, Some(exports))
+    } else {
+        (parse_descriptor(&text)?, None)
+    };
 
     let schema = expect_integer(&raw.schema, "schema")?;
-    if !(1..=3).contains(&schema) {
-        return Err("field `schema` must be integer 1, 2 or 3".to_owned());
+    if !(1..=4).contains(&schema) {
+        return Err("field `schema` must be integer 1, 2, 3 or 4".to_owned());
     }
     if expect_integer(&raw.abi_major, "abi_major")? != 1 {
         return Err("field `abi_major` must be integer 1".to_owned());
     }
     let package = expect_string(&raw.package, "package")?;
-    check_callable_name("package", package, "package")?;
+    if schema == 4 {
+        schema4::identifier(package, "package", true)?;
+    } else {
+        check_callable_name("package", package, "package")?;
+    }
     if package != expected_package {
         return Err(format!(
             "field `package` must equal the manifest package name `{expected_package}`, got `{package}`"
@@ -914,6 +927,13 @@ pub(crate) fn validate_native_package(
         ));
     }
 
+    if schema == 4 {
+        let exports = schema4_exports.ok_or("schema: invalid schema 4 envelope")?;
+        let (_operations, digest) = schema4::plan(package, &exports)?;
+        schema4::marker(&artifact_bytes, &digest)?;
+        // Do not publish a schema 4 export through legacy Result[T, int].
+        return Err("schema 4 requires package-local native failure grants".into());
+    }
     if raw.exports.0.is_empty() {
         return Err("field `exports` must be a nonempty object".to_owned());
     }
@@ -1582,18 +1602,18 @@ mod tests {
     #[test]
     fn native_plan_rejects_invalid_schema() {
         let digest = sha256_hex(b"native artifact");
-        let root = native_validator_root("plan-schema4");
+        let root = native_validator_root("plan-schema5");
         let exports_object =
             "{\"count\":{\"symbol\":\"yni_bytecount_v1_count\",\"profile\":[\"string\"]}}";
-        let descriptor_path = write_native_plan_descriptor(&root, 4, &digest, exports_object);
+        let descriptor_path = write_native_plan_descriptor(&root, 5, &digest, exports_object);
         let mut sources = SourceMap::new();
         sources.add_file("preseeded.yom", "fn preseeded():\n");
         let before = native_plan_snapshot(&sources);
         let error = validate_native_package(&root, &descriptor_path, "bytecount", &mut sources)
-            .expect_err("schema 4 must reject");
+            .expect_err("schema 5 must reject");
         let after = native_plan_snapshot(&sources);
         let _ = fs::remove_dir_all(&root);
-        assert_eq!(error, "field `schema` must be integer 1, 2 or 3");
+        assert_eq!(error, "field `schema` must be integer 1, 2, 3 or 4");
         assert_eq!(after, before);
     }
 
