@@ -13,7 +13,7 @@ use yom_ownership::{validate_module as validate_ownership, validate_result_handl
 use yom_parser::{ParseResult, parse};
 use yom_resolve::{
     ImportedModule, ModuleExport, ModuleExportKind, Resolution, SymbolId, TrustedPrivateOp,
-    resolve_module, resolve_module_with_imports, resolve_module_with_trusted_ops,
+    resolve_catalog_module, resolve_module, resolve_module_with_imports,
 };
 use yom_source::{SourceId, SourceMap, SourceSpan};
 use yom_types::{
@@ -299,11 +299,7 @@ pub(crate) fn prepare_query_modules(inputs: Vec<QueryModuleInput>) -> Vec<QueryM
         } = input;
         let bindings = import_bindings(&parsed, &prepared);
         let resolved = if bundled {
-            if trusted_ops.is_empty() {
-                resolve_module(&parsed.module)
-            } else {
-                resolve_module_with_trusted_ops(&parsed.module, trusted_ops)
-            }
+            resolve_catalog_module(&parsed.module, &bindings, trusted_ops)
         } else if parsed.module.imports.is_empty() {
             resolve_module(&parsed.module)
         } else {
@@ -928,6 +924,14 @@ fn type_expr_mentions_collection(ty: &yom_parser::yom_ast::TypeExpr) -> bool {
         .is_some_and(|args| args.iter().any(type_expr_mentions_collection))
 }
 
+fn needs_projection(module: &crate::modules::LoadedModule) -> bool {
+    module.parsed().is_some_and(|parsed| {
+        module_declares_user_items(&parsed.module)
+            || (module.bundled
+                && (!parsed.module.imports.is_empty() || !parsed.module.tests.is_empty()))
+    })
+}
+
 fn module_declares_user_items(module: &yom_parser::yom_ast::Module) -> bool {
     !module.structs.is_empty()
         || !module.enums.is_empty()
@@ -968,15 +972,7 @@ pub(crate) fn analyze_graph_for_query(
     protected_paths: Vec<PathBuf>,
     query: Option<&mut Option<(Resolution, TypeInfo)>>,
 ) -> Analysis {
-    if modules.iter().any(|module| {
-        // Only non-bundled source dependencies declaring Alpha user
-        // items trigger the merged route; native bodies have no parsed
-        // source to inspect.
-        !module.bundled
-            && module
-                .parsed()
-                .is_some_and(|parsed| module_declares_user_items(&parsed.module))
-    }) {
+    if modules.iter().any(needs_projection) {
         return analyze_merged_project_graph(sources, parsed, modules, protected_paths, query);
     }
     // Warning-severity diagnostics from an earlier stage (currently
@@ -1006,11 +1002,7 @@ pub(crate) fn analyze_graph_for_query(
         // Trusted private operations bind only under the catalog
         // capability carried by this loaded module (ADR-020).
         let resolved = if loaded.bundled {
-            if loaded.trusted_ops.is_empty() {
-                resolve_module(&loaded_parsed.module)
-            } else {
-                resolve_module_with_trusted_ops(&loaded_parsed.module, loaded.trusted_ops)
-            }
+            resolve_catalog_module(&loaded_parsed.module, &bindings, loaded.trusted_ops)
         } else if loaded_parsed.module.imports.is_empty() {
             resolve_module(&loaded_parsed.module)
         } else {
@@ -1046,17 +1038,16 @@ pub(crate) fn analyze_graph_for_query(
             }
         };
         let materialize = materialize_enums(&prepared);
-        let checked =
-            if loaded.bundled || (external_signatures.is_empty() && materialize.is_empty()) {
-                check_module(&loaded_parsed.module, &resolved.resolution)
-            } else {
-                check_module_with_external_canonical(
-                    &loaded_parsed.module,
-                    &resolved.resolution,
-                    &external_signatures,
-                    &materialize,
-                )
-            };
+        let checked = if external_signatures.is_empty() && materialize.is_empty() {
+            check_module(&loaded_parsed.module, &resolved.resolution)
+        } else {
+            check_module_with_external_canonical(
+                &loaded_parsed.module,
+                &resolved.resolution,
+                &external_signatures,
+                &materialize,
+            )
+        };
         if checked.has_errors() {
             let mut diagnostics = warnings;
             diagnostics.extend(checked.diagnostics);
@@ -1439,11 +1430,7 @@ fn analyze_merged_project_graph(
             .expect("source module body carries its parse result");
         let bindings = import_bindings(loaded_parsed, &prepared);
         let resolved = if loaded.bundled {
-            if loaded.trusted_ops.is_empty() {
-                resolve_module(&loaded_parsed.module)
-            } else {
-                resolve_module_with_trusted_ops(&loaded_parsed.module, loaded.trusted_ops)
-            }
+            resolve_catalog_module(&loaded_parsed.module, &bindings, loaded.trusted_ops)
         } else if loaded_parsed.module.imports.is_empty() {
             resolve_module(&loaded_parsed.module)
         } else {
@@ -1462,7 +1449,7 @@ fn analyze_merged_project_graph(
             };
         }
         warnings.extend(resolved.diagnostics);
-        if loaded.bundled {
+        if loaded.bundled && !needs_projection(&loaded) {
             // Validation-only external signatures (the result is
             // discarded), then a plain check of the bundled source.
             if let Err(diagnostic) = build_external_signatures(&resolved.resolution, &prepared) {
@@ -1555,27 +1542,11 @@ fn analyze_merged_project_graph(
         resolution: &entry_resolved.resolution,
     });
     for prepared_module in &prepared {
-        // Only non-bundled source bodies enter `merge_project`: bundled
-        // modules keep their separate check, and native modules have
-        // neither a parsed module nor a resolution to merge.
         let PreparedBody::Source { resolution, .. } = &prepared_module.body else {
             continue;
         };
-        if !prepared_module.loaded.bundled {
-            use crate::modules::ModuleIdentity;
-            let ModuleIdentity::Project(owner) = &prepared_module.loaded.identity else {
-                warnings.push(internal_diagnostic(
-                    "non-bundled source module lacks project identity",
-                ));
-                return Analysis {
-                    sources,
-                    verified: None,
-                    protected_paths: protected_paths.clone(),
-                    native_inputs: Vec::new(),
-                    diagnostics: warnings,
-                    internal: true,
-                };
-            };
+        if !prepared_module.loaded.bundled || needs_projection(&prepared_module.loaded) {
+            let owner = &prepared_module.loaded.identity;
             inputs.push(crate::program::ProjectInput {
                 path: prepared_module.loaded.path.clone(),
                 owner: Some(owner),
@@ -1644,10 +1615,18 @@ fn analyze_merged_project_graph(
     let entry_total = merged.resolution.symbols().len() + checked.info.synthetic_symbol_count();
     let mut bases: HashMap<crate::modules::ModuleIdentity, usize> = HashMap::new();
     let mut next_base = entry_total;
-    // Merged bases are reserved for bundled modules only: project
-    // symbols already live in the merged resolution's ranges, and
-    // native modules contribute zero symbols and no base.
-    for prepared_module in prepared.iter().filter(|module| module.loaded.bundled) {
+    // Match merge_project's symbol reservation order for projected wrappers.
+    let mut offset = 0;
+    for input in &inputs {
+        if let Some(owner) = input.owner {
+            bases.insert(owner.clone(), offset);
+        }
+        offset += input.resolution.symbols().len();
+    }
+    for prepared_module in prepared
+        .iter()
+        .filter(|module| module.loaded.bundled && !needs_projection(&module.loaded))
+    {
         let PreparedBody::Source {
             resolution, info, ..
         } = &prepared_module.body
@@ -1697,7 +1676,10 @@ fn analyze_merged_project_graph(
         }
     };
     let mut bundled_hirs = Vec::new();
-    for prepared_module in prepared.iter().filter(|module| module.loaded.bundled) {
+    for prepared_module in prepared
+        .iter()
+        .filter(|module| module.loaded.bundled && !needs_projection(&module.loaded))
+    {
         let PreparedBody::Source {
             resolution,
             info,

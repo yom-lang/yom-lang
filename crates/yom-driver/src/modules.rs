@@ -363,17 +363,55 @@ pub(crate) fn load_bundled_modules(
 
     let mut loaded = Vec::with_capacity(requested.len());
     for source_module in requested {
-        loaded.push(load_bundled_module(sources, source_module)?);
+        load_catalog(
+            sources,
+            source_module,
+            catalog,
+            &mut loaded,
+            &mut Vec::new(),
+        )?;
     }
     Ok(loaded)
 }
 
-fn load_bundled_module(
+// Catalog edges never pass through project name lookup. Allocate source IDs on
+// discovery, but publish each module only once, after all its dependencies.
+fn load_catalog(
     sources: &mut SourceMap,
-    source_module: &BundledModuleSource,
-) -> Result<LoadedModule, Vec<Diagnostic>> {
-    let source_id = sources.add_file(source_module.display_name, source_module.source);
-    load_bundled_module_with_id(source_id, source_module)
+    source: &BundledModuleSource,
+    catalog: &[BundledModuleSource],
+    loaded: &mut Vec<LoadedModule>,
+    stack: &mut Vec<String>,
+) -> Result<(), Vec<Diagnostic>> {
+    let name = source.path.join(".");
+    let identity = ModuleIdentity::Bundled(format!("std:{name}"));
+    if loaded.iter().any(|m| m.identity == identity) {
+        return Ok(());
+    }
+    let id = sources.add_file(source.display_name, source.source);
+    let module = load_bundled_module_with_id(id, source)?;
+    stack.push(name);
+    for import in &module.parsed().expect("catalog source").module.imports {
+        let path: Vec<_> = import.path.iter().map(|p| p.name.as_str()).collect();
+        let dotted = path.join(".");
+        let error = |message| {
+            vec![Diagnostic::error(DiagnosticCode::UNKNOWN_MODULE, message).with_span(import.span)]
+        };
+        if stack.contains(&dotted) {
+            return Err(error(format!(
+                "import cycle detected: {} -> {dotted}",
+                stack.join(" -> ")
+            )));
+        }
+        let dep = catalog
+            .iter()
+            .find(|m| m.path == path)
+            .ok_or_else(|| error(format!("unknown bundled module `{dotted}`")))?;
+        load_catalog(sources, dep, catalog, loaded, stack)?;
+    }
+    stack.pop();
+    loaded.push(module);
+    Ok(())
 }
 
 fn load_bundled_module_with_id(
@@ -556,9 +594,19 @@ fn load_imports(
             if state.loaded_by_identity.contains_key(&key) {
                 continue;
             }
-            let module = load_bundled_module(sources, source_module)?;
-            state.loaded_by_identity.insert(key, state.loaded.len());
-            state.loaded.push(module);
+            let first = state.loaded.len();
+            load_catalog(
+                sources,
+                source_module,
+                BUNDLED_MODULES,
+                &mut state.loaded,
+                &mut Vec::new(),
+            )?;
+            for (index, module) in state.loaded.iter().enumerate().skip(first) {
+                state
+                    .loaded_by_identity
+                    .insert(module.identity.clone(), index);
+            }
             continue;
         }
 
@@ -1411,18 +1459,6 @@ fn finalize_trusted_graph(
     entry_identity: ModuleIdentity,
 ) -> Result<LoadedGraph, TrustedGraphDenied> {
     let project_count = state.nodes.len();
-    let bundled_ids: HashMap<ModuleIdentity, SourceId> = state
-        .bundled_encountered
-        .iter()
-        .enumerate()
-        .map(|(index, (identity, _))| {
-            (
-                identity.clone(),
-                SourceId::from_index(project_count + index),
-            )
-        })
-        .collect();
-
     // One fresh SourceMap from the snapshot materializations, in
     // registration order; reject any id/path/text pairing mismatch
     // instead of trusting it. Bundled files follow in
@@ -1438,14 +1474,6 @@ fn finalize_trusted_graph(
             return Err(TrustedGraphDenied);
         }
     }
-    for (identity, source_module) in &state.bundled_encountered {
-        let assigned = bundled_ids[identity];
-        let id = sources.add_file(source_module.display_name, source_module.source);
-        if id != assigned {
-            return Err(TrustedGraphDenied);
-        }
-    }
-
     let mut nodes: Vec<GraphNode> =
         Vec::with_capacity(project_count + state.bundled_encountered.len());
     for node in &state.nodes {
@@ -1464,21 +1492,59 @@ fn finalize_trusted_graph(
             bundled: false,
         });
     }
-    for (identity, source_module) in &state.bundled_encountered {
+    let mut catalog_modules = Vec::new();
+    let mut events = Vec::new();
+    for event in &state.module_events {
+        if let Some((_, source)) = state.bundled_encountered.iter().find(|(id, _)| id == event) {
+            let first = catalog_modules.len();
+            if let Err(errors) = load_catalog(
+                &mut sources,
+                source,
+                BUNDLED_MODULES,
+                &mut catalog_modules,
+                &mut Vec::new(),
+            ) {
+                state.load_diagnostics.get_or_insert(errors);
+                break;
+            }
+            for module in &catalog_modules[first..] {
+                events.push(module.identity.clone());
+                for import in &module.parsed().expect("catalog source").module.imports {
+                    let path = import
+                        .path
+                        .iter()
+                        .map(|p| p.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(".");
+                    state.edges.push((
+                        module.source_id,
+                        ModuleIdentity::Bundled(format!("std:{path}")),
+                        import.span,
+                    ));
+                }
+            }
+        } else {
+            events.push(event.clone());
+        }
+    }
+    let mut catalog_by_id = HashMap::new();
+    for module in catalog_modules {
+        let source = BUNDLED_MODULES
+            .iter()
+            .find(|m| m.path == module.path)
+            .ok_or(TrustedGraphDenied)?;
         nodes.push(GraphNode {
-            source_id: bundled_ids[identity],
-            identity: identity.clone(),
-            path: source_module
-                .path
-                .iter()
-                .map(|part| (*part).to_owned())
-                .collect(),
+            source_id: module.source_id,
+            identity: module.identity.clone(),
+            path: module.path.clone(),
             canonical_path: None,
             open: false,
-            text: source_module.source.to_owned(),
+            text: source.source.to_owned(),
             bundled: true,
         });
+        catalog_by_id.insert(module.identity.clone(), module);
     }
+    nodes.sort_by_key(|n| n.source_id.index());
     let mut id_by_identity: HashMap<ModuleIdentity, SourceId> = HashMap::new();
     for node in &nodes {
         id_by_identity.insert(node.identity.clone(), node.source_id);
@@ -1494,10 +1560,10 @@ fn finalize_trusted_graph(
     let entry_source_id = *id_by_identity
         .get(&entry_identity)
         .ok_or(TrustedGraphDenied)?;
-    let mut load_diagnostics = state.load_diagnostics.take().unwrap_or_default();
+    let load_diagnostics = state.load_diagnostics.take().unwrap_or_default();
 
     let mut modules: Vec<LoadedModule> = Vec::new();
-    for event in &state.module_events {
+    for event in &events {
         if let Some(parsed) = parsed_by_identity.remove(event) {
             let info = nodes
                 .iter()
@@ -1511,23 +1577,8 @@ fn finalize_trusted_graph(
                 trusted_ops: &[],
                 bundled: false,
             });
-        } else if let Some((_, source_module)) = state
-            .bundled_encountered
-            .iter()
-            .find(|(identity, _)| identity == event)
-        {
-            let info = nodes
-                .iter()
-                .find(|node| &node.identity == event)
-                .ok_or(TrustedGraphDenied)?;
-            match load_bundled_module_with_id(info.source_id, source_module) {
-                Ok(loaded) => modules.push(loaded),
-                Err(diagnostics) => {
-                    if load_diagnostics.is_empty() {
-                        load_diagnostics = diagnostics;
-                    }
-                }
-            }
+        } else if let Some(module) = catalog_by_id.remove(event) {
+            modules.push(module);
         } else {
             return Err(TrustedGraphDenied);
         }
@@ -1875,27 +1926,6 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
             .with_span(span),
         );
     };
-    for import in &module.imports {
-        reject(
-            &mut diagnostics,
-            import.span,
-            "bundled modules must not import other modules",
-        );
-    }
-    for structure in &module.structs {
-        reject(
-            &mut diagnostics,
-            structure.name.span,
-            "bundled modules contain only top-level functions over primitive types",
-        );
-    }
-    for enumeration in &module.enums {
-        reject(
-            &mut diagnostics,
-            enumeration.name.span,
-            "bundled modules contain only top-level functions over primitive types",
-        );
-    }
     for declaration in &module.traits {
         reject(
             &mut diagnostics,
@@ -1908,13 +1938,6 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
             &mut diagnostics,
             implementation.span,
             "bundled modules contain only top-level functions over primitive types",
-        );
-    }
-    for test in &module.tests {
-        reject(
-            &mut diagnostics,
-            test.name_span,
-            "bundled modules must not declare tests",
         );
     }
     let operations: &[EnvOp] = match dotted {
@@ -3730,18 +3753,6 @@ enum Choice:
     fn unsupported_bundled_shapes_are_rejected() {
         let cases = [
             (
-                "import std.math\n\nfn f(a: int) -> int:\n    return a\n",
-                "must not import",
-            ),
-            (
-                "struct S:\n    v: int\n\nfn f(a: int) -> int:\n    return a\n",
-                "only top-level functions",
-            ),
-            (
-                "enum E:\n    A\n\nfn f(a: int) -> int:\n    return a\n",
-                "only top-level functions",
-            ),
-            (
                 "trait T:\n    fn f(self) -> int\n\nfn f(a: int) -> int:\n    return a\n",
                 "only top-level functions",
             ),
@@ -3750,16 +3761,8 @@ enum Choice:
                 "only top-level functions",
             ),
             (
-                "test \"x\":\n    assert true\n\nfn f(a: int) -> int:\n    return a\n",
-                "must not declare tests",
-            ),
-            (
                 "fn f(a: [int; 2]) -> int:\n    return a[0]\n",
                 "only primitive parameter types",
-            ),
-            (
-                "struct S:\n    v: int\n\nfn f(a: int) -> S:\n    return S { v: a }\n",
-                "only top-level functions",
             ),
         ];
         for (source, fragment) in cases {
@@ -3795,6 +3798,45 @@ enum Choice:
         assert_eq!(errors[0].code.as_str(), "E2024");
         assert!(errors[0].message.contains("std.nope"));
         assert!(sources.is_empty(), "nothing is loaded for unknown modules");
+    }
+
+    #[test]
+    fn f06_catalog_diamond_and_cycle() {
+        let mut catalog = [
+            BundledModuleSource {
+                path: &["std", "a"],
+                source: "import std.b\nimport std.c\n",
+                ..BUNDLED_MODULES[0]
+            },
+            BundledModuleSource {
+                path: &["std", "b"],
+                source: "import std.d\n",
+                ..BUNDLED_MODULES[0]
+            },
+            BundledModuleSource {
+                path: &["std", "c"],
+                source: "import std.d\n",
+                ..BUNDLED_MODULES[0]
+            },
+            BundledModuleSource {
+                path: &["std", "d"],
+                source: "test \"local\":\n    assert true\n",
+                ..BUNDLED_MODULES[0]
+            },
+        ];
+        let entry = parse_source("import std.a\n");
+        let modules = load_bundled_modules(&mut SourceMap::new(), &entry, &catalog).unwrap();
+        assert_eq!(
+            modules.iter().map(|m| m.dotted_path()).collect::<Vec<_>>(),
+            ["std.d", "std.b", "std.c", "std.a"]
+        );
+        catalog[3].source = "import std.a\n";
+        let errors = load_bundled_modules(&mut SourceMap::new(), &entry, &catalog).unwrap_err();
+        assert_eq!(errors[0].code.as_str(), "E2024");
+        assert_eq!(
+            errors[0].message,
+            "import cycle detected: std.a -> std.b -> std.d -> std.a"
+        );
     }
 
     #[test]

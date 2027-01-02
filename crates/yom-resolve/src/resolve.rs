@@ -353,7 +353,17 @@ pub fn resolve_module_with_trusted_ops(
     module: &Module,
     trusted_ops: &[TrustedPrivateOp],
 ) -> ResolveOutput {
-    let mut resolver = Resolver::with_trusted_ops(trusted_ops);
+    resolve_catalog_module(module, &[], trusted_ops)
+}
+
+/// Resolve direct public imports independently of the defining source's grants.
+pub fn resolve_catalog_module(
+    module: &Module,
+    imports: &[ImportedModule],
+    trusted_ops: &[TrustedPrivateOp],
+) -> ResolveOutput {
+    let mut resolver = Resolver::with_imports(imports);
+    resolver.trusted_ops = trusted_ops.to_vec();
     resolver.resolve_module(module);
     ResolveOutput {
         resolution: resolver.resolution,
@@ -410,12 +420,6 @@ impl Resolver {
 
     fn with_imports(imports: &[ImportedModule]) -> Self {
         Self::from_context(Some(imports))
-    }
-
-    fn with_trusted_ops(ops: &[TrustedPrivateOp]) -> Self {
-        let mut resolver = Self::from_context(None);
-        resolver.trusted_ops = ops.to_vec();
-        resolver
     }
 
     fn from_context(imports: Option<&[ImportedModule]>) -> Self {

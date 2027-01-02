@@ -16,8 +16,8 @@ mod symbol;
 
 pub use query::{method_call_span_at_cursor, method_call_span_for_field, visible_symbol_ids};
 pub use resolve::{
-    ResolveOutput, TrustedPrivateOp, resolve_module, resolve_module_with_imports,
-    resolve_module_with_trusted_ops,
+    ResolveOutput, TrustedPrivateOp, resolve_catalog_module, resolve_module,
+    resolve_module_with_imports, resolve_module_with_trusted_ops,
 };
 pub use scope::ScopeStack;
 pub use symbol::{

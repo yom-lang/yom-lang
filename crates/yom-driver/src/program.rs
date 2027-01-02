@@ -14,14 +14,14 @@ use yom_resolve::{Resolution, ResolutionPart, ResolvedName, SymbolId, SymbolKind
 use yom_source::SourceSpan;
 use yom_types::is_reserved_type_name;
 
-use crate::modules::ProjectIdentity;
+use crate::modules::ModuleIdentity;
 
 /// One project module participating in the merged whole-program check.
 pub(crate) struct ProjectInput<'a> {
     /// Import path segments (`[]` for the entry module).
     pub path: Vec<String>,
     /// Resolved package, or `None` for the graph entry.
-    pub owner: Option<&'a ProjectIdentity>,
+    pub owner: Option<&'a ModuleIdentity>,
     /// Parsed module.
     pub module: &'a Module,
     /// Module-local name resolution.
@@ -65,7 +65,7 @@ struct ModuleDeclarations {
 #[derive(Default)]
 struct Registry<'a> {
     origins: HashMap<SymbolId, (usize, usize)>,
-    owners: HashMap<Option<&'a ProjectIdentity>, usize>,
+    owners: HashMap<Option<&'a ModuleIdentity>, usize>,
     paths: HashMap<Vec<String>, usize>,
     modules: Vec<ModuleDeclarations>,
 }
@@ -830,11 +830,11 @@ mod public_nominal {
         parsed.module
     }
 
-    fn owner(manifest: &str, entry: &str) -> ProjectIdentity {
-        ProjectIdentity {
+    fn owner(manifest: &str, entry: &str) -> ModuleIdentity {
+        ModuleIdentity::Project(crate::modules::ProjectIdentity {
             manifest: manifest.into(),
             entry: entry.into(),
-        }
+        })
     }
 
     #[test]
