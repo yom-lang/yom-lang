@@ -511,3 +511,10 @@ comparison 164968675327). No action requested, phase gate or release.
 (F04-05A, F08-03A/B). Server 2389 passed, 2 ignored. Run 53286515940
 passed (Linux 165021109953, Windows 165021110164, comparison 165026962680).
 Schema 4 production integration is next. No action, phase gate or release.
+
+## YNI-047 - 2027-01-02 - INFO - Schema 4 scalar transport
+
+`dx/alpha5` at `b19ff007` includes accepted F08-04A/B `e314e9c7`.
+Run 53311004165 passed Linux 165097922907, Windows 165097923264 and
+comparison 165105910686 including offline C/Rust consumer qualification.
+Structured success remains F09. No action, phase gate or release.
