@@ -1146,7 +1146,10 @@ pub(crate) fn analyze_graph_for_query(
         resolution: &resolved.resolution,
     }];
     inputs.extend(prepared.iter().filter_map(native::declarations));
-    let projection = (inputs.len() > 1).then(|| crate::program::merge_project(&inputs));
+    // Reserve entry and native owner slots without retaining a borrow of
+    // the entry's original resolution after projection.
+    let bundled_owner_base = inputs.len();
+    let projection = (bundled_owner_base > 1).then(|| crate::program::merge_project(&inputs));
     let entry = if let Some(project) = &projection {
         if !project.diagnostics.is_empty() {
             return Analysis {
@@ -1318,7 +1321,7 @@ pub(crate) fn analyze_graph_for_query(
                     &crate::program::source_origins(
                         &parsed_module.module,
                         resolution,
-                        inputs.len() + bundled_hirs.len(),
+                        bundled_owner_base + bundled_hirs.len(),
                     ),
                 ),
                 external_targets: module_external_targets,
