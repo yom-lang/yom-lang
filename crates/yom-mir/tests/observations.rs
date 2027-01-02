@@ -419,6 +419,71 @@ fn observation_guard_kept_dispatch_bypass_is_rejected() {
 }
 
 #[test]
+fn observation_guard_alternate_selected_entry_is_rejected() {
+    let (mut mir, facts) = lower_factored(GUARD_SOURCE);
+    let function = function_mut(&mut mir, "f");
+    let selected = first_dispatch(function)
+        .iter()
+        .find(|edge| edge.variant_index == 0)
+        .expect("Ok edge")
+        .target;
+    // Enter the intact Ok predicate before buffer_push. Success runs
+    // the original body and its cleanup, then the real dispatch, which
+    // still dominates every return and can re-enter this predicate.
+    let body = BlockId::from_index(function.blocks.len());
+    let span = function.span;
+    let entry = BasicBlock {
+        instructions: Vec::new(),
+        terminator: Terminator {
+            kind: TerminatorKind::Goto { target: selected },
+            span,
+        },
+        span,
+    };
+    let original = std::mem::replace(&mut function.blocks[0], entry);
+    function.blocks.push(original);
+    let TerminatorKind::Branch { then_block, .. } =
+        &mut function.blocks[selected.index()].terminator.kind
+    else {
+        panic!("Ok predicate branch");
+    };
+    *then_block = body;
+    expect_rejected(&mir, &facts, "alternate entry");
+}
+
+#[test]
+fn observation_guard_before_body_mutation_is_rejected() {
+    let (mut mir, facts) = lower_factored(GUARD_SOURCE);
+    let function = function_mut(&mut mir, "f");
+    let push = function
+        .blocks
+        .iter_mut()
+        .find_map(|block| {
+            let index = block.instructions.iter().position(|inst| {
+                matches!(
+                    inst.kind,
+                    InstructionKind::Call {
+                        target: CallTarget::BufferPush,
+                        ..
+                    }
+                )
+            })?;
+            Some(block.instructions.remove(index))
+        })
+        .expect("body mutation");
+    // Keep both dispatches and all their edges intact. Delay the push
+    // until the Ok check and bypass rejoin, before the Err dispatch.
+    let join = function
+        .blocks
+        .iter_mut()
+        .filter(|block| matches!(block.terminator.kind, TerminatorKind::EnumDispatch { .. }))
+        .nth(1)
+        .expect("second guard");
+    join.instructions.push(push);
+    expect_rejected(&mir, &facts, "body effects or body cleanup");
+}
+
+#[test]
 fn observation_guard_result_replacement_is_rejected() {
     let (mut mir, facts) = lower_factored(GUARD_SOURCE);
     let function = function_mut(&mut mir, "f");

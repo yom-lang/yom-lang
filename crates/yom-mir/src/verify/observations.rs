@@ -37,7 +37,8 @@
 //!   `EnumDispatch` at the clause span on the function's actual
 //!   result local (the local every `Return` returns), over the
 //!   expected `Result` specialization, dominating every
-//!   reachable normal exit; its selected-variant edge must
+//!   reachable normal exit after body effects and scope cleanup;
+//!   its non-reentrant selected-variant edge must
 //!   dominate the clause's postcondition trap and every trusted
 //!   live (non-`old`) length occurrence in the predicate —
 //!   each bound by span, target and place from checked HIR and
@@ -139,6 +140,7 @@ struct LiveOccurrence {
 struct GuardRow {
     function: SymbolId,
     clause_span: SourceSpan,
+    body_spans: Vec<SourceSpan>,
     enum_symbol: SymbolId,
     ok_variant: usize,
     err_variant: usize,
@@ -218,6 +220,7 @@ impl ObservationFacts {
                             facts.push_guard(GuardRow {
                                 function: function.symbol,
                                 clause_span: clause.span,
+                                body_spans: body_spans.clone(),
                                 enum_symbol: selector.enum_symbol,
                                 ok_variant,
                                 err_variant,
@@ -1084,6 +1087,15 @@ fn is_proven_fresh_object(
     local: LocalId,
     bound: (usize, usize),
 ) -> bool {
+    fresh_object_after(analysis, local, bound, None)
+}
+
+fn fresh_object_after(
+    analysis: &FunctionAnalysis<'_>,
+    local: LocalId,
+    bound: (usize, usize),
+    dispatch: Option<usize>,
+) -> bool {
     let function = analysis.function;
     let mut current = local;
     let mut bound = bound;
@@ -1118,7 +1130,11 @@ fn is_proven_fresh_object(
             }
             InstructionKind::StructAlloc { .. }
             | InstructionKind::EnumAlloc { .. }
-            | InstructionKind::ArrayAlloc { .. } => return true,
+            | InstructionKind::ArrayAlloc { .. } => {
+                return dispatch.is_none_or(|guard| {
+                    guard != def_block && analysis.dominates(guard, def_block)
+                });
+            }
             _ => return false,
         }
         bound = (def_block, def_index);
@@ -2508,6 +2524,73 @@ fn trace_live_place(
     }
 }
 
+/// The shared exit can still evaluate other contracts and invariants,
+/// construct and retire their temporaries, and finally drop take parameters.
+/// A body owner, however, cannot be retired there. Check provenance even
+/// when a moved instruction has been given a clause span.
+fn late_body_effect(
+    analysis: &FunctionAnalysis<'_>,
+    row: &GuardRow,
+    dispatch: usize,
+    pos: (usize, usize),
+) -> bool {
+    let function = analysis.function;
+    let instruction = &function.blocks[pos.0].instructions[pos.1];
+    let in_body = |span: SourceSpan| {
+        row.body_spans.iter().any(|body| {
+            span.file() == body.file() && span.start() >= body.start() && span.end() <= body.end()
+        })
+    };
+    if is_body_effect(&instruction.kind) && in_body(instruction.span) {
+        return true;
+    }
+    match &instruction.kind {
+        InstructionKind::BorrowMut { .. }
+        | InstructionKind::IterNext { .. }
+        | InstructionKind::IterWriteBack { .. }
+        | InstructionKind::EnumUnpack { .. } => true,
+        InstructionKind::Call { target, .. } => !matches!(
+            target,
+            CallTarget::BufferLen | CallTarget::StringLen | CallTarget::Function(_)
+        ),
+        InstructionKind::FieldStore { object, .. }
+        | InstructionKind::EnumFieldStore { object, .. }
+        | InstructionKind::IndexStore { object, .. } => {
+            !fresh_object_after(analysis, *object, pos, Some(dispatch))
+        }
+        InstructionKind::Drop { local } => {
+            let Some(slot) = function.locals.get(local.index()) else {
+                return true;
+            };
+            if function.params.contains(local) {
+                return slot.param_mode != crate::ParamMode::Take;
+            }
+            if slot.span.is_some_and(in_body) {
+                return true;
+            }
+            // Conditional cleanup can join paths on which a temporary
+            // was never created. Require all its reachable definitions
+            // to be exit work, not one definition dominating the drop.
+            let mut defined = false;
+            for (index, block) in function.blocks.iter().enumerate() {
+                if analysis.reachable[index]
+                    && block
+                        .instructions
+                        .iter()
+                        .any(|inst| instruction_defines(&inst.kind, *local))
+                {
+                    if index == dispatch || !analysis.dominates(dispatch, index) {
+                        return true;
+                    }
+                    defined = true;
+                }
+            }
+            !defined
+        }
+        _ => false,
+    }
+}
+
 fn verify_guard(analysis: &FunctionAnalysis<'_>, row: &GuardRow, verifier: &mut Verifier) {
     let function = analysis.function;
     // The dispatch for this clause, exactly once at its span.
@@ -2655,6 +2738,23 @@ fn verify_guard(analysis: &FunctionAnalysis<'_>, row: &GuardRow, verifier: &mut 
         guard_fail(verifier, row, "a dispatch edge targets a missing block");
         return;
     }
+    // Target dominance implies edge dominance only if this exact edge
+    // is the sole reachable entrance (including implicit function entry).
+    // A backedge through the dispatch would also repeat the check.
+    if selected_target == 0
+        || selected_target == other_target
+        || analysis.predecessors[selected_target]
+            .iter()
+            .any(|&pred| analysis.reachable[pred] && pred != dispatch_block)
+        || analysis.block_on_cycle(dispatch_block)
+    {
+        guard_fail(
+            verifier,
+            row,
+            "the selected predicate has an alternate entry or re-enters the dispatch",
+        );
+        return;
+    }
     let trap_blocks = trap_blocks_for(function, row.clause_span);
     if trap_blocks.len() != 1 {
         guard_fail(
@@ -2754,7 +2854,10 @@ fn verify_guard(analysis: &FunctionAnalysis<'_>, row: &GuardRow, verifier: &mut 
         }
         let (call_block, call_index, call_dest, call_args) =
             found.into_iter().next().expect("one live occurrence");
-        if !analysis.reachable[call_block] || !analysis.dominates(selected_target, call_block) {
+        if !analysis.reachable[call_block]
+            || !analysis.dominates(selected_target, call_block)
+            || analysis.block_on_cycle(call_block)
+        {
             guard_fail(
                 verifier,
                 row,
@@ -2826,6 +2929,18 @@ fn verify_guard(analysis: &FunctionAnalysis<'_>, row: &GuardRow, verifier: &mut 
     // no definition, store, unpack or drop may rewrite the
     // actual result local whose tag was just guarded.
     let after_dispatch = reachable_from(function, dispatch_block);
+    if after_dispatch.iter().any(|&index| {
+        index != dispatch_block
+            && (0..function.blocks[index].instructions.len())
+                .any(|i| late_body_effect(analysis, row, dispatch_block, (index, i)))
+    }) {
+        guard_fail(
+            verifier,
+            row,
+            "body effects or body cleanup can execute after the outcome dispatch",
+        );
+        return;
+    }
     let result_replaced = function
         .blocks
         .iter()
