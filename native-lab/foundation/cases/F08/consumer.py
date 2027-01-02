@@ -21,23 +21,23 @@ TOOLS = ("cargo", "rustc", "rustup", "python", "python3", "py", "make", "cmake",
          "ninja", "build", "build-script-build", "prepare", "generate", "yni")
 
 
-def prepare(root, language):
-    package = root / "picture"
+def prepare_archive(root, language, name, description, providers):
+    package = root / name
     package.mkdir()
-    archive = package / ("picture.lib" if WIN else "picture.a")
+    archive = package / (name + (".lib" if WIN else ".a"))
     with TemporaryDirectory() as temp:
         work = Path(temp) / "generated"
-        subprocess.run([sys.executable, "-B", SDK / "generate.py", HERE / "scalar.json",
+        subprocess.run([sys.executable, "-B", SDK / "generate.py", description,
                         work], check=True)
         for suffix in ("h", "c", "rs"):
-            shutil.copy(SDK / f"fixtures/v4/scalar/provider.{suffix}", work)
+            shutil.copy(providers / f"provider.{suffix}", work)
 
         def run(*cmd):
             subprocess.run(cmd, cwd=work, check=True)
 
         if language == "rust":
             rust = ["rustc", "--edition=2021", "-C", "panic=abort", "-D", "warnings"]
-            run(*rust, "--crate-name=picture", "--crate-type=staticlib", "adapter.rs",
+            run(*rust, f"--crate-name={name}", "--crate-type=staticlib", "adapter.rs",
                 "-o", archive)
         elif WIN:
             run("cl", "/nologo", "/std:c11", "/WX", "/MD", "/c", "adapter.c", "provider.c")
@@ -51,13 +51,18 @@ def prepare(root, language):
     descriptor = dict(fragment, target=TARGET, system_libraries=libs, artifact={
         "path": archive.name, "sha256": hashlib.sha256(archive.read_bytes()).hexdigest()})
     (package / "native.json").write_text(json.dumps(descriptor))
-    (package / "yom.toml").write_text('''schema_version = 1
+    (package / "yom.toml").write_text(f'''schema_version = 1
 [package]
-name = "picture"
+name = "{name}"
 version = "0.1.0"
 [native]
 descriptor = "native.json"
 ''')
+    return archive
+
+
+def prepare(root, language):
+    prepare_archive(root, language, "picture", HERE / "scalar.json", SDK / "fixtures/v4/scalar")
     app = root / "app"
     app.mkdir()
     shutil.copy(HERE / "consumer.yom", app / "main.yom")
@@ -112,7 +117,7 @@ def deny_linux_network():
         lib.seccomp_release(ctx)
 
 
-def consume(base):
+def consume(base, expected=b"1\n0\n3\n", tests=None, controls=()):
     if not WIN:
         deny_linux_network()
     # TEST-NET-1; a timeout or missing route is not evidence of policy denial.
@@ -146,10 +151,20 @@ def consume(base):
                 [cli, "build", "main.yom", "-o", binary], [cli, "run", "main.yom"], [binary]):
         output = subprocess.run(cmd, cwd=app, check=True, stdout=subprocess.PIPE).stdout
         if cmd[0] == binary or cmd[1] == "run":
-            if output.replace(b"\r\n", b"\n") != b"1\n0\n3\n":
+            if output.replace(b"\r\n", b"\n") != expected:
                 raise RuntimeError(f"unexpected {cmd} output: {output!r}")
+        elif cmd[1] == "test" and tests is not None:
+            summary = f"test result: ok. {tests} passed; 0 failed".encode()
+            if summary not in output.splitlines():
+                raise RuntimeError(f"missing tests: {output!r}")
         if log.exists():
             raise RuntimeError(f"prohibited tool invoked by {cmd}")
+
+    for directory, valid in controls:
+        result = subprocess.run([cli, "run", "main.yom"], cwd=base / directory, capture_output=True)
+        if (result.returncode != (0 if valid else 1) or log.exists() or
+                (not valid and b"invariant failed" not in result.stderr)):
+            raise RuntimeError(f"unexpected invariant control {directory}: {result}")
 
 
 def windows_consume(base):
@@ -198,7 +213,11 @@ def main():
     if sys.argv[1:] == ["--consume"]:
         if WIN:
             os.environ.update(json.loads(Path("msvc.json").read_bytes()))
-        consume(Path.cwd())
+        plan = Path("consumption.json")
+        options = json.loads(plan.read_bytes()) if plan.exists() else {}
+        if "expected" in options:
+            options["expected"] = options["expected"].encode()
+        consume(Path.cwd(), **options)
         return
     cli = Path(sys.argv[1]).resolve(strict=True)
     for language in ("c", "rust"):

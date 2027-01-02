@@ -1,0 +1,44 @@
+import http
+
+fn main():
+    match http.fetch(0):
+        case Result.Ok(response):
+            assert response.status == 404
+            assert buffer_len(response.body) == 0
+            print(response.status)
+        case Result.Err(error):
+            assert false
+
+fn check_failure(id: i32, code: i32):
+    match http.fetch(id):
+        case Result.Ok(response):
+            assert false
+        case Result.Err(error):
+            match error.kind:
+                case http.HttpErrorKind.Timeout:
+                    assert id == 1
+                case http.HttpErrorKind.Unknown:
+                    assert id == 2
+                case http.HttpErrorKind.Transport:
+                    assert id == 3
+                case http.HttpErrorKind.InvalidResponse:
+                    assert id == 4 or id == 5
+                case http.HttpErrorKind.Protocol:
+                    assert id == 6
+            assert error.code == code
+            match clone(error.detail):
+                case Option.None:
+                    assert id != 2
+                case Option.Some(bytes):
+                    assert id == 2
+                    assert buffer_len(bytes) == 2
+                    assert buffer_get(bytes, 0) == 0
+                    assert buffer_get(bytes, 1) == 255
+
+test "distinguish domain transport validation and protocol failures":
+    check_failure(1, 1)
+    check_failure(2, 987)
+    check_failure(3, 3)
+    check_failure(4, 0)
+    check_failure(5, 0)
+    check_failure(6, 0)

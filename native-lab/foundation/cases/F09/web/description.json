@@ -1,0 +1,1 @@
+{"abi_major":1,"exports":{"fetch":{"detail_capacity":2,"inputs":[{"mode":"read","name":"id","type":"i32"}],"result":{"fields":[{"name":"status","type":"u16"},{"name":"body","type":{"capacity":1,"slice":"buffer"}}],"record":"Response"},"symbol":"yni4_web_v1_fetch"}},"ownership":"read_call_only","package":"web","panic":"abort","schema":4}

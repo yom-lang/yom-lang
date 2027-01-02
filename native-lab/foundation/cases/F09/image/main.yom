@@ -1,0 +1,102 @@
+import picture
+import png
+
+fn main():
+    var data = buffer_new()
+    buffer_push(data, 0)
+    buffer_push(data, 255)
+    buffer_push(data, 0)
+    match picture.decode(data):
+        case Result.Ok(image):
+            print(image.width)
+            print(image.height)
+            print(buffer_len(image.pixels))
+            assert buffer_get(image.pixels, 0) == 255
+            assert buffer_get(image.pixels, 1) == 0
+            assert buffer_get(image.pixels, 2) == 0
+            assert buffer_get(image.pixels, 3) == 255
+            assert buffer_get(image.pixels, 4) == 0
+            assert buffer_get(image.pixels, 5) == 255
+            assert buffer_get(image.pixels, 6) == 0
+            assert buffer_get(image.pixels, 7) == 255
+        case Result.Err(error):
+            assert false
+
+test "decode publishes one complete image":
+    var data = buffer_new()
+    buffer_push(data, 0)
+    buffer_push(data, 255)
+    buffer_push(data, 0)
+    match png.decode(data):
+        case Result.Ok(image):
+            assert image.width == 2
+            assert image.height == 1
+            assert buffer_len(image.pixels) == 8
+            assert buffer_get(image.pixels, 0) == 255
+            assert buffer_get(image.pixels, 1) == 0
+            assert buffer_get(image.pixels, 2) == 0
+            assert buffer_get(image.pixels, 3) == 255
+            assert buffer_get(image.pixels, 4) == 0
+            assert buffer_get(image.pixels, 5) == 255
+            assert buffer_get(image.pixels, 6) == 0
+            assert buffer_get(image.pixels, 7) == 255
+        case Result.Err(error):
+            assert false
+
+fn check_error(error: png.ImageError, name: string, code: i32, size: int):
+    match error.kind:
+        case png.ImageErrorKind.InvalidImage:
+            assert name == "InvalidImage"
+        case png.ImageErrorKind.TooLarge:
+            assert name == "TooLarge"
+        case png.ImageErrorKind.Unknown:
+            assert name == "Unknown"
+        case png.ImageErrorKind.Transport:
+            assert name == "Transport"
+        case png.ImageErrorKind.Protocol:
+            assert name == "Protocol"
+        case png.ImageErrorKind.InvalidResponse:
+            assert name == "InvalidResponse"
+    assert error.code == code
+    match clone(error.detail):
+        case Option.None:
+            assert size == -1
+        case Option.Some(bytes):
+            assert buffer_len(bytes) == size
+            if size == 2:
+                assert buffer_get(bytes, 0) == 0
+                assert buffer_get(bytes, 1) == 255
+
+fn reject(w: u32, h: u32, size: int):
+    var pixels = buffer_new()
+    while buffer_len(pixels) < size:
+        buffer_push(pixels, 0)
+    let raw = picture.RawImage { width: w, height: h, pixels: pixels }
+    match png.validate(raw):
+        case Result.Ok(image):
+            assert false
+        case Result.Err(error):
+            check_error(error, "InvalidResponse", 0, -1)
+
+test "reject inconsistent dimensions before construction":
+    reject(3, 1, 8)
+    reject(0, 1, 8)
+    reject(2, 0, 8)
+    reject(4294967295, 4294967295, 8)
+    reject(2, 1, 7)
+
+test "map failures without losing detail":
+    let domain = picture.NativeFailureKind.Domain
+    let invalid = picture.NativeFailure { kind: domain, code: 1, detail: Option.None }
+    check_error(png.map_failure(invalid), "InvalidImage", 1, -1)
+    let large = picture.NativeFailure { kind: domain, code: 2, detail: Option.Some(buffer_new()) }
+    check_error(png.map_failure(large), "TooLarge", 2, 0)
+    var detail = buffer_new()
+    buffer_push(detail, 0)
+    buffer_push(detail, 255)
+    let unknown = picture.NativeFailure { kind: domain, code: 987, detail: Option.Some(detail) }
+    check_error(png.map_failure(unknown), "Unknown", 987, 2)
+    let transport = picture.NativeFailure { kind: picture.NativeFailureKind.Transport, code: 3, detail: Option.None }
+    check_error(png.map_failure(transport), "Transport", 3, -1)
+    let protocol = picture.NativeFailure { kind: picture.NativeFailureKind.Protocol, code: 0, detail: Option.None }
+    check_error(png.map_failure(protocol), "Protocol", 0, -1)
