@@ -1,5 +1,6 @@
 {
-  "id":"G1-01","phase":4,"required_phase_gate":"P3","owner":"Lead","status":"testing","review_required":true,
+  "id":"G1-01","phase":4,"required_phase_gate":"P3","owner":"Lead","status":"review","review_required":true,
+  "correction_focused":"Clean 80bfc170338a9a9b54955e5fa1b7f9423587e98f: listed g1_identity_ command 16 passed, cargo test --locked -p yom-driver --test project_modules --test project_traits --test native_packages 61 passed. Only this ledger changed for review.",
   "correction":"B1 3c00b87f: interpreter and native tests in pipeline.rs and project_modules.rs force the merged graph with public Input and std.json success/error. No production changes.",
   "initial_review":"be72b071: F03, F05 and source queries ACCEPT. F02 and integrated CHANGES_REQUESTED B1: missing merged source graph regression with a bundled sealed owner and canonical enum on both backends. Existing std.math and function-only dependencies do not cover the combination.",
   "checkpoint_implementation":"Lead preserved builder changes at 25637fdd, formatted at 81ad76e8. Builder corrected the dead-block diagnostic expectation only at be72b071.",
