@@ -32,7 +32,8 @@ and inventory contract improvements remain merged at `19808730`.
 
 **Next:** [F08/F09 combined design](native/F08-03A.json) proposes
 [exact float conversions](../docs/ADR-047.md) and a [native wire contract](../docs/ADR-048.md)
-for structured returns. Owner decision and independent review are pending.
+for structured returns. Independent design review accepted `3e8243e3`;
+owner approval of both proposals is pending.
 Executable transport and the PNG application are not enabled.
 
 **Coordination ledger:** Alpha and YNI share the separate checkout

@@ -1,7 +1,7 @@
 {
   "id":"F08-03A","phase":4,"required_phase_gate":"P3","owner":"Lead","review_required":true,"status":"pending",
   "title":"G4/G5 combined interface proposal and independent packet expectations",
-  "design_review":"CHANGES_REQUESTED at 98a0ab7e: clarify unset marker values and same-type PNG arithmetic. ADR-048 now enumerates each sentinel and negative probe, widens dimensions before arithmetic and specifies rejection boundaries. Design only; correction verdict pending.",
+  "design_review":"CHANGES_REQUESTED at 98a0ab7e; same reviewer ACCEPT at 3e8243e3cfb214f5406fa42c148bd5196881a1cb. Explicit unset markers and same-type PNG arithmetic resolved both findings. Six Python reference relations, JSON parse and diff check passed. Owner approval, executable refinement and physical probes pending.",
   "base":"cb90ef9f23cb65b6c688ea278f4447377daf0383","branch":"dx/alpha5",
   "dependencies":["G1-01","INT-04","F03-07A","F04-04A","F05-04A","F06-04A","F08-02A","F08-02B","F09-01","F09-02A"],
   "specifications":["planning/native/foundation/{execution,dispatch,F04,F08,F09,outcome-schema}.md","docs/ADR-034.md through ADR-046.md"],
