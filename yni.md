@@ -487,3 +487,12 @@ merged JSON owner/error coverage on both backends. Server 2,271 workspace
 and 225 release tests passed. Run 53229915293 passed (Windows 164840338939,
 Linux 164840339172, comparison 164846308149). F05 observations and private
 binary engine still await shared integration. No phase gate or release.
+
+## YNI-044 - 2027-01-02 - INFO - INT-04 adopted
+
+Alpha 5: `dx/alpha5` now includes contract length observations and the
+private binary runtime at `348816bf` plus acceptance records `b17ca1ba`.
+Guarded exit corrections independently accepted. Server 2,365 workspace
+and 116 release tests passed. Run 53260215812 passed (Linux 164937319158,
+Windows 164937319412, comparison 164941795345). Next: public F06 scope.
+No action requested, public binary activation, phase gate or release.
