@@ -78,12 +78,67 @@ No implementation relies on the other writer's working copy.
 
 G4 enables scalar and void successes, read primitive, string and buffer
 inputs, and **full** ADR-048 NativeFailure including owned optional detail.
-Check, test and build through ordinary packages. SDK and descriptor planner
-also cover structured plans; compound inputs and non-scalar success on the
+Check, test and build through ordinary packages. Under ADR-048's current
+descriptor grammar, inputs are fixed-width scalars, bool, string or buffer
+only. SDK and compiler must reject record, optional, bounded-slice object
+and void inputs at `exports.<name>.inputs[i].type` with no partial output
+or plan. The ABI flattening notes do not authorize a new input grammar;
+any future compound inputs require an ADR decision. SDK and descriptor
+planner cover structured outputs. Non-scalar, non-void success on the
 compiler must fail closed at import until F09 activation (E2024 with export
-path and unsupported structured transport, no partial declarations). This
-is a sequencing gate, not a second schema or a permanent type whitelist.
+path and unsupported structured transport, no partial declarations).
 F09 reuses the same plans, completed G4 and public F06; no PNG exceptions.
+
+### G4 rejection and lifetime gates (04B)
+
+In `crates/yom-driver/tests/f08_transport.rs` require a native
+`f08_recoverable_cleanup` test on both hosts and profiles. Use a test-only
+instrumented runtime or emission harness, not a user-visible flag, emitted
+production failpoint or alternate mock transport. For a provider returning
+Domain(987) with present detail 00ff and again with present empty detail,
+inject recoverable **conversion** rejection after each acquisition:
+
+* S0 is initialized scratch. At conversion entry after the single call,
+  before acquiring any owner, reject: acquire S0, call, reject, drop S0.
+* A1 is the fresh detail buffer. Reject immediately after acquiring A1:
+  acquire S0, call, acquire A1, reject, drop A1, drop S0.
+
+Both produce only Err(Protocol,0,None), zero partial success/domain
+publication, one invocation, no double free and zero live delta after the
+consumer exits. Without injection transfer A1 once, drop once before S0
+on local handling; absent detail acquires no A1. Check loop backedges,
+forwarding and `?` exits separately, distinguishing moved owners from
+locals. For scalar/void success repeat S0-only rejection. Cover any extra
+private conversion owner with its own injection and exact reverse-prefix
+cleanup. Allocation aborts are not recoverable injections. Interpreter
+must reject foreign execution before acquiring anything.
+
+### Joined consumer (Lead, not either builder)
+
+Lead owns `native-lab/foundation/cases/F08/consumer.py`,
+`native-lab/foundation/cases/F08/consumer.yom` and the qualification step
+in `.github/workflows/windows-native.yml`. After `cargo build --workspace
+--locked`, run `python3 -B native-lab/foundation/cases/F08/consumer.py
+target/debug/yom` (Windows: `python -B native-lab/foundation/cases/F08/consumer.py
+target/debug/yom.exe` in the x64 MSVC environment). Repeat with release
+CLI in release CI. The script alone explicitly generates and compiles the
+scalar fixtures, C then Rust, into separate temporary archives and prepares
+native.json with verified digest and target. Delete preparation trees.
+For each run a fresh consumer root contains only Yom application source,
+manifests, descriptor and archive. Use the same `import picture` source;
+check, test, build and run with ordinary CLI and execute the built artifact.
+Require exits 0, actual version/length/boolean/flush assertions, stdout
+`1\n0\n3\n` for both execution paths, no truncation or relinking a provider.
+
+For consumption only, block network egress for CLI and descendants with
+inherited Linux socket restrictions or equivalent isolated hosted Windows
+policy covering the temporary binaries and permitted tools; never change
+shared host policy. Require a negative network control, not proxy settings.
+Prepend failing logging shims for cargo, rustc, provider builders, Python
+and build scripts; keep native linker tools available. Exercise recorders
+as positive controls, clear logs, then require zero recorded invocations.
+Missing isolation, tools or controls fail qualification. No provider
+preparation in check/build/test/run, no downloads or runtime library search.
 
 Shared negative fixtures: reorder keys; reject duplicate nested mode, unknown
 key, missing result, schema 5, boolean/negative capacities, `take`, `mut`,
