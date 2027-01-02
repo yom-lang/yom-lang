@@ -1,5 +1,7 @@
 {
-  "id":"F08-03B","phase":4,"required_phase_gate":"P3","owner":"Lead","review_required":true,"status":"in_progress",
+  "id":"F08-03B","phase":4,"required_phase_gate":"P3","owner":"Lead","review_required":true,"status":"review",
+  "candidate":"d9c83e606fadd9d49b68e6aa532f006339c2a6f5. Only //! crate documentation changed after b6d20a7d. Clean server git diff --check b6d20a7d HEAD and cargo clippy --locked -p yom-driver --test f08_oracles -- -D warnings passed. Await integrated review and dual-host qualification.",
+  "initial_validation":"Clean b6d20a7d on server: git diff --check c0f5209c HEAD and validation_commands 0–3 passed. Linux debug and release integration each 1 passed (sh_2d5de28f4001UuizHoQEw3w1jF); each provider reported 33 calls and 4 controls. missing_docs warning in f08_oracles.rs returned to builder before strict lint. No Windows claim.",
   "dispatch":"After readiness 6a043f82, single native builder, exclusive target/ in dx/f08-oracles.",
   "readiness":"Lead verified P3 approved and all six dependencies completed at 4482c3bf. Independent reviewed interface and owner approval recorded. Server worktree ../Yom-f08-oracles.",
   "title":"Handwritten cross-language ABI oracles for the approved scalar and record interface",

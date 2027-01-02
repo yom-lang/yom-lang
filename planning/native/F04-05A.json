@@ -1,5 +1,8 @@
 {
-  "id":"F04-05A","phase":4,"required_phase_gate":"P3","owner":"Lead","review_required":true,"status":"in_progress",
+  "id":"F04-05A","phase":4,"required_phase_gate":"P3","owner":"Lead","review_required":true,"status":"review",
+  "focused":"Clean server bf1e1ba0 job sh_2d5e646f3001y5v2xPTUZAPjnP passed all nine validation_commands: fmt, check, 5 float debug, 8 driver, 12 driver lib, 4 MIR, 5 types, 4 release and exact Precision loss LF. 69 distinct float pairs, 2517 generated cases.",
+  "candidate":"bf1e1ba0a8eb13b5db9ba8e434f5702c0f990f68. Builder 81418e9e replaced trunc with range-guarded nontrapping round trips. Lead cargo fmt --all affected six in-scope files, git diff --check clean. Server focused validation sh_2d5e646f3001y5v2xPTUZAPjnP.",
+  "initial_validation":"Clean server 1843f0f2: git diff --check passed; cargo fmt --all -- --check identified six files; job sh_2d5e21df5001Xq47V1nzInQ6Je workspace all-targets check passed, focused command 2 stopped on both driver lib tests with E9002 undefined reference to trunc. Returned codegen failure to builder. Lead handles formatting and reruns.",
   "dispatch":"After readiness 6a043f82, single compiler builder, exclusive target/ in dx/f04-float.",
   "readiness":"Lead verified P3 approved and all four dependencies completed at 4482c3bf. Independent reviewed interface and owner approval recorded. Server worktree ../Yom-f04-float.",
   "title":"Exact floating conversions end to end (04b and G4 prerequisite)",
