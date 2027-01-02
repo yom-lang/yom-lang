@@ -1,4 +1,4 @@
-# std.fs — bounded UTF-8 text files
+# std.fs — bounded binary and UTF-8 text files
 
 This preview exposes two text-file operations backed by
 native host I/O on Windows and Linux ([ADR-029](../ADR-029.md#production-host-operations)):
@@ -40,3 +40,34 @@ directory creation is performed. `std.path` remains lexical and optional.
 
 `std.fs` has no effects during `yom check` or editor analysis. Host failures
 are values, not traps; normal ownership and `Result` handling apply.
+
+## Binary files
+
+Before, `fs.read_text(path)` rejected malformed UTF-8, and encoding the
+returned text could not recover the rejected bytes. Use `read_bytes` to
+preserve arbitrary file contents, including zero and `ff` bytes:
+
+```yom
+import std.fs
+
+fn copy_file(source: string, destination: string) -> Result[void, FileError]:
+    let data = fs.read_bytes(source)?
+    return fs.write_bytes(destination, data)
+```
+
+- `read_bytes(path: string) -> Result[buffer, FileError]` returns a new
+  owned buffer. The default limit is 8 MiB (8,388,608 bytes).
+- `read_bytes_with_limit(path: string, max_bytes: int) -> Result[buffer, FileError]`
+  replaces that limit, including when it is larger. A negative limit gives
+  `FileError.TooLarge` before even checking the path. Zero accepts only an
+  empty file. Exact fits succeed; one extra byte gives `TooLarge`, never a
+  partial buffer.
+- `write_bytes(path: string, data: buffer) -> Result[void, FileError]` borrows
+  both arguments and creates or truncates the file. Success is `Result.Ok()`.
+  A failed write may leave a partial file. Flushing does not make the write
+  atomic or guarantee durability.
+
+Paths and host errors follow the text rules above. Only the payload skips
+text validation. The [dimensions example](../../examples/binary_dimensions.yom)
+writes a file in the working directory, reads it back and prints `640` and
+`480` on separate lines.
