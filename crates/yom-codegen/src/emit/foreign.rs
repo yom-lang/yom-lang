@@ -31,6 +31,7 @@ impl CodegenContext<'_> {
     pub(super) fn emit_frame_call(
         &mut self,
         builder: &mut FunctionBuilder,
+        operation: yom_mir::OperationId,
         signature: yom_mir::ForeignSignature,
         symbol: &str,
         dest: LocalId,
@@ -47,17 +48,28 @@ impl CodegenContext<'_> {
         let capacity = builder
             .ins()
             .iconst(types::I64, i64::from(signature.detail_capacity().unwrap()));
-        let width = match signature.result() {
-            Primitive::Void => 0,
-            Primitive::Bool => 9,
-            p => p.layout().size as i64,
+        let tree = self.verified.frame_tree(operation);
+        let (width, size, open_name, check_name) = if let Some(node) = &tree {
+            let (plan, size) = super::structured::plan(builder, node);
+            (plan, size, "yom_tree_open", "yom_tree_check")
+        } else {
+            let width = match signature.result() {
+                Primitive::Void => 0,
+                Primitive::Bool => 9,
+                p => p.layout().size as i64,
+            };
+            (
+                builder.ins().iconst(types::I64, width),
+                16,
+                "yom_frame_open",
+                "yom_frame_check",
+            )
         };
-        let width = builder.ins().iconst(types::I64, width);
         let (line, column) = env_call_location(builder, self.sources, span);
         let open = declare_import(
             &mut self.module,
             self.target,
-            "yom_frame_open",
+            open_name,
             &[types::I64; 5],
             Some(types::I64),
         )?;
@@ -75,7 +87,7 @@ impl CodegenContext<'_> {
             .func
             .create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
                 cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
-                16,
+                size,
                 3,
             ));
         let address = builder.ins().stack_addr(types::I64, out, 0);
@@ -84,7 +96,7 @@ impl CodegenContext<'_> {
         let check = declare_import(
             &mut self.module,
             self.target,
-            "yom_frame_check",
+            check_name,
             &params,
             Some(types::I32),
         )?;
@@ -102,7 +114,10 @@ impl CodegenContext<'_> {
         builder.ins().brif(success, ok, &[], err, &[]);
         builder.switch_to_block(ok);
         let result = self.emit_tagged_shell(builder, shell, 0, span)?;
-        if let Some(machine) =
+        if let Some(node) = &tree {
+            let value = self.emit_tree(builder, node, out, &mut 0, span)?;
+            builder.ins().store(MemFlagsData::new(), value, result, 8);
+        } else if let Some(machine) =
             machine_type_for_target(self.target, Type::Primitive(signature.result()))
         {
             let value = builder.ins().stack_load(types::I64, machine, out, 0);

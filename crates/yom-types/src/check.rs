@@ -1751,8 +1751,11 @@ pub struct NativeFunctionInfo {
     pub symbol: SymbolId,
     /// Ordered read parameters.
     pub inputs: Vec<(String, Primitive)>,
-    /// Scalar or void success.
-    pub success: Primitive,
+    /// Innermost root payload and number of enclosing options. Nested
+    /// record fields use ordinary declaration checking.
+    pub success: Type,
+    /// Intern outer options in this checker, never in the provider.
+    pub options: usize,
     /// Relocated NativeFailure declaration.
     pub failure: SymbolId,
     /// Descriptor diagnostic location.
@@ -1789,11 +1792,12 @@ pub fn check_module_with_native_results(
         );
     }
     for function in native {
-        let return_type = checker.intern_result(
-            Type::Primitive(function.success),
-            Type::Struct(function.failure),
-            function.span,
-        );
+        let mut success = function.success;
+        for _ in 0..function.options {
+            success = checker.intern_option(success, function.span);
+        }
+        let return_type =
+            checker.intern_result(success, Type::Struct(function.failure), function.span);
         checker.external_signatures.insert(
             function.symbol,
             FunctionSig {

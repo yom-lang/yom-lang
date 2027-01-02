@@ -259,14 +259,13 @@ pub(super) struct Operation {
     pub name: String,
     pub symbol: String,
     pub inputs: Vec<(String, Primitive)>,
-    pub result: Primitive,
+    pub result: Value,
     pub detail_capacity: u32,
     pub frame_bytes: u32,
 }
 
 pub(super) fn plan(package: &str, exports: &Value) -> Result<(Vec<Operation>, String), String> {
     let mut records = BTreeMap::new();
-    let mut unsupported = None;
     let mut plans = Vec::new();
     let entries = exports.as_object().ok_or("exports: expected object")?;
     for (name, export) in entries {
@@ -328,22 +327,14 @@ pub(super) fn plan(package: &str, exports: &Value) -> Result<(Vec<Operation>, St
             cursor: (16 + capacity).next_multiple_of(8),
         };
         frame.result(&export["result"], &format!("{path}.result"), 1)?;
-        if export["result"].is_object() {
-            unsupported
-                .get_or_insert_with(|| format!("{path}.result: unsupported structured transport"));
-            continue;
-        }
         plans.push(Operation {
             name: name.clone(),
             symbol,
             inputs,
-            result: scalar(&export["result"]).unwrap_or(Primitive::Void),
+            result: export["result"].clone(),
             detail_capacity: capacity as u32,
             frame_bytes: frame.cursor as u32,
         });
-    }
-    if let Some(error) = unsupported {
-        return Err(error);
     }
     // All accepted strings are ASCII identifiers or fixed policy literals.
     let sdk = serde_json::json!({
@@ -524,22 +515,31 @@ mod tests {
     }
 
     #[test]
-    fn f08_native_plan_structured_budgets_precede_activation_gate() {
+    fn f09_native_plan_structured_budgets() {
         let reject = |result| plan("picture", &export(result)).unwrap_err();
         let mut ty = Value::from("u32");
         for _ in 0..7 {
             ty = serde_json::json!({"optional":ty});
         }
-        assert!(reject(ty.clone()).contains("unsupported structured transport"));
+        assert_eq!(
+            plan("picture", &export(ty.clone())).unwrap().0[0].frame_bytes,
+            80
+        );
         assert!(reject(serde_json::json!({"optional":ty})).contains("depth"));
         let record = |fields: Vec<Value>| serde_json::json!({"record":"Row", "fields":fields});
         let field = |i, ty: Value| serde_json::json!({"name":format!("f{i}"), "type":ty});
         let fields = |n| (0..n).map(|i| field(i, "i8".into())).collect();
-        assert!(reject(record(fields(64))).contains("unsupported structured transport"));
+        assert_eq!(
+            plan("picture", &export(record(fields(64)))).unwrap().0[0].frame_bytes,
+            528
+        );
         assert!(reject(record(fields(65))).contains("64 wire nodes"));
         let slice = |n| serde_json::json!({"slice":"buffer","capacity":n});
         let full = |n| record(vec![field(0, slice(16_777_216)), field(1, slice(n))]);
-        assert!(reject(full(16_777_184)).contains("unsupported structured transport"));
+        assert_eq!(
+            plan("picture", &export(full(16_777_184))).unwrap().0[0].frame_bytes,
+            33_554_432
+        );
         assert!(reject(full(16_777_185)).contains("frame exceeds"));
         assert!(reject(slice(16_777_217)).contains("capacity"));
         assert!(reject(record(vec![field(0, "void".into())])).contains("fields[0].type"));

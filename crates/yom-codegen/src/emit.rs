@@ -2,6 +2,7 @@
 
 mod float_conversion;
 mod foreign;
+mod structured;
 
 use std::collections::{HashMap, HashSet};
 
@@ -1796,7 +1797,7 @@ impl<'a> CodegenContext<'a> {
                 }
                 if signature.detail_capacity().is_some() {
                     return self.emit_frame_call(
-                        builder, signature, &symbol, dest_local, words, slots, span,
+                        builder, operation, signature, &symbol, dest_local, words, slots, span,
                     );
                 }
                 let shell = resolve_foreign_result_shell(

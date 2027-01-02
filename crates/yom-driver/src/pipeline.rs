@@ -741,7 +741,7 @@ struct VerificationFacts<'a> {
     bases: &'a HashMap<crate::modules::ModuleIdentity, usize>,
     identities: crate::modules::MergedIdentities,
     observations: &'a yom_mir::ObservationFacts,
-    frames: Vec<(yom_hir::OperationId, yom_mir::FrameResult)>,
+    frames: Vec<native::Binding>,
 }
 
 /// Shared final verification tail for both graph routes (separate
@@ -1146,7 +1146,10 @@ pub(crate) fn analyze_graph_for_query(
         resolution: &resolved.resolution,
     }];
     inputs.extend(prepared.iter().filter_map(native::declarations));
-    let projection = (inputs.len() > 1).then(|| crate::program::merge_project(&inputs));
+    // Reserve entry and native owner slots without retaining a borrow of
+    // the entry's original resolution after projection.
+    let bundled_owner_base = inputs.len();
+    let projection = (bundled_owner_base > 1).then(|| crate::program::merge_project(&inputs));
     let entry = if let Some(project) = &projection {
         if !project.diagnostics.is_empty() {
             return Analysis {
@@ -1318,7 +1321,7 @@ pub(crate) fn analyze_graph_for_query(
                     &crate::program::source_origins(
                         &parsed_module.module,
                         resolution,
-                        bundled_hirs.len() + 1,
+                        bundled_owner_base + bundled_hirs.len(),
                     ),
                 ),
                 external_targets: module_external_targets,
@@ -3306,6 +3309,7 @@ mod driver_signed_grant_tail {
             artifact_kind: crate::native::NativeArtifactKind::Object,
             system_libraries: Vec::new(),
             exports: vec![crate::native::NativeExport {
+                structured: None,
                 signature,
                 name: "count".to_owned(),
                 operation: export_id,
