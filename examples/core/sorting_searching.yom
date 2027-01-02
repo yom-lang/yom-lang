@@ -1,47 +1,65 @@
-# Sorting and searching a fixed array of five integers.
-# Bubble sort swaps neighbouring out-of-order values until the array
-# is in ascending order. find then does a linear search and returns
-# the index of the target, or -1 when the target is not present.
+# Each pass moves the largest remaining value to the right.
+fn sort(mut values: [int; 5]):
+    for pass in 0 .. len(values):
+        let comparisons = len(values) - pass - 1
+        for left in 0 .. comparisons:
+            let right = left + 1
+            if values[left] > values[right]:
+                let held = values[left]
+                values[left] = values[right]
+                values[right] = held
 
-fn find(values: [int; 5], target: int) -> int:
+# Linear search needs equality, not a particular order or list length.
+fn find[T: Equatable](values: List[T], target: T) -> Option[int]:
     var index = 0
-    while index < len(values):
-        if values[index] == target:
-            return index
+    for item in values:
+        if item.equals(target):
+            return Option.Some(index)
         index += 1
-    return -1
+    return Option.None
+
+fn show(label: string, values: [int; 5]):
+    print(label + to_string(values[0]))
+    for index in 1 .. len(values):
+        print(values[index])
+
+fn search(values: List[int], target: int):
+    print("Search " + to_string(target) + ":")
+    match find(values, target):
+        case Option.Some(index):
+            print("Found at index: " + to_string(index))
+        case Option.None:
+            print("Not found")
 
 fn main():
     var values: [int; 5] = [42, 17, 88, 5, 23]
-    print("Original: " + to_string(values[0]))
-    var index = 1
-    while index < len(values):
-        print(values[index])
-        index += 1
-    var pass = 0
-    while pass < len(values):
-        var neighbour = 0
-        while neighbour < len(values) - 1:
-            if values[neighbour] > values[neighbour + 1]:
-                let held = values[neighbour]
-                values[neighbour] = values[neighbour + 1]
-                values[neighbour + 1] = held
-            neighbour += 1
-        pass += 1
-    print("Sorted: " + to_string(values[0]))
-    index = 1
-    while index < len(values):
-        print(values[index])
-        index += 1
-    let found_index = find(values, 23)
-    print("Search 23:")
-    if found_index >= 0:
-        print("Found at index: " + to_string(found_index))
-    else:
-        print("Not found")
-    let missing_index = find(values, 99)
-    print("Search 99:")
-    if missing_index >= 0:
-        print("Found at index: " + to_string(missing_index))
-    else:
-        print("Not found")
+    show("Original: ", values)
+    sort(mut values)
+    show("Sorted: ", values)
+
+    var sorted: List[int] = List()
+    for index in 0 .. len(values):
+        sorted.push(values[index])
+    search(sorted, 23)
+    search(sorted, 99)
+
+test "search finds the first duplicate and handles absence":
+    var values: List[int] = List()
+    match find(values, 7):
+        case Option.Some(index):
+            assert false
+        case Option.None:
+            assert true
+    values.push(4)
+    values.push(7)
+    values.push(7)
+    match find(values, 7):
+        case Option.Some(index):
+            assert index == 1
+        case Option.None:
+            assert false
+    match find(values, 8):
+        case Option.Some(index):
+            assert false
+        case Option.None:
+            assert true

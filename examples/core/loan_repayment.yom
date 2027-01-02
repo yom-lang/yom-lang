@@ -2,8 +2,7 @@
 # 850 basis points is 8.50%. Interest is charged on the original
 # principal every month, so the monthly interest stays constant; a
 # real amortising loan would recompute interest on the falling
-# balance each month. A term of zero months is a handled error in
-# main, guarded before any division by the term.
+# balance each month.
 
 fn monthly_interest_cents(principal_cents: int, rate_bps: int) -> int:
     requires principal_cents >= 0
@@ -16,6 +15,37 @@ fn total_interest_cents(principal_cents: int, rate_bps: int, term_months: int) -
     requires term_months > 0
     return monthly_interest_cents(principal_cents, rate_bps) * term_months
 
+struct Summary:
+    monthly_interest: int
+    total_interest: int
+    repayment: int
+    monthly_payment: int
+
+fn summarize(principal: int, rate: int, months: int) -> Result[Summary, string]:
+    requires principal >= 0
+    requires rate >= 0
+    if months <= 0:
+        return Result.Err("Error: term must be positive")
+    let monthly = monthly_interest_cents(principal, rate)
+    let interest = total_interest_cents(principal, rate, months)
+    let repayment = principal + interest
+    return Result.Ok(Summary {
+        monthly_interest: monthly,
+        total_interest: interest,
+        repayment: repayment,
+        monthly_payment: repayment / months
+    })
+
+fn report(principal: int, rate: int, months: int):
+    match summarize(principal, rate, months):
+        case Result.Ok(loan):
+            print("Monthly interest (cents): " + to_string(loan.monthly_interest))
+            print("Total interest (cents): " + to_string(loan.total_interest))
+            print("Total repayment (cents): " + to_string(loan.repayment))
+            print("Monthly payment (cents): " + to_string(loan.monthly_payment))
+        case Result.Err(message):
+            print(message)
+
 fn main():
     let principal_cents = 1200000
     let rate_bps = 850
@@ -23,20 +53,15 @@ fn main():
     print("Principal (cents): " + to_string(principal_cents))
     print("Annual rate (basis points): " + to_string(rate_bps))
     print("Term (months): " + to_string(term_months))
-    if term_months > 0:
-        let monthly_interest = monthly_interest_cents(principal_cents, rate_bps)
-        let total_interest = total_interest_cents(principal_cents, rate_bps, term_months)
-        let total_repayment = principal_cents + total_interest
-        let monthly_payment = total_repayment / term_months
-        print("Monthly interest (cents): " + to_string(monthly_interest))
-        print("Total interest (cents): " + to_string(total_interest))
-        print("Total repayment (cents): " + to_string(total_repayment))
-        print("Monthly payment (cents): " + to_string(monthly_payment))
-    else:
-        print("Error: term must be positive")
+    report(principal_cents, rate_bps, term_months)
     let invalid_term_months = 0
     print("Invalid term (months): " + to_string(invalid_term_months))
-    if invalid_term_months > 0:
-        print(total_interest_cents(principal_cents, rate_bps, invalid_term_months))
-    else:
-        print("Error: term must be positive")
+    report(principal_cents, rate_bps, invalid_term_months)
+
+test "reject nonpositive terms before calculating payments":
+    for months in -1 .. 1:
+        match summarize(100, 0, months):
+            case Result.Ok(loan):
+                assert false
+            case Result.Err(message):
+                assert message == "Error: term must be positive"

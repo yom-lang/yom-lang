@@ -21,18 +21,22 @@ fn tax_cents(amount_cents: int, rate_bps: int) -> int:
     return amount_cents * rate_bps / 10000
 
 fn main():
-    let cart: [CartLine; 3] = [CartLine { name: "Bread", quantity: 2, price_cents: 250 }, CartLine { name: "Milk", quantity: 1, price_cents: 199 }, CartLine { name: "Eggs", quantity: 1, price_cents: 549 }]
+    var cart: List[CartLine] = List()
+    let bread = CartLine { name: "Bread", quantity: 2, price_cents: 250 }
+    let milk = CartLine { name: "Milk", quantity: 1, price_cents: 199 }
+    let eggs = CartLine { name: "Eggs", quantity: 1, price_cents: 549 }
+    cart.push(move bread)
+    cart.push(move milk)
+    cart.push(move eggs)
     print("Shopping cart:")
-    var index = 0
     var subtotal_cents = 0
-    while index < len(cart):
-        print(cart[index].name)
-        print(cart[index].quantity)
-        print(cart[index].price_cents)
-        let line_total = line_total_cents(cart[index].quantity, cart[index].price_cents)
+    for line in cart:
+        print(line.name)
+        print(line.quantity)
+        print(line.price_cents)
+        let line_total = line_total_cents(line.quantity, line.price_cents)
         print(line_total)
         subtotal_cents += line_total
-        index += 1
     print("Subtotal (cents): " + to_string(subtotal_cents))
     var discount_cents = 0
     let requested_discount_cents = 5000
@@ -52,3 +56,10 @@ fn main():
     print("Tax (cents): " + to_string(tax))
     let total_cents = taxable_cents + tax
     print("Total (cents): " + to_string(total_cents))
+
+test "discount precedes tax and fractional cents truncate":
+    let subtotal = line_total_cents(2, 250) + 199 + 549
+    assert subtotal == 1248
+    let taxable = subtotal - 200
+    assert taxable + tax_cents(taxable, 800) == 1131
+    assert tax_cents(0, 800) == 0

@@ -40,6 +40,20 @@ fn ex01_inventory_boundaries() {
 }
 
 #[test]
+fn ex01_core_boundaries() {
+    for file in [
+        "calculator.yom",
+        "bank_account.yom",
+        "loan_repayment.yom",
+        "student_grades.yom",
+        "shopping_cart.yom",
+        "sorting_searching.yom",
+    ] {
+        run_example_test(file);
+    }
+}
+
+#[test]
 fn ex01_zero_sale_breaks_precondition() {
     let dir = TempDir::new("zero-sale");
     let path = dir.join("sale.yom");
@@ -131,10 +145,14 @@ fn verified_module(source: &str, file_name: &str) -> VerifiedMir {
     );
     let checked = check_module(&parsed.module, &resolved.resolution);
     assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
-    let hir = lower_hir(&parsed.module, &resolved.resolution, &checked.info).expect("HIR lowers");
+    let mut hir =
+        lower_hir(&parsed.module, &resolved.resolution, &checked.info).expect("HIR lowers");
+    yom_hir::monomorphize(&mut hir).expect("generic instances lower");
     let mir = lower_module(&hir).expect("MIR lowers");
     let ownership = validate_module(&mir);
     assert!(ownership.is_empty(), "ownership: {ownership:?}");
+    let handling = yom_ownership::validate_result_handling(&mir);
+    assert!(handling.is_empty(), "result handling: {handling:?}");
     verify_module(&mir).expect("MIR verifies")
 }
 

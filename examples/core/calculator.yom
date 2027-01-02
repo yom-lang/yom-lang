@@ -23,6 +23,28 @@ fn remainder(a: int, b: int) -> int:
     requires b != 0
     return a % b
 
+enum DivisionError:
+    ZeroDivisor
+    Overflow
+
+fn quotient(a: int, b: int) -> Result[int, DivisionError]:
+    if b == 0:
+        return Result.Err(DivisionError.ZeroDivisor)
+    if a == -9223372036854775808 and b == -1:
+        return Result.Err(DivisionError.Overflow)
+    return Result.Ok(divide(a, b))
+
+fn show_quotient(a: int, b: int):
+    match quotient(a, b):
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(error):
+            match error:
+                case DivisionError.ZeroDivisor:
+                    print("Error: division by zero")
+                case DivisionError.Overflow:
+                    print("Error: integer overflow")
+
 fn main():
     let a = 20
     let b = 6
@@ -33,15 +55,11 @@ fn main():
     print("20 * 6")
     print(multiply(a, b))
     print("20 / 6")
-    print(divide(a, b))
+    show_quotient(a, b)
     print("20 % 6")
     print(remainder(a, b))
-    let zero = 0
     print("20 / 0")
-    if zero == 0:
-        print("Error: division by zero")
-    else:
-        print(divide(a, zero))
+    show_quotient(a, 0)
     let operation = 9
     print("Operation code: " + to_string(operation))
     if operation == 1:
@@ -51,6 +69,26 @@ fn main():
     else if operation == 3:
         print(multiply(a, b))
     else if operation == 4:
-        print(divide(a, b))
+        show_quotient(a, b)
     else:
         print("Error: unknown operation")
+
+test "division errors have distinct causes":
+    match quotient(1, 0):
+        case Result.Ok(value):
+            assert false
+        case Result.Err(error):
+            match error:
+                case DivisionError.ZeroDivisor:
+                    assert true
+                case DivisionError.Overflow:
+                    assert false
+    match quotient(-9223372036854775808, -1):
+        case Result.Ok(value):
+            assert false
+        case Result.Err(error):
+            match error:
+                case DivisionError.ZeroDivisor:
+                    assert false
+                case DivisionError.Overflow:
+                    assert true

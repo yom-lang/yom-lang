@@ -22,14 +22,26 @@ fn grade_for(score: int) -> string:
         return "F"
 
 fn main():
-    let students: [Student; 5] = [Student { name: "Amina", score: 91 }, Student { name: "Ben", score: 82 }, Student { name: "Chidi", score: 73 }, Student { name: "Dana", score: 64 }, Student { name: "Eli", score: 55 }]
-    var index = 0
+    var students: List[Student] = List()
+    let amina = Student { name: "Amina", score: 91 }
+    let ben = Student { name: "Ben", score: 82 }
+    let chidi = Student { name: "Chidi", score: 73 }
+    let dana = Student { name: "Dana", score: 64 }
+    let eli = Student { name: "Eli", score: 55 }
+    students.push(move amina)
+    students.push(move ben)
+    students.push(move chidi)
+    students.push(move dana)
+    students.push(move eli)
+
+    if students.is_empty():
+        return
     var total = 0
-    var highest = students[0].score
-    var lowest = students[0].score
-    while index < len(students):
-        let student_score = students[index].score
-        print(students[index].name)
+    var highest = 0
+    var lowest = 100
+    for student in students:
+        let student_score = student.score
+        print(student.name)
         print(student_score)
         print(grade_for(student_score))
         total += student_score
@@ -37,8 +49,7 @@ fn main():
             highest = student_score
         if student_score < lowest:
             lowest = student_score
-        index += 1
-    let average = total / len(students)
+    let average = total / students.len()
     print("Total score: " + to_string(total))
     print("Average score: " + to_string(average))
     print("Highest score: " + to_string(highest))
@@ -49,3 +60,11 @@ fn main():
         print(grade_for(invalid_score))
     else:
         print("Error: score out of range")
+
+test "inclusive grade boundaries":
+    assert grade_for(0) == "F"
+    assert grade_for(59) == "F"
+    assert grade_for(60) == "D"
+    assert grade_for(89) == "B"
+    assert grade_for(90) == "A"
+    assert grade_for(100) == "A"
