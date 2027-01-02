@@ -1,5 +1,6 @@
 {
-  "id":"F09-03A","title":"Verified structured native results and atomic conversion","phase":4,"required_phase_gate":"P3","owner":"Lead","review_required":true,"status":"pending",
+  "id":"F09-03A","title":"Verified structured native results and atomic conversion","phase":4,"required_phase_gate":"P3","owner":"Lead","review_required":true,"status":"ready",
+  "design_review":"Combined ACCEPT at 34e5e41247a1c8fa86e573501e1072bf600f8689 after Image invariant and error-field corrections. P3 approved, dependencies completed.",
   "base":"b19ff007cb549977f86b77e913e4a6f1808b312e","branch":"dx/f09-transport",
   "dependencies":["F09-01","F09-02A","F08-03A","F08-03B","F08-04A","F08-04B","F03-07A","G1-01","F04-05A","F05-04A","F06-04A","INT-04"],
   "contract":"F08-03A executable handoff, foundation/g5-production.md shared rules and 03A; ADR-048, F09.md 09a-c, outcome-schema.md. No unresolved semantics; escalate conflicts.",
