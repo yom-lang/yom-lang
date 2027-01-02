@@ -85,9 +85,26 @@ to check digest/marker/package inventory and stop before CLI invocation.
 Use SDK v4 image and nested providers unmodified. Image root runs the
 shared failing case plus tests, and a source `png` wrapper over `picture`
 with `pub fn decode(data: buffer) -> Result[Image, ImageError]`. Image
-has width/height u32 and pixels buffer. Validate in the calling scope
-using ADR-048 `convert.to_int` division-first rules before construction;
-all six listed arithmetic cases required, caller reads all eight bytes.
+has width/height `int` and pixels `buffer`. Only `picture.RawImage` keeps
+wire `u32` dimensions. Both 03A and 03B widen using `convert.to_int` in
+ordinary wrapper code, validate in the calling scope with ADR-048's
+division-first guards before construction and store the widened values.
+Keep this short-circuiting invariant on the public Image declaration:
+
+```yom
+    invariant self.width > 0 and self.height > 0 and buffer_len(self.pixels) % 4 == 0 and (buffer_len(self.pixels) / 4) % self.width == 0 and (buffer_len(self.pixels) / 4) / self.width == self.height
+```
+
+No conversion calls in predicates or changes to purity. Check all six
+ADR-048 arithmetic cases: (2,1,8) publishes with exact pixel contents;
+(3,1,8), (0,1,8), (2,0,8), (4294967295,4294967295,8), (2,1,7)
+return InvalidResponse without constructing Image or trapping. Separately
+exercise direct construction with the same cases in isolated programs:
+valid passes, each invalid exits 1 with `invariant failed`, not a division
+trap. These direct controls were reproduced with the accepted F08 CLI.
+03A tests actual malformed provider responses with one call and balanced
+cleanup; 03B may feed synthetic raw values to the same validation code.
+
 Error records expose kind enum, i32 code and Option[buffer] detail,
 preserving unknown code and owned detail. Map Transport, Protocol,
 InvalidResponse, Domain 1 InvalidImage, 2 TooLarge, other Unknown with
@@ -99,7 +116,16 @@ providers `fetch(id:i32)` returning Response(status:u16,body:buffer
 capacity 1), detail capacity 2. Source wrapper maps 1 Timeout and
 987 Unknown with bytes 00ff. Cases 0..5 respectively 404+empty success,
 Timeout, unknown, transport 3, status 99 and 600 InvalidResponse. Print
-`404\n` and assert remaining cases. All stdout checks apply to run and
+`404\n` and assert remaining cases. Both wrappers must assert all three fields:
+wrapper-generated InvalidResponse (including HTTP 99/600) is `(0,None)`,
+Protocol `(0,None)`, Transport `(original status,None)`, and every mapped
+or unknown Domain preserves the original signed code and exact optional
+detail (including Some(empty)). HTTP 1 Timeout has None; 987 Unknown
+has Some(00ff). Add web id 6 returning unknown status -1 for Protocol.
+Test PNG 1/2/987 mappings with None/Some(empty)/Some(00ff) respectively
+and Transport 3 and Protocol via wrapper mapping tests. No retries,
+reclassification of provider status or leaked detail on rejection.
+All stdout checks apply to run and
 built binary; nonzero exit, missing tests or preparation during consumption
 fail. 03B full execution gated on joined compiler; neither task unlocks
 dependents before combined acceptance.
