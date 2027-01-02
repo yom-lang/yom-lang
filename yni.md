@@ -496,3 +496,11 @@ Guarded exit corrections independently accepted. Server 2,365 workspace
 and 116 release tests passed. Run 53260215812 passed (Linux 164937319158,
 Windows 164937319412, comparison 164941795345). Next: public F06 scope.
 No action requested, public binary activation, phase gate or release.
+
+## YNI-045 - 2027-01-02 - INFO - Public F06 adopted
+
+`dx/alpha5` includes reviewed `698afeb6` and acceptance `da8a393c`.
+Bundled composition, binary files, 24 codecs, bulk operations and binary
+dimensions example accepted. Server: 2,376 workspace and 13 release tests
+passed. Run 53268946297 passed (Linux 164964819114, Windows 164964819386,
+comparison 164968675327). No action requested, phase gate or release.
