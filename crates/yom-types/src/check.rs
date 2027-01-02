@@ -10715,7 +10715,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.info.record_expr(callee.span, Type::Error);
                 if let Some(family) = self.conversion_family(callee) {
                     self.info.record_expr(object.span, Type::Error);
-                    let Some(arg) = self.conversion_argument(family, args, span, type_args.is_some())
+                    let Some(arg) =
+                        self.conversion_argument(family, args, span, type_args.is_some())
                     else {
                         return Type::Error;
                     };

@@ -42,7 +42,10 @@ impl TypeChecker<'_, '_> {
         if explicit || args.len() != 1 {
             self.error(
                 DiagnosticCode::INVALID_CALL,
-                format!("{} takes one argument and no type arguments", conversion_label(family)),
+                format!(
+                    "{} takes one argument and no type arguments",
+                    conversion_label(family)
+                ),
                 span,
             );
             return None;
@@ -57,7 +60,10 @@ impl TypeChecker<'_, '_> {
     pub(super) fn nonconcrete_conversion(&mut self, family: u8, span: SourceSpan) {
         self.error(
             DiagnosticCode::INVALID_GENERIC,
-            format!("{} needs a concrete source type at definition", conversion_label(family)),
+            format!(
+                "{} needs a concrete source type at definition",
+                conversion_label(family)
+            ),
             span,
         );
     }
@@ -97,7 +103,10 @@ impl TypeChecker<'_, '_> {
                     format!("expected {expected}, found `{}`", self.display_type(source)),
                 )
                 .with_span(argument)
-                .with_related(RelatedDiagnostic::new(conversion_label(family), Some(callee))),
+                .with_related(RelatedDiagnostic::new(
+                    conversion_label(family),
+                    Some(callee),
+                )),
             );
             return Type::Error;
         };

@@ -72,7 +72,11 @@ fn rejection(
     (
         span.start(),
         diagnostic.message.clone(),
-        diagnostic.related.iter().map(|r| r.message.clone()).collect(),
+        diagnostic
+            .related
+            .iter()
+            .map(|r| r.message.clone())
+            .collect(),
     )
 }
 
@@ -100,7 +104,9 @@ fn check_family_messages(member: &str, label: &str, expected: &str) {
             &format!("fn main():\n    var x = true\n    {callee}({modifier} x)"),
             "E2010",
             &format!("{modifier} x"),
-            &format!("`{label}` parameter `value` is an ordinary read parameter; remove the `{modifier}` modifier"),
+            &format!(
+                "`{label}` parameter `value` is an ordinary read parameter; remove the `{modifier}` modifier"
+            ),
             false,
         );
     }
