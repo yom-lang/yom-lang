@@ -89,6 +89,30 @@
  *     most 8 MiB plus one probe byte and only decode after the
  *     size verdict; writes create/truncate, write completely and
  *     flush the already-written bytes to the OS.
+ *   - Private bounded binary file engine (F06-03A; static internal
+ *     only, no new public symbol or ABI): static
+ *     `yom_os_read_bytes(path, limit, out_data, out_length, line,
+ *     column)` and `yom_os_write_bytes(path, data, length, line,
+ *     column)` share private transfer loops with per-operation
+ *     callbacks/context for real and scripted transfer and close (no
+ *     global mutable hooks). A negative read limit returns 4 before any
+ *     path work or open. Read storage starts at min(limit+1, 65536),
+ *     is capped at limit+1, grows geometrically only when full and
+ *     below the cap (copying only initialized bytes and releasing the
+ *     old block), and every host transfer is at most 65536 bytes on
+ *     both hosts. Reads detect the first extra byte, loop over short
+ *     progress, treat a zero read as EOF, retry EINTR, and on success
+ *     transfer one tracked block even when empty (caller frees once);
+ *     every failure clears the outputs to NULL/0 and frees all scratch,
+ *     including TooLarge 4. Writes transfer all bytes in at most
+ *     65536-byte chunks, require the existing Windows flush before
+ *     success, return 5 on zero progress, may leave a partial prefix
+ *     behind, and preserve the OS error mappings and EINTR retry.
+ *     Each acquired handle is closed exactly once on success and
+ *     recoverable failure; an open failure never closes. Binary
+ *     payloads are never UTF-8 validated; the public text wrappers
+ *     keep their preflight validation, 8 MiB default limit, status
+ *     mapping and ownership.
  *   - Production JSON adapters (P5.15, ADR-030, D-A4-3):
  *     `yom_json_parse(text, out, out_detail, line, column)`,
  *     `yom_json_serialize(value, line, column)`,
@@ -5156,21 +5180,25 @@ int64_t yom_unix_ns(int64_t line, int64_t column) {
  * missing file or parent (including a non-directory parent
  * component) is NotFound, a directory or invalid path syntax
  * (including an over-long component) is InvalidPath, access
- * denial is PermissionDenied, and everything else is Io. Reads
- * pull at most 8 MiB plus one probe byte through a tracked scratch
- * buffer; the TooLarge verdict is reached before any decoding,
- * and only an in-limit payload is strict-UTF-8 validated and
- * copied into the tracked result. Writes create/truncate, loop
- * over partial writes, and flush (FlushFileBuffers on Windows; the
- * write syscall itself hands bytes to the OS on Linux) with no
- * atomicity or durability promise: a failed write leaves its
- * prefix behind. Every handle is scoped to its call and closed on
- * success and failure alike; close errors after the payload has
- * been transferred follow the existing drop policy and are not
- * reported. Scratch and result storage all go through
- * `yom_alloc`/`yom_free`, so successful results account for one
- * live string until dropped and rejected calls leave the live
- * count unchanged.
+ * denial is PermissionDenied, and everything else is Io. Reads are
+ * served by the private bounded binary engine below with the 8 MiB
+ * default limit (8388608 bytes) plus its one probe byte; the TooLarge
+ * verdict is reached before any decoding, and only an in-limit
+ * payload is strict-UTF-8 validated and copied into the tracked
+ * result. Writes create/truncate, loop over partial writes in at most
+ * 65536-byte host transfers, retry EINTR, and flush (FlushFileBuffers
+ * on Windows; the write syscall itself hands bytes to the OS on
+ * Linux) with no atomicity or durability promise: a failed write
+ * leaves its prefix behind. Every acquired handle is scoped to its
+ * call and closed exactly once on success and recoverable failure
+ * alike; close errors follow the existing drop policy and are not
+ * reported, and an open failure closes nothing. The binary engine's
+ * successful reads transfer one tracked `yom_alloc` block (even when
+ * empty) that the caller releases once with `yom_free`; all failures
+ * clear the outputs to NULL/0 and free their scratch. Scratch and
+ * result storage all go through `yom_alloc`/`yom_free`, so public text
+ * results account for one live string until dropped and rejected calls
+ * leave the live count unchanged.
  */
 #if !defined(_MSC_VER)
 #include <fcntl.h>
@@ -5180,6 +5208,189 @@ int64_t yom_unix_ns(int64_t line, int64_t column) {
 #endif
 
 #define YOM_OS_MAX_READ_BYTES 8388608ULL
+#define YOM_OS_BINARY_CHUNK_BYTES 65536ULL
+
+/*
+ * Private bounded binary transfer engine (F06-03A). These callbacks and
+ * the two loops below are private to runtime.c and the same-translation-
+ * unit probe: no global mutable hooks, no symbol replacement and no
+ * bypassed production loop. Callbacks are supplied per operation by the
+ * caller's context (real OS handle or a scripted probe) and return:
+ *   YOM_OS_IO_OK (-1) on success with `*out_count` bytes transferred
+ *     (0 from a read callback means EOF; 0 from a write callback means
+ *     zero progress),
+ *   YOM_OS_IO_RETRY (-2) for an interrupted call to retry unchanged,
+ *   or the nonnegative mapped OS error tag on failure.
+ * The flush callback returns YOM_OS_IO_OK or a nonnegative tag and is
+ * optional (NULL when the host needs no flush, as on Linux). The close
+ * callback is invoked exactly once by each loop after the handle was
+ * acquired, on success and every recoverable failure alike; callers
+ * return open errors before entering a loop and close nothing there.
+ */
+typedef int64_t (*YomOsReadFn)(void *context, unsigned char *data,
+                               uint64_t capacity, uint64_t *out_count);
+typedef int64_t (*YomOsWriteFn)(void *context, const unsigned char *data,
+                                uint64_t capacity, uint64_t *out_count);
+typedef int64_t (*YomOsFlushFn)(void *context);
+typedef void (*YomOsCloseFn)(void *context);
+
+#define YOM_OS_IO_OK ((int64_t)-1)
+#define YOM_OS_IO_RETRY ((int64_t)-2)
+
+typedef struct {
+    void *context;
+    YomOsReadFn read;
+    YomOsCloseFn close;
+} YomOsReadCallbacks;
+
+typedef struct {
+    void *context;
+    YomOsWriteFn write;
+    YomOsFlushFn flush;
+    YomOsCloseFn close;
+} YomOsWriteCallbacks;
+
+/*
+ * Shared bounded read loop. The caller has already acquired the handle
+ * and passes it through `callbacks->context`; a negative limit is
+ * defended here too (clear outputs, close once, return 4), though
+ * yom_os_read_bytes rejects that limit before any path work or open.
+ * On success the final block is transferred in *out_data with
+ * *out_length bytes, including an empty result (initial capacity is
+ * always at least one byte), and the caller frees it once with
+ * yom_free. Every failure frees all scratch, clears the outputs to
+ * NULL/0 and closes the handle exactly once.
+ */
+static int64_t yom_os_read_loop(const YomOsReadCallbacks *callbacks,
+                                int64_t limit, unsigned char **out_data,
+                                uint64_t *out_length, int64_t line,
+                                int64_t column) {
+    uint64_t max_bytes;
+    uint64_t cap;
+    uint64_t capacity;
+    uint64_t length = 0;
+    unsigned char *buffer;
+    int64_t status = YOM_OS_IO_OK;
+    *out_data = NULL;
+    *out_length = 0;
+    if (limit < 0) {
+        callbacks->close(callbacks->context);
+        return 4;
+    }
+    max_bytes = (uint64_t)limit;
+    cap = max_bytes + 1;
+    capacity = cap < YOM_OS_BINARY_CHUNK_BYTES ? cap
+                                               : YOM_OS_BINARY_CHUNK_BYTES;
+    buffer = (unsigned char *)yom_alloc(capacity, 1, line, column);
+    for (;;) {
+        uint64_t request;
+        uint64_t got = 0;
+        int64_t result;
+        if (length == capacity) {
+            uint64_t grown_capacity;
+            unsigned char *grown;
+            if (capacity > cap / 2) {
+                grown_capacity = cap;
+            } else {
+                grown_capacity = capacity * 2;
+            }
+            grown = (unsigned char *)yom_alloc(grown_capacity, 1, line,
+                                               column);
+            if (length > 0) {
+                memcpy(grown, buffer, (size_t)length);
+            }
+            yom_free(buffer);
+            buffer = grown;
+            capacity = grown_capacity;
+        }
+        if (length < max_bytes) {
+            uint64_t remaining = max_bytes - length;
+            request = capacity - length;
+            if (request > remaining) {
+                request = remaining;
+            }
+        } else {
+            request = 1;
+        }
+        if (request > YOM_OS_BINARY_CHUNK_BYTES) {
+            request = YOM_OS_BINARY_CHUNK_BYTES;
+        }
+        result = callbacks->read(callbacks->context,
+                                 buffer + (size_t)length, request, &got);
+        if (result == YOM_OS_IO_RETRY) {
+            continue;
+        }
+        if (result != YOM_OS_IO_OK) {
+            status = result >= 0 ? result : 5;
+            break;
+        }
+        if (got > request) {
+            status = 5;
+            break;
+        }
+        if (got == 0) {
+            break;
+        }
+        length += got;
+        if (length > max_bytes) {
+            status = 4;
+            break;
+        }
+    }
+    callbacks->close(callbacks->context);
+    if (status == YOM_OS_IO_OK) {
+        *out_data = buffer;
+        *out_length = length;
+        return YOM_OS_IO_OK;
+    }
+    yom_free(buffer);
+    return status;
+}
+
+/*
+ * Shared bounded write loop. Transfers every byte in at most
+ * YOM_OS_BINARY_CHUNK_BYTES host requests, retrying interrupted calls
+ * without advancing, treating a zero-progress write as Io (5), and
+ * running the optional required flush only after all bytes have been
+ * written. Success is -1 only after the flush returns success; closing
+ * happens exactly once on success and every failure. The data pointer
+ * is only dereferenced for nonzero length.
+ */
+static int64_t yom_os_write_loop(const YomOsWriteCallbacks *callbacks,
+                                 const unsigned char *data, uint64_t length) {
+    uint64_t offset = 0;
+    int64_t status = YOM_OS_IO_OK;
+    while (offset < length) {
+        uint64_t remaining = length - offset;
+        uint64_t request = remaining > YOM_OS_BINARY_CHUNK_BYTES
+                               ? YOM_OS_BINARY_CHUNK_BYTES
+                               : remaining;
+        uint64_t written = 0;
+        int64_t result =
+            callbacks->write(callbacks->context, data + (size_t)offset,
+                             request, &written);
+        if (result == YOM_OS_IO_RETRY) {
+            continue;
+        }
+        if (result != YOM_OS_IO_OK) {
+            status = result >= 0 ? result : 5;
+            break;
+        }
+        if (written > request || written == 0) {
+            status = 5;
+            break;
+        }
+        offset += written;
+    }
+    if (status == YOM_OS_IO_OK && callbacks->flush != NULL) {
+        int64_t flushed = callbacks->flush(callbacks->context);
+        if (flushed != YOM_OS_IO_OK) {
+            status = flushed >= 0 ? flushed : 5;
+        }
+    }
+    callbacks->close(callbacks->context);
+    return status;
+}
 
 static int yom_os_valid_borrowed(const char *text) {
     if (text == NULL) {
@@ -5450,16 +5661,61 @@ int64_t yom_env_get(const char *name, char **out, int64_t line,
 }
 
 #if defined(_MSC_VER)
-static int64_t yom_os_read_bytes(const char *path, unsigned char **out_data,
+typedef struct {
+    HANDLE file;
+} YomOsWindowsHandle;
+
+static int64_t yom_os_windows_read(void *context, unsigned char *data,
+                                   uint64_t capacity, uint64_t *out_count) {
+    YomOsWindowsHandle *handle = (YomOsWindowsHandle *)context;
+    DWORD got = 0;
+    *out_count = 0;
+    if (!ReadFile(handle->file, data, (DWORD)capacity, &got, NULL)) {
+        return yom_os_map_windows_error(GetLastError());
+    }
+    *out_count = (uint64_t)got;
+    return YOM_OS_IO_OK;
+}
+
+static int64_t yom_os_windows_write(void *context, const unsigned char *data,
+                                    uint64_t capacity, uint64_t *out_count) {
+    YomOsWindowsHandle *handle = (YomOsWindowsHandle *)context;
+    DWORD written = 0;
+    *out_count = 0;
+    if (!WriteFile(handle->file, data, (DWORD)capacity, &written, NULL)) {
+        return yom_os_map_windows_error(GetLastError());
+    }
+    *out_count = (uint64_t)written;
+    return YOM_OS_IO_OK;
+}
+
+static int64_t yom_os_windows_flush(void *context) {
+    YomOsWindowsHandle *handle = (YomOsWindowsHandle *)context;
+    if (!FlushFileBuffers(handle->file)) {
+        return yom_os_map_windows_error(GetLastError());
+    }
+    return YOM_OS_IO_OK;
+}
+
+static void yom_os_windows_close(void *context) {
+    YomOsWindowsHandle *handle = (YomOsWindowsHandle *)context;
+    (void)CloseHandle(handle->file);
+}
+
+static int64_t yom_os_read_bytes(const char *path, int64_t limit,
+                                 unsigned char **out_data,
                                  uint64_t *out_length, int64_t line,
                                  int64_t column) {
     wchar_t *wide_path;
     int64_t tag;
     HANDLE file;
-    unsigned char *buffer;
-    uint64_t total = 0;
+    YomOsWindowsHandle handle;
+    YomOsReadCallbacks callbacks;
     *out_data = NULL;
     *out_length = 0;
+    if (limit < 0) {
+        return 4;
+    }
     wide_path = yom_os_utf8_to_wide(path, line, column);
     if (wide_path == NULL) {
         return 5;
@@ -5481,38 +5737,70 @@ static int64_t yom_os_read_bytes(const char *path, unsigned char **out_data,
         yom_free(wide_path);
         return tag;
     }
-    buffer = (unsigned char *)yom_alloc(YOM_OS_MAX_READ_BYTES + 1, 1, line,
-                                        column);
-    while (total < YOM_OS_MAX_READ_BYTES + 1) {
-        DWORD wanted = (DWORD)(YOM_OS_MAX_READ_BYTES + 1 - total);
-        DWORD got = 0;
-        if (!ReadFile(file, buffer + total, wanted, &got, NULL)) {
-            tag = yom_os_map_windows_error(GetLastError());
-            yom_free(buffer);
-            CloseHandle(file);
-            yom_free(wide_path);
-            return tag;
-        }
-        if (got == 0) {
-            break;
-        }
-        total += got;
-    }
-    CloseHandle(file);
     yom_free(wide_path);
-    *out_data = buffer;
-    *out_length = total;
-    return total > YOM_OS_MAX_READ_BYTES ? 4 : -1;
+    handle.file = file;
+    callbacks.context = &handle;
+    callbacks.read = yom_os_windows_read;
+    callbacks.close = yom_os_windows_close;
+    return yom_os_read_loop(&callbacks, limit, out_data, out_length, line,
+                            column);
 }
 #else
-static int64_t yom_os_read_bytes(const char *path, unsigned char **out_data,
+typedef struct {
+    int descriptor;
+} YomOsPosixHandle;
+
+static int64_t yom_os_posix_read(void *context, unsigned char *data,
+                                 uint64_t capacity, uint64_t *out_count) {
+    YomOsPosixHandle *handle = (YomOsPosixHandle *)context;
+    ssize_t got;
+    *out_count = 0;
+    got = read(handle->descriptor, data, (size_t)capacity);
+    if (got < 0) {
+        int error_number = errno;
+        if (error_number == EINTR) {
+            return YOM_OS_IO_RETRY;
+        }
+        return yom_os_map_errno(error_number);
+    }
+    *out_count = (uint64_t)got;
+    return YOM_OS_IO_OK;
+}
+
+static int64_t yom_os_posix_write(void *context, const unsigned char *data,
+                                  uint64_t capacity, uint64_t *out_count) {
+    YomOsPosixHandle *handle = (YomOsPosixHandle *)context;
+    ssize_t written;
+    *out_count = 0;
+    written = write(handle->descriptor, data, (size_t)capacity);
+    if (written < 0) {
+        int error_number = errno;
+        if (error_number == EINTR) {
+            return YOM_OS_IO_RETRY;
+        }
+        return yom_os_map_errno(error_number);
+    }
+    *out_count = (uint64_t)written;
+    return YOM_OS_IO_OK;
+}
+
+static void yom_os_posix_close(void *context) {
+    YomOsPosixHandle *handle = (YomOsPosixHandle *)context;
+    (void)close(handle->descriptor);
+}
+
+static int64_t yom_os_read_bytes(const char *path, int64_t limit,
+                                 unsigned char **out_data,
                                  uint64_t *out_length, int64_t line,
                                  int64_t column) {
     int descriptor;
-    unsigned char *buffer;
-    uint64_t total = 0;
+    YomOsPosixHandle handle;
+    YomOsReadCallbacks callbacks;
     *out_data = NULL;
     *out_length = 0;
+    if (limit < 0) {
+        return 4;
+    }
     if (yom_os_directory_tag_unix(path) >= 0) {
         return 0;
     }
@@ -5520,31 +5808,12 @@ static int64_t yom_os_read_bytes(const char *path, unsigned char **out_data,
     if (descriptor < 0) {
         return yom_os_map_errno(errno);
     }
-    buffer = (unsigned char *)yom_alloc(YOM_OS_MAX_READ_BYTES + 1, 1, line,
-                                        column);
-    while (total < YOM_OS_MAX_READ_BYTES + 1) {
-        ssize_t got = read(descriptor, buffer + total,
-                           (size_t)(YOM_OS_MAX_READ_BYTES + 1 - total));
-        if (got < 0) {
-            int error_number = errno;
-            int64_t tag;
-            if (error_number == EINTR) {
-                continue;
-            }
-            tag = yom_os_map_errno(error_number);
-            yom_free(buffer);
-            close(descriptor);
-            return tag;
-        }
-        if (got == 0) {
-            break;
-        }
-        total += (uint64_t)got;
-    }
-    close(descriptor);
-    *out_data = buffer;
-    *out_length = total;
-    return total > YOM_OS_MAX_READ_BYTES ? 4 : -1;
+    handle.descriptor = descriptor;
+    callbacks.context = &handle;
+    callbacks.read = yom_os_posix_read;
+    callbacks.close = yom_os_posix_close;
+    return yom_os_read_loop(&callbacks, limit, out_data, out_length, line,
+                            column);
 }
 #endif
 
@@ -5560,10 +5829,11 @@ int64_t yom_fs_read_text(const char *path, char **out, int64_t line,
     if (path == NULL || path[0] == '\0' || !yom_os_valid_borrowed(path)) {
         return 0;
     }
-    status = yom_os_read_bytes(path, &data, &length, line, column);
+    status = yom_os_read_bytes(path, (int64_t)YOM_OS_MAX_READ_BYTES, &data,
+                               &length, line, column);
     if (status != -1) {
-        /* TooLarge hands its probe buffer back for release here;
-         * every other failure has already released its scratch. */
+        /* Every failure, including TooLarge 4, has already released its
+         * scratch and cleared data; yom_free(NULL) is defensive. */
         yom_free(data);
         return status;
     }
@@ -5583,7 +5853,8 @@ static int64_t yom_os_write_bytes(const char *path,
     wchar_t *wide_path = yom_os_utf8_to_wide(path, line, column);
     int64_t tag;
     HANDLE file;
-    uint64_t offset = 0;
+    YomOsWindowsHandle handle;
+    YomOsWriteCallbacks callbacks;
     if (wide_path == NULL) {
         return 5;
     }
@@ -5604,40 +5875,21 @@ static int64_t yom_os_write_bytes(const char *path,
         yom_free(wide_path);
         return tag;
     }
-    while (offset < length) {
-        uint64_t remaining = length - offset;
-        DWORD wanted =
-            remaining > 1073741824ULL ? 1073741824UL : (DWORD)remaining;
-        DWORD written = 0;
-        if (!WriteFile(file, data + offset, wanted, &written, NULL)) {
-            tag = yom_os_map_windows_error(GetLastError());
-            CloseHandle(file);
-            yom_free(wide_path);
-            return tag;
-        }
-        if (written == 0) {
-            CloseHandle(file);
-            yom_free(wide_path);
-            return 5;
-        }
-        offset += written;
-    }
-    if (!FlushFileBuffers(file)) {
-        tag = yom_os_map_windows_error(GetLastError());
-        CloseHandle(file);
-        yom_free(wide_path);
-        return tag;
-    }
-    CloseHandle(file);
     yom_free(wide_path);
-    return -1;
+    handle.file = file;
+    callbacks.context = &handle;
+    callbacks.write = yom_os_windows_write;
+    callbacks.flush = yom_os_windows_flush;
+    callbacks.close = yom_os_windows_close;
+    return yom_os_write_loop(&callbacks, data, length);
 }
 #else
 static int64_t yom_os_write_bytes(const char *path,
                                   const unsigned char *data, uint64_t length,
                                   int64_t line, int64_t column) {
     int descriptor;
-    uint64_t offset = 0;
+    YomOsPosixHandle handle;
+    YomOsWriteCallbacks callbacks;
     (void)line;
     (void)column;
     if (yom_os_directory_tag_unix(path) >= 0) {
@@ -5647,27 +5899,12 @@ static int64_t yom_os_write_bytes(const char *path,
     if (descriptor < 0) {
         return yom_os_map_errno(errno);
     }
-    while (offset < length) {
-        ssize_t written = write(descriptor, data + offset,
-                                (size_t)(length - offset));
-        if (written < 0) {
-            int error_number = errno;
-            int64_t tag;
-            if (error_number == EINTR) {
-                continue;
-            }
-            tag = yom_os_map_errno(error_number);
-            close(descriptor);
-            return tag;
-        }
-        if (written == 0) {
-            close(descriptor);
-            return 5;
-        }
-        offset += (uint64_t)written;
-    }
-    close(descriptor);
-    return -1;
+    handle.descriptor = descriptor;
+    callbacks.context = &handle;
+    callbacks.write = yom_os_posix_write;
+    callbacks.flush = NULL;
+    callbacks.close = yom_os_posix_close;
+    return yom_os_write_loop(&callbacks, data, length);
 }
 #endif
 

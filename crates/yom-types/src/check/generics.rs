@@ -1165,12 +1165,24 @@ impl<'m> TypeChecker<'_, 'm> {
                 args,
                 type_args: None,
             } => {
+                // ADR-045: in a contract context (generic or trait),
+                // a resolved length observation is fixed exactly when
+                // its single plain-read argument is fixed — the
+                // operand type is established at the definition, so
+                // the byte count never depends on the substitution.
+                // Outside contracts this widening does not apply, and
+                // checked-helper eligibility is unchanged.
+                let length_observation =
+                    contract.is_some() && self.length_observation_primitive(callee).is_some();
                 let allowed = if contract.is_some() {
-                    self.is_checked_predicate_helper_call(callee)
+                    self.is_checked_predicate_helper_call(callee) || length_observation
                 } else {
                     self.primitive_helper(callee)
                 };
-                allowed && args.iter().all(fixed)
+                allowed
+                    && args.iter().all(fixed)
+                    && (!length_observation
+                        || (args.len() == 1 && argument_mode(&args[0]) == ParamMode::Read))
             }
             _ => false,
         }

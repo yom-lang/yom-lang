@@ -4399,6 +4399,32 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         })
     }
 
+    /// Whether `callee` resolves by identity — never by spelling — to
+    /// one of the two read-only length observation builtins admitted
+    /// in contract and invariant predicates (ADR-045, F05-04A):
+    /// `buffer_len` over a `buffer`, or `string_len` over a `string`.
+    /// A user function, method, local or imported declaration with
+    /// the same spelling resolves to a different symbol kind and is
+    /// never admitted here; the argument's own type, mode and
+    /// liveness are still checked by the ordinary call rules.
+    fn length_observation_primitive(&self, callee: &Expr) -> Option<Primitive> {
+        let ExprKind::Name(ident) = &callee.kind else {
+            return None;
+        };
+        let entry = self
+            .resolution
+            .symbol_at(ident.span)
+            .and_then(|symbol| self.resolution.symbols().get(symbol))?;
+        if entry.kind != SymbolKind::Builtin {
+            return None;
+        }
+        match entry.name.as_str() {
+            "buffer_len" => Some(Primitive::Buffer),
+            "string_len" => Some(Primitive::String),
+            _ => None,
+        }
+    }
+
     /// Whether `callee` resolves by identity to a compiler builtin.
     /// Builtin calls keep their existing purity wording exactly
     /// (P3.19, ADR-024 section C).
@@ -4532,7 +4558,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     /// subtrees are skipped so invalid captures keep reporting `E2019`
     /// from capture checking rather than being converted to, or masked
     /// as, a purity error. Calls to checked predicate helpers
-    /// (P3.19) are not collected, but their arguments are still
+    /// (P3.19) and calls to the resolved length observation builtins
+    /// (ADR-045) are not collected, but their arguments are still
     /// recursively inspected, so a hidden impure argument or selected
     /// default fails at its own underlying site; every other call is
     /// collected with whether its callee is a builtin, so the caller
@@ -4568,14 +4595,24 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.collect_contract_calls(right, spans, resource_spans, visited);
             }
             ExprKind::Call { callee, args, .. } => {
-                // Checked predicate helpers (P3.19) are admitted by
-                // resolved identity; their arguments are still
-                // recursively checked below. Every other call — an
-                // ineligible user function, a method, an import
-                // (including a qualified call), a builtin, an enum
-                // construction or any other callee shape — is
-                // collected at the whole call span.
-                if !self.is_checked_predicate_helper_call(callee) {
+                // Checked predicate helpers (P3.19) and the resolved
+                // read-only length observations (ADR-045) are admitted
+                // by resolved identity; their arguments are still
+                // recursively checked below, so an impure nested call
+                // or a selected impure default inside an argument is
+                // still collected at its own site. Every other call —
+                // an ineligible user function (including an impostor
+                // spelled like a length builtin), a method, an import
+                // (including a qualified call), any other builtin
+                // (allocation, mutation, `len`, `to_string`,
+                // conversions), an enum construction or any other
+                // callee shape — is collected at the whole call span.
+                // Helper eligibility itself is unchanged: a helper
+                // whose body calls a length builtin is not admitted
+                // by this arm.
+                if !self.is_checked_predicate_helper_call(callee)
+                    && self.length_observation_primitive(callee).is_none()
+                {
                     let conversion = self.conversion_family(callee).map(|_| expr);
                     spans.push((expr.span, self.is_builtin_callee(callee), conversion));
                 }
@@ -8339,7 +8376,18 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 );
                 None
             }
-            ExprKind::Call { callee, .. } => {
+            ExprKind::Call {
+                callee,
+                args,
+                type_args,
+            } => {
+                // ADR-045: `old(buffer_len(b))` and
+                // `old(string_len(p.text))` capture only the entry
+                // `int` byte count, evaluated once after the
+                // preconditions; the owner itself is never captured.
+                if let Some(expected) = self.length_observation_primitive(callee) {
+                    return self.resolve_old_length(expr, expected, type_args.is_some(), args);
+                }
                 if self.conversion_family(callee).is_some()
                     && self.infer_expr(expr, None).is_error()
                 {
@@ -8370,6 +8418,56 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 None
             }
         }
+    }
+
+    /// Resolves one admitted length observation capture (ADR-045):
+    /// `old(buffer_len(place))` or `old(string_len(place))`, where
+    /// `place` is exactly the ordinary capture shape — a parameter
+    /// or receiver name, or a dot-separated field path rooted at
+    /// one — read plainly. The result is the entry `int` byte count
+    /// only; no owner, loan or result value is captured. Shape,
+    /// mode, `result`, nested-`old` and computed-path violations of
+    /// the capture itself stay `E2019` (the same code as every other
+    /// invalid capture); a well-formed place of the wrong primitive
+    /// type reports the ordinary builtin argument mismatch
+    /// (`E2005` at the argument), and a malformed call shape
+    /// (type arguments, wrong arity) reports the ordinary builtin
+    /// arity diagnostic by inferring the call once.
+    fn resolve_old_length(
+        &mut self,
+        expr: &Expr,
+        expected: Primitive,
+        has_type_args: bool,
+        args: &[Expr],
+    ) -> Option<Type> {
+        if has_type_args || args.len() != 1 {
+            let _ = self.infer_expr(expr, None);
+            return None;
+        }
+        let arg = &args[0];
+        if matches!(arg.kind, ExprKind::MutArg(_) | ExprKind::MoveArg(_)) {
+            self.error(
+                DiagnosticCode::INVALID_OLD_CAPTURE,
+                "`old(...)` length captures take a plain read of a parameter \
+                 or field path; explicit `mut`/`move` arguments are not \
+                 capture places",
+                arg.span,
+            );
+            return None;
+        }
+        let arg_ty = self.resolve_old_projection(arg)?;
+        if arg_ty != Type::Primitive(expected) {
+            let expected_display = self.display_type(Type::Primitive(expected));
+            let actual_display = self.display_type(arg_ty);
+            self.error(
+                DiagnosticCode::TYPE_MISMATCH,
+                format!("expected `{expected_display}`, found `{actual_display}`"),
+                arg.span,
+            );
+            return None;
+        }
+        self.info.record_expr(expr.span, Type::int());
+        Some(Type::int())
     }
 
     /// Returns the enum symbol when `object` is exactly the enum type

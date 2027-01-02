@@ -1,0 +1,37 @@
+# Read-only length observations in contracts (ADR-045, F05-04A).
+#
+# `buffer_len` / `string_len` may be observed in requires/ensures
+# clauses, and `old(buffer_len(b))` captures the entry byte count
+# once, even though the body then appends to the same buffer.
+
+fn measure(b: buffer) -> int:
+    ensures result == buffer_len(b)
+    return buffer_len(b)
+
+fn append_one(mut b: buffer) -> int:
+    requires buffer_len(b) == 2
+    ensures old(buffer_len(b)) == 2
+    ensures buffer_len(b) == 3
+    ensures result == 3
+    buffer_push(b, 65)
+    return buffer_len(b)
+
+fn measure_text(s: string) -> int:
+    ensures result == string_len(s)
+    ensures old(string_len(s)) == result
+    return string_len(s)
+
+fn main():
+    var empty = buffer_new()
+    print(measure(empty))
+
+    var bytes = buffer_new()
+    buffer_push(bytes, 0)
+    buffer_push(bytes, 255)
+    print(measure(bytes))
+    print(append_one(mut bytes))
+    print(buffer_len(bytes))
+
+    var text = "é\0"
+    print(measure_text(text))
+    print(string_len(text))

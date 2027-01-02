@@ -730,6 +730,17 @@ fn materialize_enums(prepared: &[PreparedModule]) -> Vec<(CanonicalType, SourceS
     materialize
 }
 
+/// The borrowed verification inputs shared by both graph
+/// routes: prepared modules and their merged bases, the
+/// relocated checker identities, and the length-observation
+/// obligations bound from trusted HIR (ADR-045).
+struct VerificationFacts<'a> {
+    prepared: &'a [PreparedModule],
+    bases: &'a HashMap<crate::modules::ModuleIdentity, usize>,
+    identities: crate::modules::MergedIdentities,
+    observations: &'a yom_mir::ObservationFacts,
+}
+
 /// Shared final verification tail for both graph routes (separate
 /// and merged): one typed-grant verification path preserving host
 /// (env) grants, deriving foreign grants exclusively from validated
@@ -740,11 +751,15 @@ fn finish_verified_analysis(
     sources: SourceMap,
     protected_paths: Vec<PathBuf>,
     warnings: Vec<Diagnostic>,
-    prepared: &[PreparedModule],
-    bases: &HashMap<crate::modules::ModuleIdentity, usize>,
-    identities: crate::modules::MergedIdentities,
+    facts: VerificationFacts<'_>,
     mir: &yom_mir::MirModule,
 ) -> Analysis {
+    let VerificationFacts {
+        prepared,
+        bases,
+        identities,
+        observations,
+    } = facts;
     let merged_keys = identities.enum_keys;
     // Bind each validated native export signature to its trusted
     // merged-graph `Result[success, int]` symbol before `host_grants`
@@ -785,13 +800,14 @@ fn finish_verified_analysis(
             .flatten(),
     )
     .with_result_symbols(result_symbols);
-    match yom_mir::verify_module_with_signature_facts(
+    match yom_mir::verify_module_with_observation_facts(
         mir,
         env_grants.as_ref(),
         &foreign_grants,
         &identities.collections,
         &identities.aggregates,
         &identities.signatures,
+        observations,
     ) {
         Ok(verified) => Analysis {
             sources,
@@ -1327,6 +1343,10 @@ pub(crate) fn analyze_graph_for_query(
             internal,
         };
     }
+    // ADR-045: bind length-observation capture/guard obligations
+    // from the trusted monomorphized HIR before MIR lowering, so
+    // verification checks them independently of candidate MIR.
+    let observations = yom_mir::ObservationFacts::from_hir_module(&merged_hir);
     let mir = match lower_mir(&merged_hir, &identities.locals, &mut identities.signatures) {
         Ok(mir) => mir,
         Err(error) => {
@@ -1379,9 +1399,12 @@ pub(crate) fn analyze_graph_for_query(
         sources,
         protected_paths,
         warnings,
-        &prepared,
-        &bases,
-        identities,
+        VerificationFacts {
+            prepared: &prepared,
+            bases: &bases,
+            identities,
+            observations: &observations,
+        },
         &mir,
     )
 }
@@ -1757,6 +1780,10 @@ fn analyze_merged_project_graph(
             internal,
         };
     }
+    // ADR-045: bind length-observation capture/guard obligations
+    // from the trusted monomorphized HIR before MIR lowering, so
+    // verification checks them independently of candidate MIR.
+    let observations = yom_mir::ObservationFacts::from_hir_module(&merged_hir);
     let mir = match lower_mir(&merged_hir, &identities.locals, &mut identities.signatures) {
         Ok(mir) => mir,
         Err(error) => {
@@ -1802,9 +1829,12 @@ fn analyze_merged_project_graph(
         sources,
         protected_paths,
         warnings,
-        &prepared,
-        &bases,
-        identities,
+        VerificationFacts {
+            prepared: &prepared,
+            bases: &bases,
+            identities,
+            observations: &observations,
+        },
         &mir,
     )
 }
@@ -3307,14 +3337,17 @@ mod driver_signed_grant_tail {
             SourceMap::new(),
             Vec::new(),
             Vec::new(),
-            &prepared,
-            &HashMap::new(),
-            crate::modules::MergedIdentities {
-                locals: Default::default(),
-                enum_keys: merged_keys,
-                collections: Default::default(),
-                aggregates: Default::default(),
-                signatures: Default::default(),
+            VerificationFacts {
+                prepared: &prepared,
+                bases: &HashMap::new(),
+                identities: crate::modules::MergedIdentities {
+                    locals: Default::default(),
+                    enum_keys: merged_keys,
+                    collections: Default::default(),
+                    aggregates: Default::default(),
+                    signatures: Default::default(),
+                },
+                observations: &yom_mir::ObservationFacts::default(),
             },
             &mir,
         )
@@ -3503,14 +3536,17 @@ mod driver_signed_grant_tail {
             SourceMap::new(),
             Vec::new(),
             vec![warning.clone()],
-            &[synthetic_prepared(package)],
-            &HashMap::new(),
-            crate::modules::MergedIdentities {
-                locals: Default::default(),
-                enum_keys: trusted_result_keys(RESULT_SYMBOL),
-                collections,
-                aggregates,
-                signatures,
+            VerificationFacts {
+                prepared: &[synthetic_prepared(package)],
+                bases: &HashMap::new(),
+                identities: crate::modules::MergedIdentities {
+                    locals: Default::default(),
+                    enum_keys: trusted_result_keys(RESULT_SYMBOL),
+                    collections,
+                    aggregates,
+                    signatures,
+                },
+                observations: &yom_mir::ObservationFacts::default(),
             },
             &valid_call_module(),
         );

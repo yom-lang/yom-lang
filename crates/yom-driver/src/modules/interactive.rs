@@ -34,6 +34,9 @@ use yom_types::{CanonicalType, Layout, Primitive, Type, check_module};
 #[cfg(test)]
 mod conversion_matrix;
 
+#[cfg(test)]
+mod observations;
+
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn fixtures_dir() -> PathBuf {
