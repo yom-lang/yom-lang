@@ -1,0 +1,41 @@
+import picture
+
+fn show_length(data: buffer, expected: u64):
+    match picture.length(data):
+        case Result.Ok(size):
+            assert size == expected
+            print(size)
+        case Result.Err(error):
+            assert false
+
+fn check_enabled(value: bool):
+    match picture.enabled(value):
+        case Result.Ok(actual):
+            assert actual == value
+        case Result.Err(error):
+            assert false
+
+fn main():
+    match picture.version():
+        case Result.Ok(version):
+            assert version == 1
+            print(version)
+        case Result.Err(error):
+            assert false
+    var data = buffer_new()
+    show_length(data, 0)
+    buffer_push(data, 0)
+    buffer_push(data, 255)
+    buffer_push(data, 0)
+    show_length(data, 3)
+    check_enabled(true)
+    check_enabled(false)
+    match picture.flush():
+        case Result.Ok():
+            assert buffer_len(data) == 3
+        case Result.Err(error):
+            assert false
+
+test "both boolean values survive native transport":
+    check_enabled(true)
+    check_enabled(false)
