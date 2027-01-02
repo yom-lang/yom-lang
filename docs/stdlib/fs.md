@@ -1,6 +1,6 @@
 # std.fs — bounded binary and UTF-8 text files
 
-This preview exposes two text-file operations backed by
+`std.fs` provides UTF-8 text and [binary file operations](../ADR-046.md#files) backed by
 native host I/O on Windows and Linux ([ADR-029](../ADR-029.md#production-host-operations)):
 
 ```yom

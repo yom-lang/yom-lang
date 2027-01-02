@@ -20,9 +20,15 @@ acceptance, server validation and [dual-host CI](https://github.com/yom-lang/yom
 Contracts can read byte counts with `buffer_len` and `string_len` and
 capture entry lengths with `old(...)`.
 
-**In progress:** [Public F06](native/F06-04A.json) on `dx/f06-public`:
-bundled module composition, binary file I/O, endian codecs and checked bulk
-buffer operations. Not yet integrated. Structured native returns remain pending.
+**Completed:** [Public F06](native/F06-04A.json) at `698afeb6` passed
+independent review, server validation and [Windows/Linux CI](https://github.com/yom-lang/yom-lang/actions/runs/53268946297).
+Bundled modules can import one another. `std.fs` reads and writes binary
+files; `std.bytes` provides 24 endian codecs and checked bulk operations.
+See [binary dimensions](../examples/binary_dimensions.yom).
+
+**Next:** [F08 native transport](native/foundation/F08.md) and
+[F09 structured returns](native/foundation/F09.md) remain pending for the
+PNG application. Wire decisions and qualification are still required.
 
 **Coordination ledger:** Alpha and YNI share the separate checkout
 `../Yom-coordination` on `coordination/alpha5-yni` (locate with
