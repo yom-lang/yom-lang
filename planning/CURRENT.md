@@ -30,10 +30,11 @@ See [binary dimensions](../examples/binary_dimensions.yom).
 the owner's request after review was cancelled. The [examples](../examples/README.md)
 and inventory contract improvements remain merged at `19808730`.
 
-**Next:** [F08/F09 combined design](native/F08-03A.json) proposes
+**Approved design:** [F08/F09](native/F08-03A.json) covers
 [exact float conversions](../docs/ADR-047.md) and a [native wire contract](../docs/ADR-048.md)
 for structured returns. Independent design review accepted `3e8243e3`;
-owner approval of both proposals is pending.
+the owner approved both ADRs. Next: [float parity](native/F04-05A.json)
+and [independent ABI oracles](native/F08-03B.json).
 Executable transport and the PNG application are not enabled.
 
 **Coordination ledger:** Alpha and YNI share the separate checkout

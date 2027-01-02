@@ -1,0 +1,15 @@
+import std.convert
+
+fn main():
+    let number: int = 16777217
+    match convert.try_f32(number):
+        case Result.Ok(value):
+            print("Exact")
+        case Result.Err(error):
+            match error:
+                case FloatConversionError.NonFinite:
+                    print("Not finite")
+                case FloatConversionError.OutOfRange:
+                    print("Out of range")
+                case FloatConversionError.Inexact:
+                    print("Precision loss")

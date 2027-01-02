@@ -1,5 +1,6 @@
 {
-  "id":"F08-03A","phase":4,"required_phase_gate":"P3","owner":"Lead","review_required":true,"status":"pending",
+  "id":"F08-03A","phase":4,"required_phase_gate":"P3","owner":"Lead","review_required":true,"status":"review",
+  "decision":"Owner approved ADR-047 and ADR-048 on 2027-01-02 following design ACCEPT. Interface only per execution.md: permits independent fixtures against the approved contract, not executable activation. Include this design record in integrated validation and CI.",
   "title":"G4/G5 combined interface proposal and independent packet expectations",
   "design_review":"CHANGES_REQUESTED at 98a0ab7e; same reviewer ACCEPT at 3e8243e3cfb214f5406fa42c148bd5196881a1cb. Explicit unset markers and same-type PNG arithmetic resolved both findings. Six Python reference relations, JSON parse and diff check passed. Owner approval, executable refinement and physical probes pending.",
   "base":"cb90ef9f23cb65b6c688ea278f4447377daf0383","branch":"dx/alpha5",
