@@ -133,7 +133,11 @@ def consume(base):
                       CARGO=str(tools / ("cargo" + EXE)), RUSTC=str(tools / ("rustc" + EXE)))
     app = base / "consumer/app"
     for tool in TOOLS:
-        if subprocess.run([tool], cwd=app).returncode != 97 or log.read_text() != "invoked\n":
+        # Windows CreateProcess searches the parent executable's directory
+        # before PATH. Launch from cmd (not python.exe's own directory) so
+        # the python control exercises the same PATH as the isolated CLI.
+        cmd = [os.environ["COMSPEC"], "/d", "/c", tool] if WIN else [tool]
+        if subprocess.run(cmd, cwd=app).returncode != 97 or log.read_text() != "invoked\n":
             raise RuntimeError(f"recorder control failed: {tool}")
         log.unlink()
     cli = base / ("yom" + EXE)
