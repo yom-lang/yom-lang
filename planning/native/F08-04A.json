@@ -1,7 +1,8 @@
 {
   "id":"F08-04A","title":"Production schema 4 authoring and C/Rust SDK","phase":4,"required_phase_gate":"P3","owner":"Lead","review_required":true,"status":"review",
   "joined_consumer":"Clean Linux server c9b222b2d472524b36aedf652c0d6e03670de4a3: CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo build --workspace --locked and python3 -B native-lab/foundation/cases/F08/consumer.py target/debug/yom passed, both generated C and Rust archive-only consumers, network and tool controls enabled.",
-  "joint_validation":"See F08-04B.json joint_validation for integrated server and CI evidence. SDK probes passed on Linux and Windows debug. The offline Windows consumer still needs qualification; the independent acceptance of the ff20957a harness delta does not accept the full SDK.",
+  "joint_validation":"See F08-04B.json joint_validation for integrated server and CI evidence. SDK probes passed on Linux and Windows debug. The offline Windows consumer still needs qualification.",
+  "implementation_review":"Independent ACCEPT at ff20957a for SDK, compiler and joined consumer with no blockers; Windows recorder delta ACCEPT at e314e9c7. Optional earlier SDK size rejection is nonblocking.",
   "design_review":"Combined ACCEPT at b10b89ff484fdfad068755a1afda2ed8dbf3eaa4 after input, cleanup and consumer corrections. P3 approved; dependencies completed.",
   "base":"941d9076a93e76ca7befd4daff417f64bd17caa5","branch":"dx/f08-sdk",
   "dependencies":["F08-03A","F08-03B","F08-02A","F08-01A","F04-05A","INT-04","G1-01"],
