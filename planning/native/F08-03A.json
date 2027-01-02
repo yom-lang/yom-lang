@@ -1,5 +1,6 @@
 {
-  "id":"F08-03A","phase":4,"required_phase_gate":"P3","owner":"Lead","review_required":true,"status":"review",
+  "id":"F08-03A","phase":4,"required_phase_gate":"P3","owner":"Lead","review_required":true,"status":"completed",
+  "acceptance":"Combined ACCEPT 44001c770be4d8fcefc7fe95b86836f58dd9eecb, ADRs approved, goldens qualified. F04-05A.final_join records server and CI run 53286515940. Interface only.",
   "initial_join":"No design blocker. F04-05A.initial_join records fd6a81c3aa60f5d19ea718fc1137fd5cf52de05f server and dual-host evidence. Combined verdict pending F04 diagnostic correction.",
   "decision":"Owner approved ADR-047 and ADR-048 on 2027-01-02 following design ACCEPT. Interface only per execution.md: permits independent fixtures against the approved contract, not executable activation. Include this design record in integrated validation and CI.",
   "title":"G4/G5 combined interface proposal and independent packet expectations",
