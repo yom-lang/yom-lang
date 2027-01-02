@@ -1,10 +1,17 @@
 {
-  "id":"F08-04B","title":"Verified operation IDs and executable schema 4 scalar transport","phase":4,"required_phase_gate":"P3","owner":"Lead","review_required":true,"status":"testing",
+  "id":"F08-04B","title":"Verified operation IDs and executable schema 4 scalar transport","phase":4,"required_phase_gate":"P3","owner":"Lead","review_required":true,"status":"review",
+  "focused_correction":"cb49399ff67f1fc55dd09b5808299108e7e84667 only changed the raw boundary fixture. Clean server, same profile settings: cargo fmt --all -- --check, cargo test --locked -p yom-driver --lib native_plan (19 passed), cargo test --locked -p yom-mir -p yom-driver f08_ (18 passed plus child) passed.",
   "design_review":"Combined ACCEPT at b10b89ff484fdfad068755a1afda2ed8dbf3eaa4 after input, cleanup and consumer corrections. P3 approved; dependencies completed.",
   "base":"941d9076a93e76ca7befd4daff417f64bd17caa5","branch":"dx/f08-compiler",
   "additional_allowed_files":["crates/yom-mir/src/verify/env_calls.rs","crates/yom-driver/src/modules/env_catalog.rs","crates/yom-mir/tests/env_verify.rs","crates/yom-mir/src/verify/observations.rs","crates/yom-mir/tests/observations.rs"],
   "cleanup_scope":"Observation files only for explicit native scratch cleanup operand tracking and fail-closed regression coverage. Preserve trusted observation provenance and reject forged cleanup uses of protected locals. Run cargo test --locked -p yom-mir --test observations.",
   "interim_check":"Clean Linux server checkout 023466271f866a94c3ccc146e18f3c601287f848, CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo check --workspace --all-targets --locked --message-format=short then --keep-going: E0502 in yom-mir/tests/foreign_calls.rs:856 and invalid format width in yom-driver/src/native/schema4.rs:479. Both returned to builder. Partial revision still rejects schema 4; not an acceptance candidate.",
+  "initial_validation":{
+    "server":"Yom-f08-compiler clean, CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0. 22d35e09978c66790b30de367ef067e3a248605c passed cargo check --workspace --all-targets --locked --keep-going --message-format=short. cargo fmt --all -- --check required formatting; Lead applied cargo fmt --all and committed 949033f8990e40ef16c3834d761444ba9f573751.",
+    "formatted_candidate":"949033f8990e40ef16c3834d761444ba9f573751 passed cargo fmt --all -- --check and cargo clippy --workspace --all-targets --locked --keep-going --message-format=short -- -D warnings.",
+    "focused":"cargo test --locked -p yom-driver --test native_packages --test f08_transport --no-fail-fast: 21 + 7 passed including cleanup injection. cargo test --locked -p yom-hir -p yom-mir -p yom-codegen --test foreign_calls --no-fail-fast: 20 passed, 1 manual scaling test ignored. cargo test --locked -p yom-mir --test env_verify --test observations --test f08_transport --no-fail-fast: 125 passed.",
+    "correction":"cargo test --locked -p yom-driver --lib native_plan: 18 passed, f08_native_plan_raw_budgets panicked on dynamic format width before exercising 1 MiB. Returned to builder for exact whitespace padding."
+  },
   "scope_note":"Only exhaustive CanonicalType handling and regression coverage for package-local identities; environment grants must never authorize native declarations. Also run cargo test --locked -p yom-mir --test env_verify.",
   "dependencies":["F08-03A","F08-03B","F08-02A","F08-02B","F03-07A","G1-01","INT-04","F04-05A","F05-04A","F06-04A"],
   "specifications":["docs/ADR-048.md","planning/native/foundation/g4-production.md","planning/native/foundation/F08.md","docs/ADR-034.md through ADR-039.md","docs/ADR-044.md","docs/CONTRACTS.md"],
