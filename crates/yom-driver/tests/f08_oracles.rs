@@ -1,3 +1,5 @@
+//! Runs the handwritten F08 ABI probes with C and Rust each acting as caller and provider.
+
 use std::process::Command;
 
 #[test]
