@@ -38,6 +38,31 @@ object and archive, including after staging digest revalidation. This
 detects accidental drift, not dishonest foreign code; it is not a signature
 of trust or a substitute for independent ABI checks and artifact identity.
 
+At explicit preparation bind every provider function to its generated
+typed declaration (C typed function pointer plus matching prototype,
+Rust typed `fn` assignment). Deliberately omit a declaration or alter a
+parameter width in each language: preparation must fail, not produce a
+usable package. No provider invocation for this check.
+
+The marker is not a grant. Intern a trusted operation by resolved package
+instance, target, schema and ABI major, exact symbol and normalized signature;
+retain its artifact digest and package plan digest. Resolve a call to this
+ID once before HIR and bind its expected operation independently of the
+candidate MIR. Two same-signature calls to distinct exports are not
+interchangeable, even when both are granted. A diagnostic span cannot
+authorize a call. Verify against immutable facts, not a second copy supplied
+by the candidate. Exercise both plan substitution and call-target swapping.
+
+NativeFailureKind (Transport, Protocol, Domain in declaration order) and
+NativeFailure (fields in ADR-048 order) are public declarations of the
+defining native module, not global compiler nominals. Reserve type ordinals
+0 and 1 respectively in that module's type namespace before user records.
+Use G1 identity and importer-side layout/ownership, not the legacy
+`CanonicalType::Nominal(CompilerNominal)` shortcut. Test two packages `a`
+and `b` with identical `version()` signatures: forwarding `a`'s error
+through a source relay retains identity, substituting `b`'s error must
+fail type checking and forged MIR verification. Both must coexist.
+
 ## Fixtures and sequencing
 
 `native-lab/foundation/cases/F08/` is read-only. `scalar.json` canonical
