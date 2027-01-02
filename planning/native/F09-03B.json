@@ -1,6 +1,7 @@
 {
-  "id":"F09-03B","title":"Ordinary Yom structured wrappers over generated C and Rust providers","phase":4,"required_phase_gate":"P3","owner":"Lead","review_required":true,"status":"in_progress",
+  "id":"F09-03B","title":"Ordinary Yom structured wrappers over generated C and Rust providers","phase":4,"required_phase_gate":"P3","owner":"Lead","review_required":true,"status":"testing",
   "design_review":"Combined ACCEPT at 34e5e41247a1c8fa86e573501e1072bf600f8689 after Image invariant and error-field corrections. P3 approved, dependencies completed.",
+  "focused_validation":"Clean Linux server Yom-f09-consumer at 35b56c5fc20930027717df50d5dbd87d5c2feea6. python3 -B native-lab/foundation/cases/F09/consumer.py --prepare-only passed for six archives (C/Rust x image/nested/web); python3 -B native-lab/foundation/cases/F09/check.py passed 21 logical vectors and 9 controls. python3 -B native-lab/foundation/cases/F08/consumer.py ../Yom-f08-qualification/target/debug/yom passed C and Rust offline scalar consumers. No F09 execution claimed until compiler join.",
   "base":"b19ff007cb549977f86b77e913e4a6f1808b312e","branch":"dx/f09-consumer",
   "dependencies":["F09-01","F09-02A","F08-03A","F08-03B","F08-04A","F08-04B","F04-05A","F06-04A","G1-01"],
   "contract":"F08-03A executable handoff, foundation/g5-production.md shared rules and 03B, ADR-048, F09.md 09a-c. Independent preparation; full qualification requires 03A joined, not a released package.",
