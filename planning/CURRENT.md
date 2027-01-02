@@ -34,7 +34,8 @@ and inventory contract improvements remain merged at `19808730`.
 [exact float conversions](../docs/ADR-047.md) and a [native wire contract](../docs/ADR-048.md)
 for structured returns. Independent design review accepted `3e8243e3`;
 the owner approved both ADRs. [Float parity](native/F04-05A.json)
-and [independent ABI oracles](native/F08-03B.json) are in progress.
+and [independent ABI oracles](native/F08-03B.json) passed focused Linux
+checks and are in combined review and qualification.
 Executable transport and the PNG application are not enabled.
 
 **Coordination ledger:** Alpha and YNI share the separate checkout
