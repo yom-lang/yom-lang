@@ -1,0 +1,27 @@
+{
+  "schema": 4, "abi_major": 1, "package": "sample",
+  "ownership": "read_call_only", "panic": "abort",
+  "exports": {
+    "measurement": {
+      "symbol": "yni4_sample_v1_measurement", "inputs": [], "detail_capacity": 8,
+      "result": {"record": "Measurement", "fields": [
+        {"name": "valid", "type": "bool"},
+        {"name": "value", "type": "f64"},
+        {"name": "label", "type": {"slice": "string", "capacity": 2}}
+      ]}
+    },
+    "nested": {
+      "symbol": "yni4_sample_v1_nested", "detail_capacity": 8,
+      "inputs": [{"name": "id", "mode": "read", "type": "i32"},
+                 {"name": "text", "mode": "read", "type": "string"}],
+      "result": {"record": "Nested", "fields": [
+        {"name": "flag", "type": "bool"},
+        {"name": "pair", "type": {"record": "Pair", "fields": [
+          {"name": "first", "type": {"slice": "string", "capacity": 3}},
+          {"name": "second", "type": {"slice": "string", "capacity": 3}}
+        ]}},
+        {"name": "maybe", "type": {"optional": {"slice": "string", "capacity": 3}}}
+      ]}
+    }
+  }
+}

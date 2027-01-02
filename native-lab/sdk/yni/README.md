@@ -4,6 +4,78 @@ For a new C library or Rust crate, start with the
 [YNI authoring skill](../../../.agents/skills/yom-yni/SKILL.md).
 It includes a mapping worksheet, executable consumers and a review checklist.
 
+## Schema 4: experimental one-call transport
+
+[ADR-048](../../../docs/ADR-048.md) defines the descriptor and frame. This
+is not an ABI freeze. Structured success is for SDK probes only until F09.
+Generation takes place **before** package consumption, with no toolchain
+invocation, downloads or provider loading. From the repository root:
+
+```sh
+python3 -B native-lab/sdk/yni/generate.py native-lab/foundation/cases/F08/scalar.json generated
+```
+
+Use an absent destination in a trusted, single-writer directory. Copy
+`provider.h` and `provider.c` (C), or `provider.rs` (Rust), from
+`native-lab/sdk/yni/fixtures/v4/scalar/` into `generated`. Choose **one**
+of these archive recipes inside that directory:
+
+```sh
+# GNU x86-64 Linux, C
+cc -std=c11 -Wall -Wextra -Wstrict-prototypes -Werror -c adapter.c provider.c
+ar rcs picture.a adapter.o provider.o
+# x64 MSVC developer prompt, C
+cl /nologo /std:c11 /W4 /w14255 /WX /MD /c adapter.c provider.c
+lib /nologo /OUT:picture.lib adapter.obj provider.obj
+# Rust on either host (use picture.lib on MSVC)
+rustc --edition=2021 --crate-name picture --crate-type staticlib -D warnings -C panic=abort adapter.rs -o picture.a
+```
+
+Never edit generated files. Use `exports.json` plus target, artifact
+path/SHA-256 and approved system libraries as for schema 3. The archive
+contains one `YNI4-PLAN:` marker with the lowercase SHA-256 of compact,
+sorted ASCII SDK JSON including policies and final LF, followed by NUL.
+It detects accidental mismatch, not malicious implementations.
+
+Export indices follow sorted keys, beginning at zero. In C include
+`bindings.h` from `provider.h`, declare each `yni_pN` using the commented
+prototype there and include `provider.h` in the implementation. Macros
+scope the external names. Rust `provider.rs` is a sibling module, **not**
+a separate rlib; implement `pub fn pN` matching the adapter's typed `call`.
+Inputs are read-only for the call. Rust gets `bool`, `&str`, `&[u8]`;
+C gets checked byte bool and nonnull pointer/count pairs. Validate and
+return all results synchronously. Return the status from exactly one:
+
+* `yni_okN(out, ...)` or `out.ok(...)`: pass the flattened successes in
+  field order, optional presence before its payload. Supply initialized
+  placeholders for absent subtrees (ignored); no payload for void.
+  Slot numbering starts after the inputs. C strings and buffers are
+  pointer/byte count pairs. Embedded NUL is data.
+* `yni_domainN(out, code, data, len)` or `out.domain(code, detail)`:
+  absent is `(NULL,0)` / `None`, present empty is a live pointer with
+  zero count / `Some(&[])`. Detail is binary, not text.
+
+Alternatively return a nonzero transport status (1 invalid input, 2
+capacity, 3 provider failure). Never truncate or retry. Writers check
+capacities and copy immediately. The provider owns and releases its
+sources and resources; it never frees, retains or mutates borrowed input
+or keeps the writer. C output sources must be readable, initialized and
+disjoint from the destination. No callback or unwind.
+
+**Unsafe invariants for review:** the caller owns and frees the initialized
+8-aligned frame of the exact planned size, including unset markers. The
+adapter has exclusive access through return. Each in-range input loans one
+live initialized allocation, immutable and separate from the frame, even a
+dummy byte for zero length. Shared inputs may overlap. Null, oversized and
+invalid bool/text checks do not prove pointer provenance or extent. Rust
+raw slice construction relies on these obligations; probes use disjoint
+input arrays and exclusive heap frames with no retained pointers.
+
+`python3 -B native-lab/sdk/yni/check4.py` explicitly builds both directions
+in temporary directories, tests missing and mismatched provider declarations
+before linking, and compares handwritten callers against the F08 goldens.
+Nested trace controls mutate only caller-owned bytes after return.
+
 ## Schema 3: owned text and bytes
 
 Use `fixtures/owned.json` with the generator below. Each export declares

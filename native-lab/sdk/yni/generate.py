@@ -1,4 +1,4 @@
-"""Explicit, offline ADR-036/038 adapter generator. No compiler or build invocation."""
+"""Explicit, offline ADR-036/038/048 adapter generator. No compiler or build invocation."""
 import argparse
 import json
 import os
@@ -256,6 +256,11 @@ if __name__ == "__main__":
     parser.add_argument("destination", type=Path)
     options = parser.parse_args()
     try:
-        publish(render(validate(options.description.read_text(encoding="utf-8"))), options.destination)
+        import schema4
+        raw = options.description.read_bytes()
+        files = schema4.generate(raw, YOM_KEYWORDS)
+        if files is None:
+            files = render(validate(raw.decode("utf-8")))
+        publish(files, options.destination)
     except (ValueError, OSError, RecursionError) as error:
         parser.exit(1, f"yni: {error}\n")
