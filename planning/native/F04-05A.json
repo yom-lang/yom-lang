@@ -1,5 +1,6 @@
 {
-  "id":"F04-05A","phase":4,"required_phase_gate":"P3","owner":"Lead","review_required":true,"status":"testing",
+  "id":"F04-05A","phase":4,"required_phase_gate":"P3","owner":"Lead","review_required":true,"status":"review",
+  "correction_tests":"Clean 9bd720238cd5a8f3b48c421233ce2bb3ab4f62cc passed cargo fmt --all -- --check and cargo test --locked with -p yom-driver --test conversions (10), -p yom-driver --lib f04_float_ (2), -p yom-types --test conversion (5).",
   "correction":"25ca6efc restores wording by resolved destination and adds exact diagnostic regression tests; server rustfmt applied by Lead.",
   "initial_review":"CHANGES_REQUESTED fd6a81c3: restore exact prior integer conversion diagnostic messages and related labels, cover arity, modes, nonnumeric and generic sources, separately test float diagnostics. Only blocker.",
   "initial_join":"Clean fd6a81c3aa60f5d19ea718fc1137fd5cf52de05f: cargo fmt --all -- --check, cargo check --workspace --all-targets --locked, cargo clippy --workspace --all-targets --locked -- -D warnings, cargo build --workspace --locked, cargo test --workspace --locked --no-fail-fast passed (2386 passed 2 ignored; sh_2d5efa523001Lx7DrnYruVcycf). https://github.com/yom-lang/yom-lang/actions/runs/53284800957 Linux 165015608658 Windows 165015608966 comparison 165019813104 passed, main-only 165015609725 skipped; six focused tests per host per profile.",
