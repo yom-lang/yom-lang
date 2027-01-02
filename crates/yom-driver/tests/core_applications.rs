@@ -20,6 +20,57 @@ use yom_types::check_module;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
+fn run_example_test(file: &str) {
+    let run = yom_driver::test_file(&examples_dir().join(file), None);
+    assert!(
+        !run.internal && !run.has_errors(),
+        "{file}: {:?}",
+        run.diagnostics
+    );
+    let report = run.report.expect("example tests ran");
+    assert!(
+        report.all_passed() && report.passed == 1,
+        "{file}: {report:?}"
+    );
+}
+
+#[test]
+fn ex01_inventory_boundaries() {
+    run_example_test("inventory_tracker.yom");
+}
+
+#[test]
+fn ex01_zero_sale_breaks_precondition() {
+    let dir = TempDir::new("zero-sale");
+    let path = dir.join("sale.yom");
+    let source = fs::read_to_string(examples_dir().join("inventory_tracker.yom"))
+        .unwrap()
+        .replace("notebooks.try_sell(2)", "notebooks.try_sell(0)");
+    fs::write(&path, &source).unwrap();
+    let interpreted = Interpreter::new().run_main(&verified_module(&source, "sale.yom"));
+    assert!(matches!(
+        interpreted.outcome,
+        ExecutionOutcome::Trapped {
+            kind: yom_mir::TrapKind::PreconditionFailed,
+            ..
+        }
+    ));
+    let bin = dir.join(&executable_name("sale"));
+    let build = build_file(&path, &bin);
+    assert!(
+        !build.has_errors() && !build.internal,
+        "{:?}",
+        build.diagnostics
+    );
+    let native = Command::new(bin).current_dir(&dir.path).output().unwrap();
+    assert!(!native.status.success());
+    let error = String::from_utf8_lossy(&native.stderr);
+    assert!(
+        error.contains("precondition failed") && error.contains("try_sell"),
+        "{error}"
+    );
+}
+
 fn examples_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")

@@ -15,6 +15,9 @@ struct Item:
         self.quantity += amount
     fn try_sell(mut self, amount: int) -> bool:
         requires amount > 0
+        ensures result == (old(self.quantity) >= amount)
+        ensures not result or self.quantity == old(self.quantity) - amount
+        ensures result or self.quantity == old(self.quantity)
         if amount > self.quantity:
             return false
         self.quantity -= amount
@@ -23,35 +26,58 @@ struct Item:
         return self.quantity * self.price_cents
 
 fn main():
-    var items: [Item; 4] = [Item { name: "Notebook", quantity: 12, price_cents: 350 }, Item { name: "Pen", quantity: 50, price_cents: 125 }, Item { name: "Backpack", quantity: 3, price_cents: 4999 }, Item { name: "Mug", quantity: 0, price_cents: 899 }]
-    items[2].restock(7)
-    let sold_notebooks = items[0].try_sell(2)
+    var notebooks = Item { name: "Notebook", quantity: 12, price_cents: 350 }
+    let pens = Item { name: "Pen", quantity: 50, price_cents: 125 }
+    var backpacks = Item { name: "Backpack", quantity: 3, price_cents: 4999 }
+    var mugs = Item { name: "Mug", quantity: 0, price_cents: 899 }
+
+    backpacks.restock(7)
+    let sold_notebooks = notebooks.try_sell(2)
     print("Sold 2 notebooks:")
     print(sold_notebooks)
-    let sold_mugs = items[3].try_sell(5)
+    let sold_mugs = mugs.try_sell(5)
     print("Sold 5 mugs:")
     print(sold_mugs)
     if sold_mugs:
-        print(items[3].quantity)
+        print(mugs.quantity)
     else:
         print("Error: insufficient stock")
+    var items: List[Item] = List()
+    items.push(move notebooks)
+    items.push(move pens)
+    items.push(move backpacks)
+    items.push(move mugs)
+
     print("Inventory:")
-    var index = 0
     var total_units = 0
     var total_value_cents = 0
-    while index < len(items):
-        print(items[index].name)
-        print(items[index].quantity)
-        print(items[index].price_cents)
-        total_units += items[index].quantity
-        total_value_cents += items[index].value_cents()
-        index += 1
+    for item in items:
+        print(item.name)
+        print(item.quantity)
+        print(item.price_cents)
+        total_units += item.quantity
+        total_value_cents += item.value_cents()
     print("Total units: " + to_string(total_units))
     print("Total value (cents): " + to_string(total_value_cents))
     print("Low stock (5 or fewer):")
-    var check = 0
-    while check < len(items):
-        if items[check].quantity <= 5:
-            print(items[check].name)
-            print(items[check].quantity)
-        check += 1
+    for item in items:
+        if item.quantity <= 5:
+            print(item.name)
+            print(item.quantity)
+
+test "sales preserve item details and never overdraw stock":
+    var item = Item { name: "Pen", quantity: 1, price_cents: 125 }
+    let too_many = item.try_sell(2)
+    assert not too_many
+    assert item.quantity == 1
+    assert item.name == "Pen" and item.price_cents == 125
+    let exact = item.try_sell(1)
+    assert exact
+    assert item.quantity == 0
+    assert item.name == "Pen" and item.price_cents == 125
+    let empty = item.try_sell(1)
+    assert not empty
+    assert item.quantity == 0
+    assert item.name == "Pen" and item.price_cents == 125
+    item.restock(3)
+    assert item.quantity == 3
