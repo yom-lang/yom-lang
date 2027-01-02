@@ -58,7 +58,11 @@ impl IntegerConversion {
     /// Classifies the pair, returning `None` if either type is not numeric.
     pub fn new(source: Primitive, destination: Primitive) -> Option<Self> {
         let total = if destination.is_float() {
-            let precision = if destination == Primitive::F32 { 24 } else { 53 };
+            let precision = if destination == Primitive::F32 {
+                24
+            } else {
+                53
+            };
             if source.is_float() {
                 source == Primitive::F32 || precision == 53
             } else {

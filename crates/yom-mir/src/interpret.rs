@@ -3701,8 +3701,7 @@ impl<'a, 'i> Runner<'a, 'i> {
                 let input = self.read_operand(locals, &Operand::Local(*operand))?;
                 let converted = convert_number(input, *destination);
                 let result = if *mode == yom_types::ConversionMode::Total {
-                    converted
-                        .map_err(|_| RunError::Internal("invalid total conversion".into()))?
+                    converted.map_err(|_| RunError::Internal("invalid total conversion".into()))?
                 } else {
                     let Type::Enum(ty) = function.locals[dest.index()].ty else {
                         return Err(RunError::Internal("missing conversion result".into()));

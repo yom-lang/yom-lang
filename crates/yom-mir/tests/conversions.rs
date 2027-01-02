@@ -167,7 +167,12 @@ fn f04_float_dead_block_and_error_identity() {
     assert!(errors(&original, rows(&info)).is_empty());
     let i = index(&original);
     let integer_result = original.functions[1].return_type;
-    for why in ["mode", "source type", "destination type", "missing result identity"] {
+    for why in [
+        "mode",
+        "source type",
+        "destination type",
+        "missing result identity",
+    ] {
         let mut module = original.clone();
         let f = &mut module.functions[0];
         let block = f.blocks.len();

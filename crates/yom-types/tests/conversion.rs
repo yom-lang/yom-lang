@@ -124,7 +124,11 @@ fn f04_float_numeric_catalog() {
                 let total = match dst {
                     Primitive::F32 => matches!(
                         src,
-                        Primitive::F32 | Primitive::I8 | Primitive::I16 | Primitive::U8 | Primitive::U16
+                        Primitive::F32
+                            | Primitive::I8
+                            | Primitive::I16
+                            | Primitive::U8
+                            | Primitive::U16
                     ),
                     Primitive::F64 | Primitive::Float => !matches!(
                         src,

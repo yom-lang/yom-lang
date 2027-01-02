@@ -42,7 +42,11 @@ fn typed_program(source: &str, constants: Vec<ConstValue>) -> (SourceMap, Verifi
         exports,
     }];
     let resolved = yom_resolve::resolve_module_with_imports(&parsed.module, &imports);
-    assert!(resolved.diagnostics.is_empty(), "{:?}", resolved.diagnostics);
+    assert!(
+        resolved.diagnostics.is_empty(),
+        "{:?}",
+        resolved.diagnostics
+    );
     let checked = check_module(&parsed.module, &resolved.resolution);
     assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
     let mut hir = lower_hir(&parsed.module, &resolved.resolution, &checked.info).unwrap();
@@ -139,7 +143,11 @@ fn batch(src: &str, pairs: &[Pair]) {
         writeln!(smoke, "    show_{dst}({}, {})", literal(src), literal(dst)).unwrap();
     }
     let root = TempDir::new(src);
-    run(src, &root.write("main.yom", &smoke), &"true\n".repeat(pairs.len()));
+    run(
+        src,
+        &root.write("main.yom", &smoke),
+        &"true\n".repeat(pairs.len()),
+    );
 
     let (sources, verified) = typed_program(&(program + &main), constants);
     let temp = TempDir::new(src);
@@ -171,7 +179,10 @@ fn f04_float_oracle_both_backends() {
 
 #[test]
 fn f04_float_example_and_package_cleanup() {
-    let example = examples_dir().parent().unwrap().join("float_conversions.yom");
+    let example = examples_dir()
+        .parent()
+        .unwrap()
+        .join("float_conversions.yom");
     run("float-example", &example, "Precision loss\n");
     for extra in ["", "pub struct Marker:\n    id: int\n\n"] {
         let root = TempDir::new("float-relay");
