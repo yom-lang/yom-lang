@@ -24,7 +24,7 @@ mod collections;
 mod conversions;
 mod env_calls;
 mod foreign;
-pub use foreign::FrameResult;
+pub use foreign::{FrameNode, FrameResult};
 mod iteration;
 mod nominal;
 mod observations;
@@ -62,6 +62,7 @@ pub struct ForeignGrants {
     signatures: HashMap<crate::OperationId, ForeignSignature>,
     symbols: HashMap<crate::OperationId, String>,
     frames: HashMap<crate::OperationId, FrameResult>,
+    trees: HashMap<crate::OperationId, std::sync::Arc<FrameNode>>,
     target: Option<String>,
     invalid: bool,
     result_symbols: HashMap<Primitive, SymbolId>,
@@ -76,7 +77,7 @@ pub enum ForeignSignature {
     Signed(SignedParams),
     /// Schema 3: one bounded, caller-owned output.
     Owned(OwnedSignature),
-    /// Schema 4: scalar or unit result with caller-owned frame.
+    /// Schema 4: scalar, unit or separately bound structured result.
     Frame(FrameSignature),
 }
 
@@ -84,7 +85,7 @@ pub enum ForeignSignature {
 pub struct FrameSignature {
     params: [Primitive; 31],
     len: usize,
-    result: Primitive,
+    result: Option<Primitive>,
     detail: u32,
 }
 
@@ -144,6 +145,15 @@ impl ForeignSignature {
 
     /// Validate both source types and the expanded C ABI before granting.
     pub fn frame(params: &[Primitive], result: Primitive, detail: u32) -> Option<Self> {
+        Self::frame_signature(params, Some(result), detail)
+    }
+
+    /// A structured grant also requires an independently checked tree.
+    pub fn structured(params: &[Primitive], detail: u32) -> Option<Self> {
+        Self::frame_signature(params, None, detail)
+    }
+
+    fn frame_signature(params: &[Primitive], result: Option<Primitive>, detail: u32) -> Option<Self> {
         let scalar = |p| {
             !matches!(
                 p,
@@ -155,7 +165,8 @@ impl ForeignSignature {
                     | Primitive::Usize
             )
         };
-        if params.len() > 31 || detail > 65_536 || !(scalar(result) || result == Primitive::Void) {
+        if params.len() > 31 || detail > 65_536
+            || result.is_some_and(|p| !scalar(p) && p != Primitive::Void) {
             return None;
         }
         let mut words = 1;
@@ -184,11 +195,12 @@ impl ForeignSignature {
         }
     }
 
-    /// Exact type of the successful Result payload.
+    /// Exact primitive payload for a non-structured signature. For a
+    /// structured operation use [`VerifiedMir::frame_tree`] instead.
     pub fn result(self) -> Primitive {
         match self {
             Self::Owned(p) => p.result,
-            Self::Frame(p) => p.result,
+            Self::Frame(p) => p.result.expect("structured results require a frame tree"),
             _ => Primitive::Int,
         }
     }
@@ -295,6 +307,10 @@ pub struct VerifiedMir {
 }
 
 impl VerifiedMir {
+    /// Checked declaration-order output, shared outside the Copy signature.
+    pub fn frame_tree(&self, id: crate::OperationId) -> Option<std::sync::Arc<FrameNode>> {
+        self.foreign.trees.get(&id).cloned()
+    }
     /// Returns the exact signature used to verify this foreign call target.
     pub fn foreign_signature(&self, id: crate::OperationId) -> Option<ForeignSignature> {
         self.foreign.signatures.get(&id).copied()
@@ -1834,7 +1850,7 @@ impl Verifier {
         let dest_ty =
             dest.and_then(|local| function.locals.get(local.index()).map(|entry| entry.ty));
         if signature.detail_capacity().is_some() {
-            if !self.frame_result_matches(operation, dest_ty, signature.result()) {
+            if !self.frame_result_matches(operation, dest_ty, signature) {
                 self.error(
                     span,
                     "foreign call destination does not match package-local frame result",

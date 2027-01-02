@@ -1400,8 +1400,8 @@ uint8_t *yom_frame_open(uint8_t *slot, uint64_t capacity, uint64_t width,
 
 /* -1 success (low natural-width bytes), 0 Transport, 1 Protocol, 2 Domain.
  * The private output is not published until validation has finished. */
-int32_t yom_frame_check(uint8_t *slot, int32_t status, uint64_t capacity,
-                        uint64_t width, uint8_t *out, int64_t line, int64_t column) {
+static int32_t yom_frame_outcome(uint8_t *slot, int32_t status, uint64_t capacity,
+                                  uint64_t width, uint8_t *out, int64_t line, int64_t column) {
     uint8_t *frame = NULL;
     YomBuffer *detail = NULL;
     uint64_t length = 0;
@@ -1413,7 +1413,8 @@ int32_t yom_frame_check(uint8_t *slot, int32_t status, uint64_t capacity,
         memcpy(out, &status, 4);
         return 0;
     }
-    if (frame[0] == 0) {
+    uint8_t tag = frame[0];
+    if (tag == 0) {
         if (width == 9) {
             if (frame[offset] > 1) goto protocol;
             width = 1;
@@ -1421,17 +1422,124 @@ int32_t yom_frame_check(uint8_t *slot, int32_t status, uint64_t capacity,
         if (width) memcpy(out, frame + offset, (size_t)width);
         return -1;
     }
-    if (frame[0] != 1 || frame[1] > 1) goto protocol;
-    if (frame[1]) {
+    if (tag != 1) goto protocol;
+    memcpy(out, frame + 4, 4);
+    uint8_t present = frame[1];
+    if (present > 1) goto protocol;
+    if (present) {
         memcpy(&length, frame + 8, 8);
         if (length > capacity) goto protocol;
         detail = yom_copy_bytes(frame + 16, length, line, column);
     }
-    memcpy(out, frame + 4, 4);
     memcpy(out + 8, &detail, sizeof(detail));
     return 2;
 protocol:
     yom_buffer_drop(detail);
+    memset(out, 0, sizeof(uint64_t) * 2);
+    yom_frame_release(slot);
+    return 1;
+}
+
+int32_t yom_frame_check(uint8_t *slot, int32_t status, uint64_t capacity,
+                        uint64_t width, uint8_t *out, int64_t line, int64_t column) {
+    return yom_frame_outcome(slot, status, capacity, width, out, line, column);
+}
+
+/* Compiler-private plan, never passed to the provider. See emit/structured.rs.
+ * The verifier bounds every slot, its enclosing presence and its extent.
+ * Only the final extent determines allocation; offsets are not user data. */
+enum { TREE_BOOL = 9, TREE_OPTION = 10, TREE_BUFFER = 11, TREE_STRING = 12 };
+
+uint8_t *yom_tree_open(uint8_t *slot, uint64_t capacity, const uint64_t *plan,
+                       int64_t line, int64_t column) {
+    uint8_t *frame = NULL;
+    uint64_t count = plan[0], end = (16 + capacity + 7) & ~UINT64_C(7);
+    memcpy(&frame, slot, sizeof(frame));
+    if (frame || !count || count > 64 || capacity > 65536) yom_trap(5, line, column);
+    for (uint64_t i = 0; i < count; ++i) {
+        uint64_t word = plan[2*i+1], limit = word >> 16;
+        uint8_t kind = (uint8_t)word, parent = (uint8_t)(word >> 8);
+        if (plan[2*i+2] != end || limit > 16777216 || parent > i ||
+            (kind != 1 && kind != 2 && kind != 4 && kind != 8 &&
+             (kind < TREE_BOOL || kind > TREE_STRING))) yom_trap(5, line, column);
+        end = (end + 8 + limit + 7) & ~UINT64_C(7);
+    }
+    if (end > 33554432) yom_trap(5, line, column);
+    frame = (uint8_t *)yom_alloc(end, 8, line, column);
+    frame[0] = frame[1] = UINT8_MAX;
+    memset(frame + 8, 0xff, 8);
+    for (uint64_t i = 0; i < count; ++i) {
+        uint8_t kind = (uint8_t)plan[2*i+1];
+        uint8_t *start = frame + plan[2*i+2];
+        if (kind >= TREE_BUFFER) memset(start, 0xff, 8);
+        else if (kind >= TREE_BOOL) *start = UINT8_MAX;
+    }
+    memcpy(slot, &frame, sizeof(frame));
+    return frame;
+}
+
+int32_t yom_tree_check(uint8_t *slot, int32_t status, uint64_t capacity,
+                       const uint64_t *plan, uint8_t *out, int64_t line, int64_t column) {
+    uint8_t *frame = NULL;
+    const uint8_t *active[64] = {0};
+    uint64_t lengths[64] = {0};
+    uint8_t acquired[64];
+    size_t owners = 0;
+    uint64_t count = plan[0];
+    memcpy(&frame, slot, sizeof(frame));
+    memset(out, 0, (size_t)(count < 2 ? 16 : count * 8));
+    /* Status and the error arm use exactly the scalar transport policy. */
+    int32_t outcome = yom_frame_outcome(slot, status, capacity, 0, out, line, column);
+    if (outcome != -1) return outcome;
+
+    for (uint64_t i = 0; i < count; ++i) {
+        uint64_t word = plan[2*i+1];
+        uint8_t parent = (uint8_t)(word >> 8);
+        if (parent && !out[8*(parent-1)]) continue;
+        active[i] = frame + plan[2*i+2];
+        if ((uint8_t)word == TREE_OPTION) {
+            uint8_t presence = *active[i];
+            if (presence > 1) goto reject;
+            out[8*i] = presence;
+        }
+    }
+    for (uint64_t i = 0; i < count; ++i) {
+        uint64_t word = plan[2*i+1];
+        if (!active[i] || (uint8_t)word < TREE_BUFFER) continue;
+        memcpy(&lengths[i], active[i], 8);
+        if (lengths[i] > (word >> 16)) goto reject;
+    }
+    for (uint64_t i = 0; i < count; ++i) {
+        if (!active[i] || (uint8_t)plan[2*i+1] != TREE_BOOL) continue;
+        uint8_t boolean = *active[i];
+        if (boolean > 1) goto reject;
+        out[8*i] = boolean;
+    }
+    for (uint64_t i = 0; i < count; ++i) {
+        if (!active[i] || (uint8_t)plan[2*i+1] != TREE_STRING) continue;
+        if (!yom_valid_utf8_payload(active[i] + 8, lengths[i])) goto reject;
+    }
+    for (uint64_t i = 0; i < count; ++i) {
+        uint8_t kind = (uint8_t)plan[2*i+1];
+        if (!active[i]) continue;
+        if (kind < TREE_BOOL) memcpy(out + 8*i, active[i], kind);
+        if (kind < TREE_BUFFER) continue;
+        void *owner = kind == TREE_STRING
+            ? (void *)yom_string_new((const char *)active[i] + 8, lengths[i], line, column)
+            : (void *)yom_copy_bytes(active[i] + 8, lengths[i], line, column);
+        memcpy(out + 8*i, &owner, sizeof(owner));
+        acquired[owners++] = (uint8_t)i;
+    }
+    return -1;
+reject:
+    while (owners) {
+        uint8_t i = acquired[--owners];
+        void *owner;
+        memcpy(&owner, out + 8*i, sizeof(owner));
+        if ((uint8_t)plan[2*i+1] == TREE_STRING) yom_string_drop((char *)owner);
+        else yom_buffer_drop((YomBuffer *)owner);
+    }
+    memset(out, 0, sizeof(uint64_t) * 2);
     yom_frame_release(slot);
     return 1;
 }

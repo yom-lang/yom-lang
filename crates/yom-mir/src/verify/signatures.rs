@@ -168,6 +168,7 @@ impl SignatureFacts {
             let actual = &verifier.foreign_grants;
             if expected.invalid
                 || expected.frames != actual.frames
+                || expected.trees != actual.trees
                 || expected.target != actual.target
                 || expected.symbols != actual.symbols
                 || expected.signatures != actual.signatures

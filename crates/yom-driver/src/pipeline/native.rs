@@ -1,6 +1,9 @@
 //! Native nominal declarations participate in the ordinary G1 registry. Only
 //! function placeholders remain external; all type IDs are importer-local.
 use super::*;
+use crate::native::structured::Output;
+use std::sync::Arc;
+use yom_mir::FrameNode;
 
 pub(super) fn declarations(module: &PreparedModule) -> Option<crate::program::ProjectInput<'_>> {
     let PreparedBody::Native(package) = &module.body else {
@@ -28,10 +31,8 @@ pub(super) fn exports(package: &crate::native::NativePackage) -> Vec<ModuleExpor
         })
         .collect();
     if let Some(types) = &package.declarations {
-        for (name, kind) in [
-            (&types.module.enums[0].name, ModuleExportKind::Enum),
-            (&types.module.structs[0].name, ModuleExportKind::Struct),
-        ] {
+        for (name, kind) in std::iter::once((&types.module.enums[0].name, ModuleExportKind::Enum))
+            .chain(types.module.structs.iter().map(|s| (&s.name, ModuleExportKind::Struct))) {
             exports.push(ModuleExport {
                 name: name.name.clone(),
                 // Resolver placeholder keys share one namespace with exports;
@@ -82,6 +83,21 @@ pub(super) fn check(
             };
         };
         let export = &package.exports[external.export_symbol.index()];
+        let mut options = 0;
+        let mut root = export.structured.as_deref();
+        while let Some(Output::Optional(child)) = root {
+            options += 1;
+            root = Some(child);
+        }
+        let success = match root {
+            None => Type::Primitive(export.signature.result()),
+            Some(Output::Leaf(p, _)) => Type::Primitive(*p),
+            Some(Output::Record(i, _)) => Type::Struct(
+                resolution.symbol_at(types.module.structs[*i].name.span)
+                    .expect("projected native declarations"),
+            ),
+            Some(Output::Optional(_)) => unreachable!(),
+        };
         native.push(yom_types::NativeFunctionInfo {
             symbol: external.symbol,
             inputs: export
@@ -90,7 +106,8 @@ pub(super) fn check(
                 .cloned()
                 .zip(export.signature.params().iter().copied())
                 .collect(),
-            success: export.signature.result(),
+            success,
+            options,
             failure,
             span: export.symbol_span,
         });
@@ -104,11 +121,43 @@ pub(super) fn check(
     )
 }
 
+pub(super) type Binding = (yom_hir::OperationId, yom_mir::FrameResult, Option<Arc<FrameNode>>);
+
+fn bind(
+    output: &Output,
+    declarations: &yom_parser::yom_ast::Module,
+    resolution: &Resolution,
+    info: &TypeInfo,
+    cursor: &mut u32,
+) -> Option<FrameNode> {
+    let start = *cursor;
+    Some(match output {
+        Output::Leaf(p, capacity) => {
+            *cursor = (start + 8 + capacity).next_multiple_of(8);
+            FrameNode::Leaf(*p, start, *capacity)
+        }
+        Output::Optional(inner) => {
+            *cursor += 8;
+            let child = bind(inner, declarations, resolution, info, cursor)?;
+            let (id, _) = info.option_bindings().find(|(_, ty)| *ty == child.ty())?;
+            FrameNode::Optional(id, start, Box::new(child))
+        }
+        Output::Record(index, fields) => {
+            let id = resolution.symbol_at(declarations.structs[*index].name.span)?;
+            let mut bound = Vec::new();
+            for (name, child) in fields {
+                bound.push((name.clone(), bind(child, declarations, resolution, info, cursor)?));
+            }
+            FrameNode::Record(id, bound)
+        }
+    })
+}
+
 pub(super) fn frames(
     prepared: &[PreparedModule],
     resolution: &Resolution,
     info: &TypeInfo,
-) -> Vec<(yom_hir::OperationId, yom_mir::FrameResult)> {
+) -> Vec<Binding> {
     let mut bindings = Vec::new();
     let Some((detail, _)) = info
         .option_bindings()
@@ -130,8 +179,19 @@ pub(super) fn frames(
             continue;
         };
         for export in &package.exports {
+            let tree = if let Some(output) = &export.structured {
+                let mut cursor = (16 + export.signature.detail_capacity().unwrap()).next_multiple_of(8);
+                let Some(node) = bind(output, &types.module, resolution, info, &mut cursor) else {
+                    continue;
+                };
+                Some(Arc::new(node))
+            } else {
+                None
+            };
+            let success = tree.as_deref().map(FrameNode::ty)
+                .unwrap_or_else(|| Type::Primitive(export.signature.result()));
             let Some((result, _, _)) = info.result_bindings().find(|(_, ok, err)| {
-                *ok == Type::Primitive(export.signature.result()) && *err == Type::Struct(failure)
+                *ok == success && *err == Type::Struct(failure)
             }) else {
                 continue;
             };
@@ -143,6 +203,7 @@ pub(super) fn frames(
                     kind,
                     detail,
                 },
+                tree,
             ));
         }
     }
@@ -152,7 +213,7 @@ pub(super) fn frames(
 /// This table is frozen before lowering; no candidate MIR data is consulted.
 pub(super) fn grants(
     prepared: &[PreparedModule],
-    frames: &[(yom_hir::OperationId, yom_mir::FrameResult)],
+    frames: &[Binding],
 ) -> yom_mir::ForeignGrants {
     if !prepared
         .iter()
@@ -175,5 +236,6 @@ pub(super) fn grants(
             .flatten(),
     )
     .with_target(crate::target::DEFAULT_TARGET.triple())
-    .with_frames(frames.iter().copied())
+    .with_frames(frames.iter().map(|(id, graph, _)| (*id, *graph)))
+    .with_trees(frames.iter().filter_map(|(id, _, tree)| Some((*id, tree.clone()?))))
 }

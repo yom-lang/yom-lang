@@ -12,6 +12,7 @@
 //! at the importer's `import` span.
 
 pub(crate) mod schema4;
+pub(crate) mod structured;
 
 use std::fmt;
 use std::fs;
@@ -55,6 +56,7 @@ pub(crate) enum NativeArtifactKind {
 /// compiler-private virtual symbol span.
 #[derive(Clone, Debug)]
 pub(crate) struct NativeExport {
+    pub structured: Option<std::sync::Arc<structured::Output>>,
     pub operation: yom_hir::OperationId,
     pub input_names: Vec<String>,
     pub symbol: String,
@@ -942,6 +944,8 @@ pub(crate) fn validate_native_package(
     }
 
     let mut names = std::collections::BTreeMap::new();
+    let mut records = structured::Records::default();
+    let mut outputs = std::collections::BTreeMap::new();
     let (plans, plan_digest) = if schema == 4 {
         let exports = schema4_exports.ok_or("schema: invalid schema 4 envelope")?;
         let (operations, digest) = schema4::plan(package, &exports)?;
@@ -949,11 +953,14 @@ pub(crate) fn validate_native_package(
         let mut plans = Vec::new();
         for operation in operations {
             let (params, types): (Vec<_>, Vec<_>) = operation.inputs.into_iter().unzip();
-            let signature = yom_mir::ForeignSignature::frame(
-                &types,
-                operation.result,
-                operation.detail_capacity,
-            )
+            let signature = if operation.result.is_object() {
+                let output = structured::Output::new(&operation.result, &mut records);
+                outputs.insert(operation.name.clone(), std::sync::Arc::new(output));
+                yom_mir::ForeignSignature::structured(&types, operation.detail_capacity)
+            } else {
+                let result = yom_types::Primitive::from_name(operation.result.as_str().unwrap()).unwrap();
+                yom_mir::ForeignSignature::frame(&types, result, operation.detail_capacity)
+            }
             .ok_or_else(|| format!("exports.{}: invalid frame signature", operation.name))?;
             names.insert(operation.name.clone(), params);
             plans.push(NativePlan {
@@ -969,13 +976,15 @@ pub(crate) fn validate_native_package(
         }
         (build_native_plans(schema, package, &raw.exports.0)?, None)
     };
-    // Parse only fixed compiler declarations. No provider or descriptor text
-    // is spliced into Yom. The ordinary registry supplies package/ordinal keys.
+    // Only validated single identifiers and fixed type constructors enter
+    // these declarations. The ordinary registry supplies package/ordinal keys.
     let declarations = if schema == 4 {
-        let id = sources.add_file(format!("__native_{package}_types"), concat!(
+        let mut source = String::from(concat!(
             "pub enum NativeFailureKind:\n    Transport\n    Protocol\n    Domain\n",
             "pub struct NativeFailure:\n    kind: NativeFailureKind\n    code: i32\n    detail: Option[buffer]\n",
         ));
+        records.append_to(&mut source);
+        let id = sources.add_file(format!("__native_{package}_types"), source);
         let tokens = yom_lexer::lex(sources.file(id).expect("new native type source"));
         let parsed = yom_parser::parse(&tokens.tokens);
         let resolved = yom_resolve::resolve_module(&parsed.module);
@@ -1016,7 +1025,11 @@ pub(crate) fn validate_native_package(
             identity.update([0]);
         }
         identity.update([0]);
-        identity.update(plan.signature.result().name().as_bytes());
+        if outputs.contains_key(&plan.name) {
+            identity.update(b"structured");
+        } else {
+            identity.update(plan.signature.result().name().as_bytes());
+        }
         identity.update([0]);
         identity.update(plan.signature.capacity().unwrap_or_default().to_le_bytes());
     }
@@ -1029,6 +1042,7 @@ pub(crate) fn validate_native_package(
         let mut operation = identity.clone();
         operation.update(plan.symbol.as_bytes());
         exports.push(NativeExport {
+            structured: outputs.remove(&plan.name),
             operation: yom_hir::OperationId(operation.finalize().into()),
             input_names: names.remove(&plan.name).unwrap_or_default(),
             symbol: plan.symbol.clone(),

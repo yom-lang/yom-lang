@@ -26,7 +26,7 @@ pub use ir::{
 pub use lower::{lower_module, lower_module_with_bindings};
 pub use verify::{
     AggregateFacts, AggregateRow, CollectionFacts, EnvGrants, ForeignGrants, ForeignSignature,
-    FrameResult, ObservationFacts, SignatureFacts, SignatureRow, VerifiedMir, verify_module,
+    FrameNode, FrameResult, ObservationFacts, SignatureFacts, SignatureRow, VerifiedMir, verify_module,
     verify_module_with_aggregate_facts, verify_module_with_env, verify_module_with_facts,
     verify_module_with_grants, verify_module_with_observation_facts,
     verify_module_with_signature_facts,
