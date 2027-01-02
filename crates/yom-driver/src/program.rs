@@ -147,7 +147,15 @@ pub(crate) fn source_origins(
     owner: usize,
 ) -> HashMap<SymbolId, (usize, usize)> {
     let mut registry = Registry::default();
-    registry.reserve(&ProjectInput { path: Vec::new(), owner: None, module, resolution }, 0);
+    registry.reserve(
+        &ProjectInput {
+            path: Vec::new(),
+            owner: None,
+            module,
+            resolution,
+        },
+        0,
+    );
     for key in registry.origins.values_mut() {
         key.0 = owner;
     }
@@ -462,7 +470,10 @@ impl Canonicalizer<'_> {
         {
             ident.name.clone_from(&item.canonical);
             if let Some(symbol) = item.symbol {
-                self.extra_names.push(ResolvedName { span: ident.span, symbol });
+                self.extra_names.push(ResolvedName {
+                    span: ident.span,
+                    symbol,
+                });
             }
         }
     }
@@ -471,7 +482,10 @@ impl Canonicalizer<'_> {
         let path = self.imports.get(qualifier).map_or(&[][..], Vec::as_slice);
         ident.name = match self.registry.export(path, &ident.name) {
             Some((canonical, symbol)) => {
-                self.extra_names.push(ResolvedName { span: ident.span, symbol });
+                self.extra_names.push(ResolvedName {
+                    span: ident.span,
+                    symbol,
+                });
                 canonical.to_owned()
             }
             None => format!("{}.{}", path.join("."), ident.name),

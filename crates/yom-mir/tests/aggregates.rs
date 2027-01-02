@@ -36,7 +36,9 @@ fn lower_bound(source: &str) -> (MirModule, TypeInfo, SignatureFacts) {
     let emitted = yom_hir::monomorphize(&mut hir).unwrap();
     assert_eq!(emitted, checked.info.generic_instances().len());
     let mut facts = SignatureFacts::from_rows(SignatureRow::from_checked(&checked.info));
-    let module = yom_mir::lower_module_with_bindings(&hir, &checked.info.binding_types(), &mut facts).unwrap();
+    let module =
+        yom_mir::lower_module_with_bindings(&hir, &checked.info.binding_types(), &mut facts)
+            .unwrap();
     (module, checked.info, facts)
 }
 
@@ -138,7 +140,15 @@ resource Ticket:
     assert_eq!(info.method_signatures().len(), 2);
     let update = &module.functions[0];
     let error = signature_error(update.symbol.unwrap());
-    for (index, mode) in [ParamMode::MutReceiver, ParamMode::Read, ParamMode::Mut, ParamMode::Take].into_iter().enumerate() {
+    for (index, mode) in [
+        ParamMode::MutReceiver,
+        ParamMode::Read,
+        ParamMode::Mut,
+        ParamMode::Take,
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let mut changed = module.clone();
         let method = &mut changed.functions[0];
         let local = &mut method.locals[method.params[index].index()];
@@ -216,8 +226,13 @@ fn probe():
     assert_eq!(module.structs[2].layout, module.structs[3].layout);
     let (template, args) = info.application(ab).unwrap();
     assert_eq!(args, &[Type::Struct(a), Type::Struct(b)]);
-    assert_eq!(info.application(ba), Some(&(*template, vec![Type::Struct(b), Type::Struct(a)])));
-    let origins = [(a, (0, 0)), (b, (0, 1)), (*template, (0, 2))].into_iter().collect();
+    assert_eq!(
+        info.application(ba),
+        Some(&(*template, vec![Type::Struct(b), Type::Struct(a)]))
+    );
+    let origins = [(a, (0, 0)), (b, (0, 1)), (*template, (0, 2))]
+        .into_iter()
+        .collect();
     let rows = AggregateRow::from_source(&info, &origins);
     let aggregates = AggregateFacts::from_rows(rows.clone());
     verify(&module, &aggregates).unwrap();
@@ -232,7 +247,10 @@ fn probe():
         });
     }
     let invalid = AggregateFacts::from_rows(rows.into_iter().chain(conflict));
-    assert_eq!(verify(&module, &invalid).unwrap_err()[0].code, DiagnosticCode::INVALID_MIR);
+    assert_eq!(
+        verify(&module, &invalid).unwrap_err()[0].code,
+        DiagnosticCode::INVALID_MIR
+    );
     let function = &mut module.functions[0];
     for local in &mut function.locals {
         if local.ty == Type::Struct(ab) {
@@ -243,7 +261,11 @@ fn probe():
         match &mut instruction.kind {
             InstructionKind::StructAlloc { struct_symbol, .. }
             | InstructionKind::FieldStore { struct_symbol, .. }
-            | InstructionKind::FieldLoad { struct_symbol, .. } if *struct_symbol == ab => *struct_symbol = ba,
+            | InstructionKind::FieldLoad { struct_symbol, .. }
+                if *struct_symbol == ab =>
+            {
+                *struct_symbol = ba
+            }
             _ => {}
         }
     }

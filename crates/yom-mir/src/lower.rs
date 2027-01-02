@@ -26,7 +26,11 @@ use crate::ir::{
 /// Lowers a typed HIR module into MIR functions, methods, tests and struct
 /// layout metadata.
 pub fn lower_module(module: &HirModule) -> Result<MirModule, Box<Diagnostic>> {
-    lower_module_with_bindings(module, &HashMap::new(), &mut crate::SignatureFacts::default())
+    lower_module_with_bindings(
+        module,
+        &HashMap::new(),
+        &mut crate::SignatureFacts::default(),
+    )
 }
 
 /// Bind source declarations to allocated slots while lowering. The caller
@@ -635,10 +639,14 @@ impl<'a> FunctionLowerer<'a> {
         types: &HashMap<SymbolId, Type>,
         facts: &mut crate::SignatureFacts,
     ) {
-        let rows = self.declarations.drain(..).map(|(symbol, slot)| {
-            // Missing checker facts cannot be repaired by the candidate type.
-            (slot, types.get(&symbol).copied().unwrap_or(Type::Error))
-        }).collect();
+        let rows = self
+            .declarations
+            .drain(..)
+            .map(|(symbol, slot)| {
+                // Missing checker facts cannot be repaired by the candidate type.
+                (slot, types.get(&symbol).copied().unwrap_or(Type::Error))
+            })
+            .collect();
         facts.bind_locals(owner, rows);
     }
 

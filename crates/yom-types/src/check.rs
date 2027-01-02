@@ -1915,14 +1915,18 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             resolution,
             info: TypeInfo::default(),
             diagnostics: Vec::new(),
-            nominal_uses: resolution.names().iter().filter_map(|name| {
-                let ty = match resolution.symbols().get(name.symbol)?.kind {
-                    SymbolKind::Struct => Type::Struct(name.symbol),
-                    SymbolKind::Enum => Type::Enum(name.symbol),
-                    _ => return None,
-                };
-                Some((name.span, ty))
-            }).collect(),
+            nominal_uses: resolution
+                .names()
+                .iter()
+                .filter_map(|name| {
+                    let ty = match resolution.symbols().get(name.symbol)?.kind {
+                        SymbolKind::Struct => Type::Struct(name.symbol),
+                        SymbolKind::Enum => Type::Enum(name.symbol),
+                        _ => return None,
+                    };
+                    Some((name.span, ty))
+                })
+                .collect(),
             signatures: HashMap::new(),
             generics: HashMap::new(),
             instance_symbols: HashMap::new(),
@@ -2222,7 +2226,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             }
         }
         for ((ty, name), candidates) in &self.trait_method_candidates {
-            if candidates.iter().filter(|(id, _)| self.trait_visible_to(*id, caller)).take(2).count() == 1 {
+            if candidates
+                .iter()
+                .filter(|(id, _)| self.trait_visible_to(*id, caller))
+                .take(2)
+                .count()
+                == 1
+            {
                 visible.entry(*ty).or_default().push(name.clone());
             }
         }
@@ -3160,12 +3170,15 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             None => Type::void(),
         };
         self.info.record_function_return(method_symbol, return_type);
-        self.info.method_infos.push((method_symbol, FunctionInfo {
-            params: all_params.clone(),
-            param_modes: all_modes.clone(),
-            param_names: method_names.clone(),
-            return_type,
-        }));
+        self.info.method_infos.push((
+            method_symbol,
+            FunctionInfo {
+                params: all_params.clone(),
+                param_modes: all_modes.clone(),
+                param_names: method_names.clone(),
+                return_type,
+            },
+        ));
         self.signatures.insert(
             method_symbol,
             FunctionSig {
@@ -3243,11 +3256,24 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             return Some(*ty);
         }
         let local = |symbol: &&SymbolId| {
-            self.resolution.symbols().get(**symbol).and_then(|s| s.span)
+            self.resolution
+                .symbols()
+                .get(**symbol)
+                .and_then(|s| s.span)
                 .is_some_and(|span| span.file() == ident.span.file())
         };
-        self.struct_symbols.get(&ident.name).filter(local).copied().map(Type::Struct)
-            .or_else(|| self.enum_symbols.get(&ident.name).filter(local).copied().map(Type::Enum))
+        self.struct_symbols
+            .get(&ident.name)
+            .filter(local)
+            .copied()
+            .map(Type::Struct)
+            .or_else(|| {
+                self.enum_symbols
+                    .get(&ident.name)
+                    .filter(local)
+                    .copied()
+                    .map(Type::Enum)
+            })
     }
 
     fn resolve_type_with(
@@ -7974,7 +8000,12 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                         let field_ty = self
                             .info
                             .struct_by_symbol(symbol)
-                            .and_then(|info| info.fields.iter().enumerate().find(|(_, f)| f.name == field.name))
+                            .and_then(|info| {
+                                info.fields
+                                    .iter()
+                                    .enumerate()
+                                    .find(|(_, f)| f.name == field.name)
+                            })
                             .map(|(index, f)| (index, f.ty));
                         match field_ty {
                             Some((index, ty)) => {

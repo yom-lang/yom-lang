@@ -974,15 +974,27 @@ fn g1_identity_dead_read_skips_flow_but_not_operand_validation() {
         Vec::new(),
         vec![local(Type::int(), false)],
         vec![
-            block(Vec::new(), TerminatorKind::Return { value: Some(Operand::Const(ConstValue::Int(1))) }),
-            block(Vec::new(), TerminatorKind::Return { value: Some(Operand::Local(lid(0))) }),
+            block(
+                Vec::new(),
+                TerminatorKind::Return {
+                    value: Some(Operand::Const(ConstValue::Int(1))),
+                },
+            ),
+            block(
+                Vec::new(),
+                TerminatorKind::Return {
+                    value: Some(Operand::Local(lid(0))),
+                },
+            ),
         ],
         Type::int(),
     )]);
     verify_module(&module).unwrap();
     module.functions[0].blocks[0].terminator.kind = goto(1);
     expect_invalid(&module, "uninitialized local %0");
-    module.functions[0].blocks[0].terminator.kind = TerminatorKind::Return { value: Some(Operand::Const(ConstValue::Int(1))) };
+    module.functions[0].blocks[0].terminator.kind = TerminatorKind::Return {
+        value: Some(Operand::Const(ConstValue::Int(1))),
+    };
     module.functions[0].locals[0].ty = Type::bool();
     expect_invalid(&module, "does not match expected type");
 }

@@ -359,16 +359,23 @@ fn target(take item: Pair):
             print(b)
 ",
     );
-    let index = module.functions[0].blocks.iter_mut()
+    let index = module.functions[0]
+        .blocks
+        .iter_mut()
         .flat_map(|block| &mut block.instructions)
         .find_map(|instruction| match &mut instruction.kind {
             InstructionKind::EnumUnpack { variant_index, .. } => Some(variant_index),
             _ => None,
-        }).expect("payload extraction");
+        })
+        .expect("payload extraction");
     *index = 1 - *index;
     let errors = verify_module(&module).unwrap_err();
-    assert!(errors.iter().any(|d| d.code == yom_diagnostics::DiagnosticCode::INVALID_MIR
-        && d.message.contains("does not match active variant")));
+    assert!(
+        errors
+            .iter()
+            .any(|d| d.code == yom_diagnostics::DiagnosticCode::INVALID_MIR
+                && d.message.contains("does not match active variant"))
+    );
 }
 
 #[test]

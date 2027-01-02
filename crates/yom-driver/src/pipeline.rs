@@ -1278,7 +1278,14 @@ pub(crate) fn analyze_graph_for_query(
                 hir,
                 symbol_count: resolution.symbols().len() + info.synthetic_symbol_count(),
                 enum_keys: enum_keys.clone(),
-                bindings: crate::modules::CollectionBindings::checked(info, &crate::program::source_origins(&parsed_module.module, resolution, bundled_hirs.len() + 1)),
+                bindings: crate::modules::CollectionBindings::checked(
+                    info,
+                    &crate::program::source_origins(
+                        &parsed_module.module,
+                        resolution,
+                        bundled_hirs.len() + 1,
+                    ),
+                ),
                 external_targets: module_external_targets,
             }),
             Err(error) => {
@@ -1302,7 +1309,10 @@ pub(crate) fn analyze_graph_for_query(
         &external_targets,
         bundled_hirs,
         &entry_enum_keys,
-        crate::modules::CollectionBindings::checked(&checked.info, &crate::program::source_origins(&parsed.module, &resolved.resolution, 0)),
+        crate::modules::CollectionBindings::checked(
+            &checked.info,
+            &crate::program::source_origins(&parsed.module, &resolved.resolution, 0),
+        ),
     );
     if let Err(error) = yom_hir::monomorphize(&mut merged_hir) {
         let internal = error.code == DiagnosticCode::INTERNAL_ERROR;
@@ -1701,7 +1711,14 @@ fn analyze_merged_project_graph(
                 hir,
                 symbol_count: resolution.symbols().len() + info.synthetic_symbol_count(),
                 enum_keys: enum_keys.clone(),
-                bindings: crate::modules::CollectionBindings::checked(info, &crate::program::source_origins(&parsed_module.module, resolution, inputs.len() + bundled_hirs.len())),
+                bindings: crate::modules::CollectionBindings::checked(
+                    info,
+                    &crate::program::source_origins(
+                        &parsed_module.module,
+                        resolution,
+                        inputs.len() + bundled_hirs.len(),
+                    ),
+                ),
                 external_targets: module_external_targets,
             }),
             Err(error) => {
@@ -2515,7 +2532,11 @@ mod collection_project_tests {
         let root = std::env::temp_dir().join(format!("yom-g1-invariant-{}", std::process::id()));
         for name in ["app", "model"] {
             fs::create_dir_all(root.join(name)).unwrap();
-            let deps = if name == "app" { "[dependencies]\nmodel = { path = \"../model\" }\n" } else { "" };
+            let deps = if name == "app" {
+                "[dependencies]\nmodel = { path = \"../model\" }\n"
+            } else {
+                ""
+            };
             fs::write(root.join(name).join("yom.toml"), format!("schema_version = 1\n[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nentry = \"main.yom\"\n{deps}")).unwrap();
         }
         let exporter = "# model\npub struct Size:\n    width: int\n    invariant self.width > 0\n";
@@ -2524,14 +2545,25 @@ mod collection_project_tests {
         fs::write(&app, "import model\nfn main():\n    let value = model.Size { width: 0 }\n    print(value.width)\n").unwrap();
         let analysis = analyze_path(&app);
         fs::remove_dir_all(root).unwrap();
-        assert!(analysis.diagnostics.is_empty(), "{:?}", analysis.diagnostics);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
         let result = Interpreter::new().run_main(&analysis.verified.unwrap());
-        let ExecutionOutcome::Trapped { kind: yom_mir::TrapKind::InvariantFailed, span: Some(span) } = result.outcome else {
+        let ExecutionOutcome::Trapped {
+            kind: yom_mir::TrapKind::InvariantFailed,
+            span: Some(span),
+        } = result.outcome
+        else {
             panic!("expected invariant failure");
         };
         let file = analysis.sources.file(span.file()).unwrap();
         assert_eq!(file.text(), exporter);
-        assert_eq!(&file.text()[span.start()..span.end()], "invariant self.width > 0");
+        assert_eq!(
+            &file.text()[span.start()..span.end()],
+            "invariant self.width > 0"
+        );
     }
 
     #[test]

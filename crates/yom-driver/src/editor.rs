@@ -11,8 +11,8 @@
 //! offsets into the buffer; callers at the editor boundary convert to
 //! and from UTF-16.
 
-pub mod project;
 mod identity;
+pub mod project;
 
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
@@ -226,7 +226,14 @@ pub fn analyze_workspace(
             protected_paths,
             ..
         } = graph;
-        crate::pipeline::analyze_graph_for_query(sources, &entry_parsed, modules, protected_paths, Some(&mut checked)).diagnostics
+        crate::pipeline::analyze_graph_for_query(
+            sources,
+            &entry_parsed,
+            modules,
+            protected_paths,
+            Some(&mut checked),
+        )
+        .diagnostics
     };
     let (diagnostics, related) =
         anchor_workspace_diagnostics(raw_diagnostics, target_id, &nodes, &edges);
@@ -247,38 +254,56 @@ pub fn analyze_workspace(
         target_text.clone(),
     );
     let target_lexed = lex(&target_file);
-    let completions = identity::member_completions(&query, target_query, info, &target_lexed.tokens, cursor)
-        .unwrap_or_else(|| completions_at(&target_text, cursor, &target_query.parsed, resolution));
+    let completions =
+        identity::member_completions(&query, target_query, info, &target_lexed.tokens, cursor)
+            .unwrap_or_else(|| {
+                completions_at(&target_text, cursor, &target_query.parsed, resolution)
+            });
 
     let cursor_symbol = symbol_id_at_cursor(&target_query.parsed, resolution, info, cursor);
-    let projection = identity::projection(&query, target_query, graph_resolution, info, &target_lexed.tokens, cursor);
-    let (hover, definition, workspace_definition) = if let Some((label, path, text, range)) = projection {
-        (Some(label), (path == target_path).then(|| range.clone()), Some((path, text, range)))
-    } else { match cursor_symbol {
-        Some(symbol_id) if resolution.external_function(symbol_id).is_some() => (
-            exporter_signature(&query, resolution, symbol_id, true)
-                .map(|signature| signature.label),
-            None,
-            exporter_definition(&query, resolution, symbol_id),
-        ),
-        _ => {
-            let (hover, definition) = hover_and_definition_at(
-                &target_text,
-                &target_query.parsed,
-                resolution,
-                info,
-                cursor,
-            );
-            let workspace_definition = definition
-                .clone()
-                .map(|range| (target_path.clone(), target_text.clone(), range));
-            (hover, definition, workspace_definition)
-        }
-    }};
+    let projection = identity::projection(
+        &query,
+        target_query,
+        graph_resolution,
+        info,
+        &target_lexed.tokens,
+        cursor,
+    );
+    let (hover, definition, workspace_definition) =
+        if let Some((label, path, text, range)) = projection {
+            (
+                Some(label),
+                (path == target_path).then(|| range.clone()),
+                Some((path, text, range)),
+            )
+        } else {
+            match cursor_symbol {
+                Some(symbol_id) if resolution.external_function(symbol_id).is_some() => (
+                    exporter_signature(&query, resolution, symbol_id, true)
+                        .map(|signature| signature.label),
+                    None,
+                    exporter_definition(&query, resolution, symbol_id),
+                ),
+                _ => {
+                    let (hover, definition) = hover_and_definition_at(
+                        &target_text,
+                        &target_query.parsed,
+                        resolution,
+                        info,
+                        cursor,
+                    );
+                    let workspace_definition = definition
+                        .clone()
+                        .map(|range| (target_path.clone(), target_text.clone(), range));
+                    (hover, definition, workspace_definition)
+                }
+            }
+        };
 
-    let external_signature =
-        |placeholder: SymbolId| exporter_signature(&query, resolution, placeholder, false)
-            .or_else(|| identity::method_signature(&query, graph_resolution, placeholder, false));
+    let external_signature = |placeholder: SymbolId| {
+        exporter_signature(&query, resolution, placeholder, false)
+            .or_else(|| identity::method_signature(&query, graph_resolution, placeholder, false))
+    };
     let signature = signature_at_cursor(
         &target_text,
         &target_lexed.tokens,
@@ -688,7 +713,8 @@ fn render_type(ty: Type, resolution: &Resolution, info: &TypeInfo) -> String {
                 _ => info.enum_by_symbol(symbol).map(|e| &e.name),
             };
             name.or_else(|| resolution.symbols().get(symbol).map(|s| &s.name))
-                .cloned().unwrap_or_else(|| ty.name())
+                .cloned()
+                .unwrap_or_else(|| ty.name())
         }
         Type::Array { element, length } => {
             format!(
@@ -709,13 +735,25 @@ fn declared_signature(
     hover: bool,
 ) -> Option<Signature> {
     let decl_span = symbol.span?;
-    for function in parsed.module.functions.iter().chain(
-        parsed
-            .module
-            .structs
-            .iter()
-            .flat_map(|structure| structure.methods.iter()),
-    ).chain(parsed.module.impls.iter().flat_map(|implementation| implementation.methods.iter())) {
+    for function in parsed
+        .module
+        .functions
+        .iter()
+        .chain(
+            parsed
+                .module
+                .structs
+                .iter()
+                .flat_map(|structure| structure.methods.iter()),
+        )
+        .chain(
+            parsed
+                .module
+                .impls
+                .iter()
+                .flat_map(|implementation| implementation.methods.iter()),
+        )
+    {
         if function.name.span != decl_span {
             continue;
         }

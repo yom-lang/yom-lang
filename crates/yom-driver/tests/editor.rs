@@ -424,11 +424,21 @@ pub fn make() -> Size:
         "{:?}",
         local.analysis.diagnostics
     );
-    assert_eq!(local.analysis.hover.as_deref(), Some("size: arithmetic.Size"));
+    assert_eq!(
+        local.analysis.hover.as_deref(),
+        Some("size: arithmetic.Size")
+    );
     assert_eq!(field.analysis.hover.as_deref(), Some("width: int"));
     assert_eq!(field.analysis.completions, ["width"]);
     let start = lib.find("width").unwrap();
-    assert_eq!(field.definition, Some((canonical(&fixture.lib_entry()), lib.into(), start..start + 5)));
+    assert_eq!(
+        field.definition,
+        Some((
+            canonical(&fixture.lib_entry()),
+            lib.into(),
+            start..start + 5
+        ))
+    );
     assert_eq!(field.analysis.definition, None);
     fixture.cleanup();
 }
@@ -436,49 +446,90 @@ pub fn make() -> Size:
 #[test]
 fn g1_identity_overlay_replaces_and_restores_checked_facts() {
     let lib = "pub struct Size:\n    width: int\npub fn make(n: int) -> Size:\n    return Size { width: n }\nfn masked():\n    print(0)\n";
-    let app = "import arithmetic\nfn main():\n    let size = arithmetic.make(7)\n    print(size.width)\n";
+    let app =
+        "import arithmetic\nfn main():\n    let size = arithmetic.make(7)\n    print(size.width)\n";
     let fixture = write_workspace("g1-overlay", app, lib);
     let roots = vec![fixture.app.clone(), fixture.lib.clone()];
     for changed in [false, true, false] {
         let (source, exporter, label, signature) = if changed {
-            (app.replace("(7)", "(true)"), format!("# 😀\n{}", lib.replace(": int", ": bool")), "width: bool", "make(n: bool) -> Size")
+            (
+                app.replace("(7)", "(true)"),
+                format!("# 😀\n{}", lib.replace(": int", ": bool")),
+                "width: bool",
+                "make(n: bool) -> Size",
+            )
         } else {
-            (app.to_owned(), lib.to_owned(), "width: int", "make(n: int) -> Size")
+            (
+                app.to_owned(),
+                lib.to_owned(),
+                "width: int",
+                "make(n: int) -> Size",
+            )
         };
         let mut docs = vec![(fixture.app_main(), source.clone(), 1)];
         if changed {
             docs.push((fixture.lib_entry(), exporter.clone(), 2));
         }
-        let at = |needle| analyze_workspace(&roots, &docs, 0, cursor_after(&source, needle)).unwrap();
+        let at =
+            |needle| analyze_workspace(&roots, &docs, 0, cursor_after(&source, needle)).unwrap();
         let field = at("size.wi");
-        assert!(field.analysis.diagnostics.is_empty(), "{:?}", field.analysis.diagnostics);
+        assert!(
+            field.analysis.diagnostics.is_empty(),
+            "{:?}",
+            field.analysis.diagnostics
+        );
         assert_eq!(field.analysis.hover.as_deref(), Some(label));
         let start = exporter.find("width").unwrap();
-        assert_eq!(field.definition, Some((canonical(&fixture.lib_entry()), exporter, start..start + 5)));
+        assert_eq!(
+            field.definition,
+            Some((canonical(&fixture.lib_entry()), exporter, start..start + 5))
+        );
         assert_eq!(at("arithmetic.ma").analysis.completions, ["make"]);
-        assert_eq!(at("arithmetic.make(").analysis.signature.unwrap().label, signature);
+        assert_eq!(
+            at("arithmetic.make(").analysis.signature.unwrap().label,
+            signature
+        );
     }
     fixture.cleanup();
 }
 
 #[test]
 fn g1_identity_trait_visibility_and_ambiguity() {
-    let app = "import arithmetic\nfn main():\n    let p = arithmetic.make()\n    print(p.value())\n";
-    let base = "pub struct Point:\n    x: int\npub fn make() -> Point:\n    return Point { x: 4 }\n";
+    let app =
+        "import arithmetic\nfn main():\n    let p = arithmetic.make()\n    print(p.value())\n";
+    let base =
+        "pub struct Point:\n    x: int\npub fn make() -> Point:\n    return Point { x: 4 }\n";
     let method = "trait First:\n    fn value(self) -> int\nimpl First for Point:\n    fn value(self) -> int:\n        return self.x\n";
     let fixture = write_workspace("g1-visibility", app, base);
     let roots = vec![fixture.app.clone(), fixture.lib.clone()];
     for (exporter, visible) in [
         (format!("{base}{method}"), false),
         (format!("{base}pub {method}"), true),
-        (format!("{base}pub {method}pub {}", method.replace("First", "Second")), false),
+        (
+            format!(
+                "{base}pub {method}pub {}",
+                method.replace("First", "Second")
+            ),
+            false,
+        ),
     ] {
-        let docs = vec![(fixture.app_main(), app.into(), 1), (fixture.lib_entry(), exporter.clone(), 2)];
+        let docs = vec![
+            (fixture.app_main(), app.into(), 1),
+            (fixture.lib_entry(), exporter.clone(), 2),
+        ];
         let result = analyze_workspace(&roots, &docs, 0, cursor_after(app, "p.va")).unwrap();
-        assert_eq!(result.analysis.diagnostics.is_empty(), visible, "{:?}", result.analysis.diagnostics);
+        assert_eq!(
+            result.analysis.diagnostics.is_empty(),
+            visible,
+            "{:?}",
+            result.analysis.diagnostics
+        );
         if visible {
             let start = exporter.rfind("value").unwrap();
-            assert_eq!(result.definition, Some((canonical(&fixture.lib_entry()), exporter, start..start + 5)));
+            assert_eq!(
+                result.definition,
+                Some((canonical(&fixture.lib_entry()), exporter, start..start + 5))
+            );
             assert_eq!(result.analysis.hover.as_deref(), Some("value(self) -> int"));
             assert_eq!(result.analysis.completions, ["value"]);
         } else {

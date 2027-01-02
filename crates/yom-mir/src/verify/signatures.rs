@@ -21,7 +21,11 @@ impl SignatureRow {
     /// Project ordinary declarations first, then concrete targets in demand order.
     pub fn from_checked(info: &TypeInfo) -> Vec<Self> {
         let mut rows = Vec::new();
-        for (symbol, function) in info.function_signatures().iter().chain(info.method_signatures()) {
+        for (symbol, function) in info
+            .function_signatures()
+            .iter()
+            .chain(info.method_signatures())
+        {
             let mut row = Self {
                 symbol: *symbol,
                 application: None,
@@ -143,15 +147,24 @@ impl SignatureFacts {
         if self.bound {
             let matches = |function: &MirFunction, bindings: &[(crate::LocalId, Type)]| {
                 bindings.iter().all(|(id, ty)| {
-                    function.locals.get(id.index()).is_some_and(|local| !local.is_param && local.ty == *ty)
+                    function
+                        .locals
+                        .get(id.index())
+                        .is_some_and(|local| !local.is_param && local.ty == *ty)
                 })
             };
             if self.locals.len() != module.functions.len()
                 || self.tests.len() != module.tests.len()
                 || module.functions.iter().any(|f| {
-                    !f.symbol.and_then(|id| self.locals.get(&id)).is_some_and(|rows| matches(f, rows))
+                    !f.symbol
+                        .and_then(|id| self.locals.get(&id))
+                        .is_some_and(|rows| matches(f, rows))
                 })
-                || module.tests.iter().zip(&self.tests).any(|(t, rows)| !matches(&t.function, rows))
+                || module
+                    .tests
+                    .iter()
+                    .zip(&self.tests)
+                    .any(|(t, rows)| !matches(&t.function, rows))
             {
                 verifier.error_spanless("declared local identity mismatch");
             }

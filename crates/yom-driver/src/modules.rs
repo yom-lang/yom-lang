@@ -2457,7 +2457,10 @@ pub(crate) struct CollectionBindings {
 }
 
 impl CollectionBindings {
-    pub(crate) fn checked(info: &yom_types::TypeInfo, origins: &HashMap<SymbolId, (usize, usize)>) -> Self {
+    pub(crate) fn checked(
+        info: &yom_types::TypeInfo,
+        origins: &HashMap<SymbolId, (usize, usize)>,
+    ) -> Self {
         let mut aggregates = yom_mir::AggregateRow::from_source(info, origins);
         aggregates.extend(yom_mir::AggregateRow::from_results(info));
         aggregates.extend(yom_mir::AggregateRow::from_conversions(info));
@@ -3446,7 +3449,10 @@ mod tests {
             hir,
             symbol_count: resolved.resolution.symbols().len() + info.synthetic_symbol_count(),
             enum_keys,
-            bindings: super::CollectionBindings::checked(info, &crate::program::source_origins(&parsed.module, &resolved.resolution, owner)),
+            bindings: super::CollectionBindings::checked(
+                info,
+                &crate::program::source_origins(&parsed.module, &resolved.resolution, owner),
+            ),
             external_targets: Default::default(),
         }
     }

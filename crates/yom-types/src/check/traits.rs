@@ -897,12 +897,15 @@ impl<'m> TypeChecker<'_, 'm> {
             all_modes.extend(modes.iter().copied());
             let mut all_names = vec!["self".to_owned()];
             all_names.extend(names.iter().cloned());
-            self.info.method_infos.push((method_symbol, FunctionInfo {
-                params: all_params.clone(),
-                param_modes: all_modes.clone(),
-                param_names: all_names.clone(),
-                return_type,
-            }));
+            self.info.method_infos.push((
+                method_symbol,
+                FunctionInfo {
+                    params: all_params.clone(),
+                    param_modes: all_modes.clone(),
+                    param_names: all_names.clone(),
+                    return_type,
+                },
+            ));
             self.signatures.insert(
                 method_symbol,
                 FunctionSig {

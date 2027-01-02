@@ -78,32 +78,45 @@ impl AggregateRow {
 
     /// Full source projection. Edges reference interned nodes; traversing the
     /// expanded type tree would duplicate shared subgraphs and lose phantoms.
-    pub fn from_source(
-        info: &TypeInfo,
-        origins: &HashMap<SymbolId, (usize, usize)>,
-    ) -> Vec<Self> {
-        let structs = info.structs().iter().filter(|s| s.collection.is_none()).map(|s| Self {
-            origin: source_origin(info, origins, s.symbol, s.template),
-            definition: origins.get(&s.template.unwrap_or(s.symbol)).copied(),
-            application: info.application(s.symbol).cloned(),
-            hook: s.close_symbol,
-            symbol: s.symbol,
-            name: Some(s.name.clone()),
-            members: Members::Struct(s.fields.iter().map(|f| (f.name.clone(), f.ty)).collect()),
-        });
-        let enums = info.declared_enums().chain(info.enums().iter().filter(|e| e.template.is_some())).map(|e| Self {
-            origin: source_origin(info, origins, e.symbol, e.template),
-            definition: origins.get(&e.template.unwrap_or(e.symbol)).copied(),
-            application: info.application(e.symbol).cloned(),
-            hook: None,
-            symbol: e.symbol,
-            name: Some(if e.template.is_some() { format!("user.{}", e.name) } else { e.name.clone() }),
-            members: Members::Enum(e.variants.iter().map(|v| Variant {
-                name: v.name.clone(),
-                discriminant: v.discriminant,
-                payload: v.payload.iter().map(|f| f.ty).collect(),
-            }).collect()),
-        });
+    pub fn from_source(info: &TypeInfo, origins: &HashMap<SymbolId, (usize, usize)>) -> Vec<Self> {
+        let structs = info
+            .structs()
+            .iter()
+            .filter(|s| s.collection.is_none())
+            .map(|s| Self {
+                origin: source_origin(info, origins, s.symbol, s.template),
+                definition: origins.get(&s.template.unwrap_or(s.symbol)).copied(),
+                application: info.application(s.symbol).cloned(),
+                hook: s.close_symbol,
+                symbol: s.symbol,
+                name: Some(s.name.clone()),
+                members: Members::Struct(s.fields.iter().map(|f| (f.name.clone(), f.ty)).collect()),
+            });
+        let enums = info
+            .declared_enums()
+            .chain(info.enums().iter().filter(|e| e.template.is_some()))
+            .map(|e| Self {
+                origin: source_origin(info, origins, e.symbol, e.template),
+                definition: origins.get(&e.template.unwrap_or(e.symbol)).copied(),
+                application: info.application(e.symbol).cloned(),
+                hook: None,
+                symbol: e.symbol,
+                name: Some(if e.template.is_some() {
+                    format!("user.{}", e.name)
+                } else {
+                    e.name.clone()
+                }),
+                members: Members::Enum(
+                    e.variants
+                        .iter()
+                        .map(|v| Variant {
+                            name: v.name.clone(),
+                            discriminant: v.discriminant,
+                            payload: v.payload.iter().map(|f| f.ty).collect(),
+                        })
+                        .collect(),
+                ),
+            });
         structs.chain(enums).collect()
     }
 
@@ -274,7 +287,9 @@ impl AggregateFacts {
                     Origin::Declaration => {
                         if let Some(key) = row.definition {
                             let template = row.application.as_ref().map_or(row.symbol, |a| a.0);
-                            facts.invalid |= definitions.insert(key, template).is_some_and(|id| id != template);
+                            facts.invalid |= definitions
+                                .insert(key, template)
+                                .is_some_and(|id| id != template);
                             let args = row.application.as_ref().map(|a| a.1.clone());
                             facts.invalid |= instances.insert((key, args), row.symbol).is_some();
                         }

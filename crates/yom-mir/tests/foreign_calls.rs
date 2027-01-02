@@ -470,8 +470,23 @@ fn g1_identity_foreign_read_cannot_overlap_exclusive_loan() {
     // another exclusive marker on that same root spans the foreign call.
     verify_module_with_grants(&module, None, &grants).unwrap();
     let instructions = &mut module.functions[0].blocks[0].instructions;
-    instructions.insert(1, instr(InstructionKind::BorrowMut { arg_index: 0, local: lid(0) }, sp()));
-    instructions.push(instr(InstructionKind::EndBorrow { arg_index: 0, local: lid(0) }, sp()));
+    instructions.insert(
+        1,
+        instr(
+            InstructionKind::BorrowMut {
+                arg_index: 0,
+                local: lid(0),
+            },
+            sp(),
+        ),
+    );
+    instructions.push(instr(
+        InstructionKind::EndBorrow {
+            arg_index: 0,
+            local: lid(0),
+        },
+        sp(),
+    ));
     let errors = verify_module_with_grants(&module, None, &grants).unwrap_err();
     expect_e9000(&errors, "borrow markers before call do not match");
 }
