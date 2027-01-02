@@ -1,5 +1,6 @@
 {
-  "id":"F04-05A","phase":4,"required_phase_gate":"P3","owner":"Lead","review_required":true,"status":"pending",
+  "id":"F04-05A","phase":4,"required_phase_gate":"P3","owner":"Lead","review_required":true,"status":"ready",
+  "readiness":"Lead verified P3 approved and all four dependencies completed at 4482c3bf. Independent reviewed interface and owner approval recorded. Server worktree ../Yom-f04-float.",
   "title":"Exact floating conversions end to end (04b and G4 prerequisite)",
   "base":"8bbce0de61e74c10213ea59e7661c7c7c9dd0e72","branch":"dx/f04-float",
   "dependencies":["F04-04A","F03-07A","G1-01","INT-04"],

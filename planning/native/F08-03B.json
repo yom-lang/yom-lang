@@ -1,5 +1,6 @@
 {
-  "id":"F08-03B","phase":4,"required_phase_gate":"P3","owner":"Lead","review_required":true,"status":"pending",
+  "id":"F08-03B","phase":4,"required_phase_gate":"P3","owner":"Lead","review_required":true,"status":"ready",
+  "readiness":"Lead verified P3 approved and all six dependencies completed at 4482c3bf. Independent reviewed interface and owner approval recorded. Server worktree ../Yom-f08-oracles.",
   "title":"Handwritten cross-language ABI oracles for the approved scalar and record interface",
   "base":"8bbce0de61e74c10213ea59e7661c7c7c9dd0e72","branch":"dx/f08-oracles",
   "dependencies":["F08-02A","F08-02B","F09-02A","G1-01","INT-04","F06-04A"],
