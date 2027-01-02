@@ -5438,16 +5438,18 @@ impl<'a, 'i> Runner<'a, 'i> {
         let Some(Value::String(path_id)) = values.first() else {
             return Err(RunError::Internal(format!("`{name}` needs a string path")));
         };
-        let path = self.text_of(*path_id)?;
         let result = match (op, values.get(1)) {
             (EnvOp::WriteText, Some(Value::String(id))) => {
-                fs::write_text(&path, &self.text_of(*id)?)
+                fs::write_text(&self.text_of(*path_id)?, &self.text_of(*id)?)
+            }
+            (EnvOp::WriteText, _) => {
+                return Err(RunError::Internal(format!("`{name}` needs a string text")));
             }
             (EnvOp::WriteBytes, Some(Value::Buffer(id))) => {
                 let Some(HeapObject::Buffer { bytes, .. }) = self.heap.get(id) else {
                     return Err(RunError::Internal("invalid file buffer".into()));
                 };
-                fs::write_bytes(&path, bytes)
+                fs::write_bytes(&self.text_of(*path_id)?, bytes)
             }
             _ => return Err(RunError::Internal("invalid file write operands".into())),
         };

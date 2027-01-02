@@ -2,7 +2,9 @@ import std.bytes
 import std.fs
 
 fn main():
-    var header = bytes.encode_utf8("00000000")
+    var header = buffer_new()
+    while buffer_len(header) < 8:
+        buffer_push(header, 0)
     match bytes.write_u32_be(mut header, 0, 640):
         case Result.Ok():
             assert buffer_len(header) == 8
