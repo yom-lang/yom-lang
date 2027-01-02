@@ -1,5 +1,6 @@
 {
-  "id":"EX-01","title":"Readable modern Yom examples and error-handling guide","phase":4,"required_phase_gate":"P3","owner":"Lead","review_required":true,"status":"ready",
+  "id":"EX-01","title":"Readable modern Yom examples and error-handling guide","phase":4,"required_phase_gate":"P3","owner":"Lead","review_required":true,"status":"in_progress",
+  "dispatch":"Single builder on dx/ex-01 after readiness 72ead964. Approved bare-metal server worktree; preserve owner changes in unified checkout.",
   "design_review":"Independent combined ACCEPT at 7923259c vs da8a393c, no blockers. Test-only access to existing private pipeline and clarifying existing language constraints do not change interfaces. P3 and all eight dependencies checked.",
   "authorization":"Owner approved EX-01 before F08/F09, explicitly requested improving and committing their inventory contracts. Supplemental follow-up; no reopening completed tasks, no roadmap count, phase gate or new semantics.",
   "base":"da8a393cca53524195a995027c52077bd1e883f4; one builder, dx/ex-01 in ../Yom-ex01. Lead verified all prerequisites complete and P3 approved. No other assignment shares this checkout.",
