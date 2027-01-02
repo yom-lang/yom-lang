@@ -970,7 +970,9 @@ impl<'a> FunctionLowerer<'a> {
         // Return paths drain the remaining slots after exit contracts and
         // take-parameter cleanup. Break/continue instead end nested scopes.
         if depth != 0 {
-            let mark = self.frame_scopes.partition_point(|(level, _)| *level <= depth);
+            let mark = self
+                .frame_scopes
+                .partition_point(|(level, _)| *level <= depth);
             self.release_frames_since(mark);
         }
     }
@@ -1657,7 +1659,10 @@ impl<'a> FunctionLowerer<'a> {
         Ok(())
     }
 
-    fn finish(mut self, facts: &mut crate::SignatureFacts) -> Result<LoweredFunction, Box<Diagnostic>> {
+    fn finish(
+        mut self,
+        facts: &mut crate::SignatureFacts,
+    ) -> Result<LoweredFunction, Box<Diagnostic>> {
         let return_void = self.return_type.is_void();
         let exit_entry = self.exit_entry;
         let exit_index = exit_entry.map(BlockId::index);
@@ -1764,7 +1769,9 @@ impl<'a> FunctionLowerer<'a> {
         }
         self.foreign_sites.sort_by_key(|site| (site.0, site.1));
         for (block, index, _) in &mut self.frame_releases {
-            if *block == 0 { *index += flag_init_instructions.len(); }
+            if *block == 0 {
+                *index += flag_init_instructions.len();
+            }
         }
         if !flag_init_instructions.is_empty() {
             let mut existing = std::mem::take(&mut self.blocks[0].instructions);

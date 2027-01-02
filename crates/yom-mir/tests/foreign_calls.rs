@@ -503,8 +503,8 @@ fn granted_exact_operation_accepts_canonical_call() {
     // The same call under a different (forged) operation is ungranted.
     let forged = ForeignGrants::new([yom_mir::OperationId([2; 32])])
         .with_result_symbols(trusted_result_symbols(Primitive::Int));
-    let diagnostics =
-        verify_module_with_grants(&module, None, &forged).expect_err("forged operation must reject");
+    let diagnostics = verify_module_with_grants(&module, None, &forged)
+        .expect_err("forged operation must reject");
     expect_e9000(&diagnostics, "ungranted foreign");
 }
 
@@ -804,7 +804,9 @@ fn f08_conflicting_operations_never_grant_linkage() {
 #[test]
 fn f08_equal_shape_grants_cannot_swap_call_sites() {
     use yom_hir::{HirExprKind, HirStmtKind};
-    use yom_mir::{AggregateFacts, CollectionFacts, ForeignSignature, SignatureFacts, SignatureRow};
+    use yom_mir::{
+        AggregateFacts, CollectionFacts, ForeignSignature, SignatureFacts, SignatureRow,
+    };
     let source = concat!(
         "fn prototype(x: int) -> Result[int, int]:\n",
         "    return Result.Ok(x)\n",
@@ -816,9 +818,9 @@ fn f08_equal_shape_grants_cannot_swap_call_sites() {
     let resolved = yom_resolve::resolve_module(&parsed.module);
     let checked = yom_types::check_module(&parsed.module, &resolved.resolution);
     assert!(!checked.has_errors(), "{:?}", checked.diagnostics);
-    let mut hir = yom_hir::lower_module(&parsed.module, &resolved.resolution, &checked.info).unwrap();
-    let HirStmtKind::Return { value: Some(call) } =
-        &mut hir.functions[1].body.statements[0].kind
+    let mut hir =
+        yom_hir::lower_module(&parsed.module, &resolved.resolution, &checked.info).unwrap();
+    let HirStmtKind::Return { value: Some(call) } = &mut hir.functions[1].body.statements[0].kind
     else {
         panic!("expected relay return");
     };
@@ -827,12 +829,9 @@ fn f08_equal_shape_grants_cannot_swap_call_sites() {
     };
     *target = CallTarget::Foreign(target_id());
     let mut facts = SignatureFacts::from_rows(SignatureRow::from_checked(&checked.info));
-    let mut module = yom_mir::lower_module_with_bindings(
-        &hir,
-        &checked.info.binding_types(),
-        &mut facts,
-    )
-    .unwrap();
+    let mut module =
+        yom_mir::lower_module_with_bindings(&hir, &checked.info.binding_types(), &mut facts)
+            .unwrap();
     let (result, _, _) = checked.info.result_bindings().next().unwrap();
     let other = yom_mir::OperationId([2; 32]);
     let signature = ForeignSignature::signed(&[Primitive::Int]).unwrap();
@@ -855,12 +854,19 @@ fn f08_equal_shape_grants_cannot_swap_call_sites() {
     let mut forged = false;
     for block in &mut module.functions[1].blocks {
         for instruction in &mut block.instructions {
-            if let InstructionKind::Call { target: CallTarget::Foreign(id), .. } = &mut instruction.kind {
+            if let InstructionKind::Call {
+                target: CallTarget::Foreign(id),
+                ..
+            } = &mut instruction.kind
+            {
                 *id = other;
                 forged = true;
             }
         }
     }
     assert!(forged);
-    expect_e9000(&verify(&module).unwrap_err(), "foreign operation binding mismatch");
+    expect_e9000(
+        &verify(&module).unwrap_err(),
+        "foreign operation binding mismatch",
+    );
 }

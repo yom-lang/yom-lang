@@ -950,10 +950,17 @@ pub(crate) fn validate_native_package(
         for operation in operations {
             let (params, types): (Vec<_>, Vec<_>) = operation.inputs.into_iter().unzip();
             let signature = yom_mir::ForeignSignature::frame(
-                &types, operation.result, operation.detail_capacity,
-            ).ok_or_else(|| format!("exports.{}: invalid frame signature", operation.name))?;
+                &types,
+                operation.result,
+                operation.detail_capacity,
+            )
+            .ok_or_else(|| format!("exports.{}: invalid frame signature", operation.name))?;
             names.insert(operation.name.clone(), params);
-            plans.push(NativePlan { name: operation.name, symbol: operation.symbol, signature });
+            plans.push(NativePlan {
+                name: operation.name,
+                symbol: operation.symbol,
+                signature,
+            });
         }
         (plans, Some(digest))
     } else {
@@ -972,11 +979,13 @@ pub(crate) fn validate_native_package(
         let tokens = yom_lexer::lex(sources.file(id).expect("new native type source"));
         let parsed = yom_parser::parse(&tokens.tokens);
         let resolved = yom_resolve::resolve_module(&parsed.module);
-        if !tokens.diagnostics.is_empty() || !parsed.diagnostics.is_empty() || resolved.has_errors() {
+        if !tokens.diagnostics.is_empty() || !parsed.diagnostics.is_empty() || resolved.has_errors()
+        {
             return Err("cannot resolve native failure declarations".into());
         }
         Some(std::sync::Arc::new(NativeDeclarations {
-            module: parsed.module, resolution: resolved.resolution,
+            module: parsed.module,
+            resolution: resolved.resolution,
         }))
     } else {
         None

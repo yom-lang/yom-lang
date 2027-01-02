@@ -51,11 +51,15 @@ fn bound_grants(target: yom_mir::OperationId) -> ForeignGrants {
 }
 
 fn grants_for(target: yom_mir::OperationId, symbol: &str) -> ForeignGrants {
-    ForeignGrants::operations([(target, yom_mir::ForeignSignature::LegacyCount, symbol.into())])
-        .with_result_symbols(HashMap::from([(
-            Primitive::Int,
-            SymbolId::from_index(RESULT_SYM),
-        )]))
+    ForeignGrants::operations([(
+        target,
+        yom_mir::ForeignSignature::LegacyCount,
+        symbol.into(),
+    )])
+    .with_result_symbols(HashMap::from([(
+        Primitive::Int,
+        SymbolId::from_index(RESULT_SYM),
+    )]))
 }
 
 fn foreign_module(target: yom_mir::OperationId) -> MirModule {

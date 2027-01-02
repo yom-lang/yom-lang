@@ -1790,14 +1790,27 @@ pub fn check_module_with_native_results(
     }
     for function in native {
         let return_type = checker.intern_result(
-            Type::Primitive(function.success), Type::Struct(function.failure), function.span,
+            Type::Primitive(function.success),
+            Type::Struct(function.failure),
+            function.span,
         );
-        checker.external_signatures.insert(function.symbol, FunctionSig {
-            params: function.inputs.iter().map(|(_, p)| Type::Primitive(*p)).collect(),
-            param_modes: vec![ParamMode::Read; function.inputs.len()],
-            param_names: function.inputs.iter().map(|(name, _)| name.clone()).collect(),
-            return_type,
-        });
+        checker.external_signatures.insert(
+            function.symbol,
+            FunctionSig {
+                params: function
+                    .inputs
+                    .iter()
+                    .map(|(_, p)| Type::Primitive(*p))
+                    .collect(),
+                param_modes: vec![ParamMode::Read; function.inputs.len()],
+                param_names: function
+                    .inputs
+                    .iter()
+                    .map(|(name, _)| name.clone())
+                    .collect(),
+                return_type,
+            },
+        );
     }
     let methods = module.generic_impl_methods();
     checker.check_module(module, &methods);

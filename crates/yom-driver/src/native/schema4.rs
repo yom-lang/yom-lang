@@ -28,7 +28,10 @@ impl<'de> Visitor<'de> for Node {
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
         if self.depth > 32 {
-            return Err(A::Error::custom(format!("{}: nesting exceeds 32", self.path)));
+            return Err(A::Error::custom(format!(
+                "{}: nesting exceeds 32",
+                self.path
+            )));
         }
         let mut out = Map::new();
         while let Some(key) = map.next_key::<String>()? {
@@ -51,7 +54,10 @@ impl<'de> Visitor<'de> for Node {
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
         if self.depth > 32 {
-            return Err(A::Error::custom(format!("{}: nesting exceeds 32", self.path)));
+            return Err(A::Error::custom(format!(
+                "{}: nesting exceeds 32",
+                self.path
+            )));
         }
         let mut out = Vec::new();
         while let Some(value) = seq.next_element_seed(Node {
@@ -100,7 +106,10 @@ pub(super) fn read(text: &str) -> Result<(RawDescriptor, Value), String> {
         .get_mut("exports")
         .ok_or("exports: missing object")?;
     let exports = std::mem::replace(exports, serde_json::json!({}));
-    if !exports.as_object().is_some_and(|e| (1..=256).contains(&e.len())) {
+    if !exports
+        .as_object()
+        .is_some_and(|e| (1..=256).contains(&e.len()))
+    {
         return Err("exports: expected 1..256 exports".into());
     }
     // Reuse the legacy envelope reader for artifact and system library policy.
@@ -109,7 +118,9 @@ pub(super) fn read(text: &str) -> Result<(RawDescriptor, Value), String> {
 }
 
 fn exact(value: &Value, path: &str, keys: &[&str]) -> Result<(), String> {
-    let obj = value.as_object().ok_or_else(|| format!("{path}: expected object"))?;
+    let obj = value
+        .as_object()
+        .ok_or_else(|| format!("{path}: expected object"))?;
     for key in obj.keys() {
         if !keys.contains(&key.as_str()) {
             return Err(format!("{path}.{key}: unknown field"));
@@ -125,7 +136,9 @@ fn exact(value: &Value, path: &str, keys: &[&str]) -> Result<(), String> {
 
 pub(super) fn identifier(name: &str, path: &str, lower: bool) -> Result<(), String> {
     let mut bytes = name.bytes();
-    if !bytes.next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+    if !bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
         || !bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
         || (lower && !is_ascii_identifier(name))
         || yom_lexer::Keyword::lookup(name).is_some()
@@ -136,14 +149,23 @@ pub(super) fn identifier(name: &str, path: &str, lower: bool) -> Result<(), Stri
 }
 
 fn bounded(value: &Value, path: &str, limit: u64) -> Result<u64, String> {
-    value.as_u64().filter(|n| *n <= limit).ok_or_else(|| {
-        format!("{path}: expected integer in 0..{limit}")
-    })
+    value
+        .as_u64()
+        .filter(|n| *n <= limit)
+        .ok_or_else(|| format!("{path}: expected integer in 0..{limit}"))
 }
 
 fn scalar(value: &Value) -> Option<Primitive> {
     Primitive::from_name(value.as_str()?).filter(|p| {
-        !matches!(p, Primitive::Int | Primitive::Usize | Primitive::Float | Primitive::Void | Primitive::String | Primitive::Buffer)
+        !matches!(
+            p,
+            Primitive::Int
+                | Primitive::Usize
+                | Primitive::Float
+                | Primitive::Void
+                | Primitive::String
+                | Primitive::Buffer
+        )
     })
 }
 
@@ -196,14 +218,24 @@ impl Frame<'_> {
         let name = ty["record"].as_str().unwrap_or_default();
         identifier(name, &format!("{path}.record"), false)?;
         if yom_types::is_reserved_type_name(name)
-            || matches!(name, "NativeFailure" | "NativeFailureKind" | "Result" | "Option")
+            || matches!(
+                name,
+                "NativeFailure" | "NativeFailureKind" | "Result" | "Option"
+            )
             || self.exports.get(name).is_some()
             || !self.active.insert(name.into())
-            || self.records.get(name).is_some_and(|previous| previous != ty)
+            || self
+                .records
+                .get(name)
+                .is_some_and(|previous| previous != ty)
         {
-            return Err(format!("{path}.record: reserved, recursive or conflicting `{name}`"));
+            return Err(format!(
+                "{path}.record: reserved, recursive or conflicting `{name}`"
+            ));
         }
-        let fields = ty["fields"].as_array().filter(|f| !f.is_empty())
+        let fields = ty["fields"]
+            .as_array()
+            .filter(|f| !f.is_empty())
             .ok_or_else(|| format!("{path}.fields: expected nonempty array"))?;
         let mut names = BTreeSet::new();
         for (i, field) in fields.iter().enumerate() {
@@ -240,12 +272,18 @@ pub(super) fn plan(package: &str, exports: &Value) -> Result<(Vec<Operation>, St
     for (name, export) in entries {
         let path = format!("exports.{name}");
         identifier(name, &path, true)?;
-        exact(export, &path, &["symbol", "inputs", "result", "detail_capacity"])?;
+        exact(
+            export,
+            &path,
+            &["symbol", "inputs", "result", "detail_capacity"],
+        )?;
         let symbol = format!("yni4_{package}_v1_{name}");
         if export["symbol"].as_str() != Some(&symbol) {
             return Err(format!("{path}.symbol: expected `{symbol}`"));
         }
-        let args = export["inputs"].as_array().ok_or_else(|| format!("{path}.inputs: expected array"))?;
+        let args = export["inputs"]
+            .as_array()
+            .ok_or_else(|| format!("{path}.inputs: expected array"))?;
         let mut words = 1;
         let mut names = BTreeSet::new();
         let mut inputs = Vec::new();
@@ -265,13 +303,23 @@ pub(super) fn plan(package: &str, exports: &Value) -> Result<(Vec<Operation>, St
                 Some("string") => Primitive::String,
                 _ => scalar(&arg["type"]).ok_or_else(|| format!("{p}.type: invalid input"))?,
             };
-            words += if matches!(ty, Primitive::Buffer | Primitive::String) { 2 } else { 1 };
+            words += if matches!(ty, Primitive::Buffer | Primitive::String) {
+                2
+            } else {
+                1
+            };
             if words > 32 {
-                return Err(format!("{p}.type: exceeds 32 machine arguments including frame"));
+                return Err(format!(
+                    "{p}.type: exceeds 32 machine arguments including frame"
+                ));
             }
             inputs.push((param.to_owned(), ty));
         }
-        let capacity = bounded(&export["detail_capacity"], &format!("{path}.detail_capacity"), 65_536)?;
+        let capacity = bounded(
+            &export["detail_capacity"],
+            &format!("{path}.detail_capacity"),
+            65_536,
+        )?;
         let mut frame = Frame {
             exports,
             records: &mut records,
@@ -281,7 +329,8 @@ pub(super) fn plan(package: &str, exports: &Value) -> Result<(Vec<Operation>, St
         };
         frame.result(&export["result"], &format!("{path}.result"), 1)?;
         if export["result"].is_object() {
-            unsupported.get_or_insert_with(|| format!("{path}.result: unsupported structured transport"));
+            unsupported
+                .get_or_insert_with(|| format!("{path}.result: unsupported structured transport"));
             continue;
         }
         plans.push(Operation {
@@ -370,7 +419,12 @@ mod tests {
         assert_eq!(ops[5].frame_bytes, 24);
         let valid = format!("YNI4-PLAN:{DIGEST}\0");
         marker(valid.as_bytes(), DIGEST).unwrap();
-        for bad in [String::new(), valid.repeat(2), valid.replace('1', "0"), valid.trim_end_matches('\0').into()] {
+        for bad in [
+            String::new(),
+            valid.repeat(2),
+            valid.replace('1', "0"),
+            valid.trim_end_matches('\0').into(),
+        ] {
             assert!(marker(bad.as_bytes(), DIGEST).is_err());
         }
     }
@@ -380,13 +434,31 @@ mod tests {
         let sdk: Value = serde_json::from_str(SCALAR).unwrap();
         let mut exports = sdk["exports"].clone();
         exports["limits"]["inputs"][30]["type"] = "buffer".into();
-        assert!(plan("picture", &exports).unwrap_err().contains("32 machine"));
-        for ty in [serde_json::json!({"optional":"bool"}), serde_json::json!({"slice":"buffer","capacity":8}), "void".into(), "int".into(), "float".into()] {
+        assert!(
+            plan("picture", &exports)
+                .unwrap_err()
+                .contains("32 machine")
+        );
+        for ty in [
+            serde_json::json!({"optional":"bool"}),
+            serde_json::json!({"slice":"buffer","capacity":8}),
+            "void".into(),
+            "int".into(),
+            "float".into(),
+        ] {
             exports["enabled"]["inputs"][0]["type"] = ty;
-            assert!(plan("picture", &exports).unwrap_err().starts_with("exports.enabled.inputs[0].type"));
+            assert!(
+                plan("picture", &exports)
+                    .unwrap_err()
+                    .starts_with("exports.enabled.inputs[0].type")
+            );
         }
         let duplicate = SCALAR.replacen("\"mode\":", "\"mode\":\"read\",\"mode\":", 1);
-        assert!(read(&duplicate).unwrap_err().contains("exports.enabled.inputs[0].mode"));
+        assert!(
+            read(&duplicate)
+                .unwrap_err()
+                .contains("exports.enabled.inputs[0].mode")
+        );
     }
     fn export(result: Value) -> Value {
         serde_json::json!({"ok": {
@@ -402,7 +474,11 @@ mod tests {
         assert_eq!(plan("picture", &valid).unwrap().0[0].frame_bytes, 65_552);
         for bad in [true.into(), (-1).into(), 65_537.into()] {
             valid["ok"]["detail_capacity"] = bad;
-            assert!(plan("picture", &valid).unwrap_err().contains("detail_capacity"));
+            assert!(
+                plan("picture", &valid)
+                    .unwrap_err()
+                    .contains("detail_capacity")
+            );
         }
         for name in ["requires", "test", "import"] {
             assert!(identifier(name, "package", true).is_err());
@@ -414,7 +490,11 @@ mod tests {
         for mode in ["mut", "take"] {
             let mut bad = export("void".into());
             bad["ok"]["inputs"] = serde_json::json!([{"name":"x","type":"i32","mode":mode}]);
-            assert!(plan("picture", &bad).unwrap_err().contains("inputs[0].mode"));
+            assert!(
+                plan("picture", &bad)
+                    .unwrap_err()
+                    .contains("inputs[0].mode")
+            );
         }
         let mut bad = export("void".into());
         bad["ok"].as_object_mut().unwrap().remove("result");
@@ -436,7 +516,11 @@ mod tests {
         ops["ok"]["inputs"][15]["type"] = "buffer".into();
         assert!(plan("picture", &ops).unwrap_err().contains("32 machine"));
         ops["ok"]["inputs"][15]["name"] = "x0".into();
-        assert!(plan("picture", &ops).unwrap_err().contains("duplicate input"));
+        assert!(
+            plan("picture", &ops)
+                .unwrap_err()
+                .contains("duplicate input")
+        );
     }
 
     #[test]

@@ -319,7 +319,8 @@ pub(crate) fn declare_frame_import(
     }
     signature.params.push(AbiParam::new(types::I64));
     signature.returns.push(AbiParam::new(types::I32));
-    module.declare_function(name, Linkage::Import, &signature)
+    module
+        .declare_function(name, Linkage::Import, &signature)
         .map_err(|error| CodegenError::Module(error.to_string()))
 }
 

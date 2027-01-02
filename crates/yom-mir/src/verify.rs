@@ -144,8 +144,17 @@ impl ForeignSignature {
 
     /// Validate both source types and the expanded C ABI before granting.
     pub fn frame(params: &[Primitive], result: Primitive, detail: u32) -> Option<Self> {
-        let scalar = |p| !matches!(p, Primitive::String | Primitive::Buffer | Primitive::Void
-            | Primitive::Int | Primitive::Float | Primitive::Usize);
+        let scalar = |p| {
+            !matches!(
+                p,
+                Primitive::String
+                    | Primitive::Buffer
+                    | Primitive::Void
+                    | Primitive::Int
+                    | Primitive::Float
+                    | Primitive::Usize
+            )
+        };
         if params.len() > 31 || detail > 65_536 || !(scalar(result) || result == Primitive::Void) {
             return None;
         }
@@ -160,7 +169,10 @@ impl ForeignSignature {
             slots[i] = ty;
         }
         (words <= 32).then_some(Self::Frame(FrameSignature {
-            params: slots, len: params.len(), result, detail,
+            params: slots,
+            len: params.len(),
+            result,
+            detail,
         }))
     }
 
@@ -203,14 +215,22 @@ impl ForeignSignature {
 impl ForeignGrants {
     /// Legacy ABI grants for synthetic verifier fixtures (no linkage).
     pub fn new(ids: impl IntoIterator<Item = crate::OperationId>) -> Self {
-        Self::typed(ids.into_iter().map(|id| (id, ForeignSignature::LegacyCount)))
+        Self::typed(
+            ids.into_iter()
+                .map(|id| (id, ForeignSignature::LegacyCount)),
+        )
     }
 
     /// Signature-only fixtures cannot supply a linker symbol to codegen.
-    pub fn typed(exports: impl IntoIterator<Item = (crate::OperationId, ForeignSignature)>) -> Self {
+    pub fn typed(
+        exports: impl IntoIterator<Item = (crate::OperationId, ForeignSignature)>,
+    ) -> Self {
         let mut grants = Self::default();
         for (id, signature) in exports {
-            grants.invalid |= grants.signatures.insert(id, signature).is_some_and(|s| s != signature);
+            grants.invalid |= grants
+                .signatures
+                .insert(id, signature)
+                .is_some_and(|s| s != signature);
         }
         grants
     }
@@ -223,9 +243,17 @@ impl ForeignGrants {
         let mut grants = Self::default();
         let mut owners = HashMap::new();
         for (id, signature, symbol) in exports {
-            grants.invalid |= grants.signatures.insert(id, signature).is_some_and(|s| s != signature);
-            grants.invalid |= owners.insert(symbol.clone(), id).is_some_and(|old| old != id);
-            grants.invalid |= grants.symbols.insert(id, symbol.clone()).is_some_and(|s| s != symbol);
+            grants.invalid |= grants
+                .signatures
+                .insert(id, signature)
+                .is_some_and(|s| s != signature);
+            grants.invalid |= owners
+                .insert(symbol.clone(), id)
+                .is_some_and(|old| old != id);
+            grants.invalid |= grants
+                .symbols
+                .insert(id, symbol.clone())
+                .is_some_and(|s| s != symbol);
         }
         grants
     }
@@ -1807,7 +1835,10 @@ impl Verifier {
             dest.and_then(|local| function.locals.get(local.index()).map(|entry| entry.ty));
         if signature.detail_capacity().is_some() {
             if !self.frame_result_matches(operation, dest_ty, signature.result()) {
-                self.error(span, "foreign call destination does not match package-local frame result");
+                self.error(
+                    span,
+                    "foreign call destination does not match package-local frame result",
+                );
             }
         } else if !self.is_canonical_result(dest_ty, signature) {
             self.error(
@@ -2992,14 +3023,7 @@ impl Verifier {
                     }
                 }
                 CallTarget::Foreign(operation) => {
-                    self.verify_foreign_call(
-                        function,
-                        dest,
-                        *operation,
-                        args,
-                        initialized,
-                        span,
-                    );
+                    self.verify_foreign_call(function, dest, *operation, args, initialized, span);
                 }
                 CallTarget::Function(symbol) => {
                     // ADR-021: a destruction hook may be invoked only

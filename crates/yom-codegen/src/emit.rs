@@ -93,8 +93,13 @@ impl<'a> CodegenContext<'a> {
         sources: &'a SourceMap,
         target: Target,
     ) -> Result<Self, CodegenError> {
-        if verified.foreign_target().is_some_and(|triple| triple != target.triple()) {
-            return Err(CodegenError::Unsupported("native operation target mismatch".into()));
+        if verified
+            .foreign_target()
+            .is_some_and(|triple| triple != target.triple())
+        {
+            return Err(CodegenError::Unsupported(
+                "native operation target mismatch".into(),
+            ));
         }
         let mir = verified.module();
         let runtime = RuntimeSymbols::declare(&mut module, target)?;
@@ -513,8 +518,16 @@ impl<'a> CodegenContext<'a> {
             self.frame_slots.clear();
             let mut frame_order = Vec::new();
             for instruction in function.blocks.iter().flat_map(|b| &b.instructions) {
-                if let InstructionKind::Call { target: CallTarget::Foreign(id), dest: Some(dest), .. } = &instruction.kind
-                    && self.verified.foreign_signature(*id).and_then(|s| s.detail_capacity()).is_some()
+                if let InstructionKind::Call {
+                    target: CallTarget::Foreign(id),
+                    dest: Some(dest),
+                    ..
+                } = &instruction.kind
+                    && self
+                        .verified
+                        .foreign_signature(*id)
+                        .and_then(|s| s.detail_capacity())
+                        .is_some()
                 {
                     let (slot, _) = env_out_slot(&mut builder);
                     self.frame_slots.insert(*dest, slot);
@@ -1782,7 +1795,9 @@ impl<'a> CodegenContext<'a> {
                     }
                 }
                 if signature.detail_capacity().is_some() {
-                    return self.emit_frame_call(builder, signature, &symbol, dest_local, words, slots, span);
+                    return self.emit_frame_call(
+                        builder, signature, &symbol, dest_local, words, slots, span,
+                    );
                 }
                 let shell = resolve_foreign_result_shell(
                     self.mir,

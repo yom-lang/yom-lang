@@ -779,7 +779,9 @@ fn finish_verified_analysis(
             continue;
         };
         for export in &package.exports {
-            if export.signature.detail_capacity().is_some() { continue; }
+            if export.signature.detail_capacity().is_some() {
+                continue;
+            }
             let key = CanonicalType::Result(
                 Box::new(CanonicalType::Primitive(export.signature.result())),
                 Box::new(CanonicalType::Primitive(Primitive::Int)),
@@ -969,9 +971,10 @@ pub(crate) fn analyze_graph_for_query(
 ) -> Analysis {
     // A source library importing a nominal native module must be checked
     // with its defining declarations, just like a source nominal library.
-    let forwards_native = modules.iter().any(|m| matches!(&m.body,
-        crate::modules::LoadedBody::Native(p) if p.declarations.is_some()))
-        && modules.iter().any(|m| !m.bundled && m.parsed().is_some());
+    let forwards_native = modules.iter().any(|m| {
+        matches!(&m.body,
+        crate::modules::LoadedBody::Native(p) if p.declarations.is_some())
+    }) && modules.iter().any(|m| !m.bundled && m.parsed().is_some());
     if forwards_native || modules.iter().any(needs_projection) {
         return analyze_merged_project_graph(sources, parsed, modules, protected_paths, query);
     }
@@ -1137,14 +1140,23 @@ pub(crate) fn analyze_graph_for_query(
     warnings.extend(resolved.diagnostics);
 
     let mut inputs = vec![crate::program::ProjectInput {
-        path: Vec::new(), owner: None, module: &parsed.module, resolution: &resolved.resolution,
+        path: Vec::new(),
+        owner: None,
+        module: &parsed.module,
+        resolution: &resolved.resolution,
     }];
     inputs.extend(prepared.iter().filter_map(native::declarations));
     let projection = (inputs.len() > 1).then(|| crate::program::merge_project(&inputs));
     let entry = if let Some(project) = &projection {
         if !project.diagnostics.is_empty() {
-            return Analysis { sources, verified: None, protected_paths, native_inputs: Vec::new(),
-                diagnostics: project.diagnostics.clone(), internal: false };
+            return Analysis {
+                sources,
+                verified: None,
+                protected_paths,
+                native_inputs: Vec::new(),
+                diagnostics: project.diagnostics.clone(),
+                internal: false,
+            };
         }
         resolved.resolution = project.resolution.clone();
         &project.module
@@ -1326,19 +1338,17 @@ pub(crate) fn analyze_graph_for_query(
         }
     }
     let entry_enum_keys = canonical_enum_keys(&checked.info);
-    let origins = projection.as_ref().map(|p| p.origins.clone()).unwrap_or_else(|| {
-        crate::program::source_origins(entry, &resolved.resolution, 0)
-    });
+    let origins = projection
+        .as_ref()
+        .map(|p| p.origins.clone())
+        .unwrap_or_else(|| crate::program::source_origins(entry, &resolved.resolution, 0));
     let (mut merged_hir, mut identities) = crate::modules::merge_hir_modules(
         hir,
         entry_total,
         &external_targets,
         bundled_hirs,
         &entry_enum_keys,
-        crate::modules::CollectionBindings::checked(
-            &checked.info,
-            &origins,
-        ),
+        crate::modules::CollectionBindings::checked(&checked.info, &origins),
     );
     if let Err(error) = yom_hir::monomorphize(&mut merged_hir) {
         let internal = error.code == DiagnosticCode::INTERNAL_ERROR;
@@ -1358,7 +1368,9 @@ pub(crate) fn analyze_graph_for_query(
     // verification checks them independently of candidate MIR.
     let observations = yom_mir::ObservationFacts::from_hir_module(&merged_hir);
     let frames = native::frames(&prepared, &resolved.resolution, &checked.info);
-    identities.signatures.bind_operations(native::grants(&prepared, &frames));
+    identities
+        .signatures
+        .bind_operations(native::grants(&prepared, &frames));
     let mir = match lower_mir(&merged_hir, &identities.locals, &mut identities.signatures) {
         Ok(mir) => mir,
         Err(error) => {
@@ -1791,7 +1803,9 @@ fn analyze_merged_project_graph(
     // verification checks them independently of candidate MIR.
     let observations = yom_mir::ObservationFacts::from_hir_module(&merged_hir);
     let frames = native::frames(&prepared, &merged.resolution, &checked.info);
-    identities.signatures.bind_operations(native::grants(&prepared, &frames));
+    identities
+        .signatures
+        .bind_operations(native::grants(&prepared, &frames));
     let mir = match lower_mir(&merged_hir, &identities.locals, &mut identities.signatures) {
         Ok(mir) => mir,
         Err(error) => {
@@ -3343,10 +3357,7 @@ mod driver_signed_grant_tail {
         merged_keys: HashMap<CanonicalType, SymbolId>,
     ) -> Analysis {
         let mir = valid_call_module();
-        let prepared = vec![synthetic_prepared(synthetic_package(
-            export_id,
-            signature,
-        ))];
+        let prepared = vec![synthetic_prepared(synthetic_package(export_id, signature))];
         finish_verified_analysis(
             SourceMap::new(),
             Vec::new(),

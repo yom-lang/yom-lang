@@ -8,15 +8,29 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use yom_driver::{build_file, check_file, test_file};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
-const TARGET: &str = if cfg!(windows) { "x86_64-pc-windows-msvc" } else { "x86_64-unknown-linux-gnu" };
-const OBJ: &str = if cfg!(windows) { "provider.obj" } else { "provider.o" };
-const BIN: &str = if cfg!(windows) { "consumer.exe" } else { "consumer" };
+const TARGET: &str = if cfg!(windows) {
+    "x86_64-pc-windows-msvc"
+} else {
+    "x86_64-unknown-linux-gnu"
+};
+const OBJ: &str = if cfg!(windows) {
+    "provider.obj"
+} else {
+    "provider.o"
+};
+const BIN: &str = if cfg!(windows) {
+    "consumer.exe"
+} else {
+    "consumer"
+};
 const SCALAR: &str = include_str!("../../../native-lab/foundation/cases/F08/scalar.json");
 const GOLDEN: &str = "142a185051f49abf7cb4f1a7c7b6d610e4f7f0ed38a451c64dc7e989104e57ac";
 
 struct Project(PathBuf);
 impl Drop for Project {
-    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 fn compile(root: &Path, name: &str, text: &str, output: &str, link: bool) {
@@ -25,11 +39,16 @@ fn compile(root: &Path, name: &str, text: &str, output: &str, link: bool) {
     command.current_dir(root);
     if cfg!(windows) {
         command.args(["/nologo", "/std:c11", "/MT", "/O2", name]);
-        if link { command.arg(format!("/Fe{output}")); }
-        else { command.arg("/c").arg(format!("/Fo{output}")); }
+        if link {
+            command.arg(format!("/Fe{output}"));
+        } else {
+            command.arg("/c").arg(format!("/Fo{output}"));
+        }
     } else {
         command.args(["-std=c11", "-O2", "-fPIC", name, "-o", output]);
-        if !link { command.arg("-c"); }
+        if !link {
+            command.arg("-c");
+        }
     }
     let result = command.output().unwrap();
     assert!(result.status.success(), "{result:?}");
@@ -37,7 +56,11 @@ fn compile(root: &Path, name: &str, text: &str, output: &str, link: bool) {
 
 impl Project {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("yom-f08-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let root = std::env::temp_dir().join(format!(
+            "yom-f08-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         fs::create_dir(&root).unwrap();
         Self(root)
     }
@@ -45,8 +68,12 @@ impl Project {
     fn source(&self, name: &str, deps: &[&str], text: &str) -> PathBuf {
         let dir = self.0.join(name);
         fs::create_dir_all(&dir).unwrap();
-        let mut manifest = format!("schema_version = 1\n[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nentry = \"main.yom\"\n[dependencies]\n");
-        for dep in deps { manifest.push_str(&format!("{dep} = {{ path = \"../{dep}\" }}\n")); }
+        let mut manifest = format!(
+            "schema_version = 1\n[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nentry = \"main.yom\"\n[dependencies]\n"
+        );
+        for dep in deps {
+            manifest.push_str(&format!("{dep} = {{ path = \"../{dep}\" }}\n"));
+        }
         fs::write(dir.join("yom.toml"), manifest).unwrap();
         let path = dir.join("main.yom");
         fs::write(&path, text).unwrap();
@@ -59,8 +86,12 @@ impl Project {
         let sdk = json!({"schema":4,"abi_major":1,"package":name,"exports":exports,
             "ownership":"read_call_only","panic":"abort"});
         let digest = format!("{:x}", Sha256::digest(format!("{sdk}\n").as_bytes()));
-        if name == "picture" { assert_eq!(digest, GOLDEN); }
-        let c = format!("#include <stdint.h>\n#include <string.h>\n#include <assert.h>\n#include <stdio.h>\nconst char marker_{name}[] = \"YNI4-PLAN:{digest}\";\n{code}\n");
+        if name == "picture" {
+            assert_eq!(digest, GOLDEN);
+        }
+        let c = format!(
+            "#include <stdint.h>\n#include <string.h>\n#include <assert.h>\n#include <stdio.h>\nconst char marker_{name}[] = \"YNI4-PLAN:{digest}\";\n{code}\n"
+        );
         compile(&dir, "provider.c", &c, OBJ, false);
         let sha = format!("{:x}", Sha256::digest(fs::read(dir.join(OBJ)).unwrap()));
         let descriptor = json!({"schema":4,"abi_major":1,"package":name,"target":TARGET,
@@ -75,7 +106,9 @@ impl Project {
         assert!(!build.has_errors(), "{:?}", build.diagnostics);
         let output = Command::new(bin).output().unwrap();
         assert!(output.status.success(), "{output:?}");
-        String::from_utf8(output.stdout).unwrap().replace("\r\n", "\n")
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .replace("\r\n", "\n")
     }
 }
 
@@ -229,7 +262,9 @@ const OBSERVE: &str = r#"fn observe(e: a.NativeFailure):
 
 fn observe_call(call: &str, void: bool) -> String {
     let payload = if void { "" } else { "(value)" };
-    format!("    match {call}:\n        case Result.Ok{payload}:\n            print(7)\n        case Result.Err(e):\n            observe(e)\n")
+    format!(
+        "    match {call}:\n        case Result.Ok{payload}:\n            print(7)\n        case Result.Err(e):\n            observe(e)\n"
+    )
 }
 
 #[test]
@@ -257,11 +292,17 @@ fn f08_relay_preserves_native_declaration_identity() {
     let project = Project::new();
     failures(&project, "a");
     failures(&project, "b");
-    project.source("relay", &["a"], "import a\npub fn version() -> Result[i32, a.NativeFailure]:\n    return a.version()\n");
-    let text = concat!("import a\nimport b\nimport relay\n",
+    project.source(
+        "relay",
+        &["a"],
+        "import a\npub fn version() -> Result[i32, a.NativeFailure]:\n    return a.version()\n",
+    );
+    let text = concat!(
+        "import a\nimport b\nimport relay\n",
         "fn forward() -> Result[i32, a.NativeFailure]:\n    return relay.version()\n",
         "fn main():\n    match forward():\n        case Result.Ok(n):\n            print(n)\n        case Result.Err(e):\n            print(e.code)\n",
-        "    match b.version():\n        case Result.Ok(n):\n            print(n)\n        case Result.Err(e):\n            print(e.code)\n");
+        "    match b.version():\n        case Result.Ok(n):\n            print(n)\n        case Result.Err(e):\n            print(e.code)\n"
+    );
     let source = project.source("app", &["a", "b", "relay"], text);
     assert_eq!(project.run(&source), "1\n1\n");
     fs::write(&source, text.replace("a.NativeFailure", "b.NativeFailure")).unwrap();
@@ -297,7 +338,9 @@ int main(int argc, char **argv) {
 
 #[test]
 fn f08_instrumented_link_child() {
-    let Some(root) = std::env::var_os("F08_TEST_ROOT") else { return };
+    let Some(root) = std::env::var_os("F08_TEST_ROOT") else {
+        return;
+    };
     let root = PathBuf::from(root);
     let build = build_file(&root.join("app/main.yom"), &root.join(BIN));
     assert!(!build.has_errors(), "{:?}", build.diagnostics);
@@ -321,12 +364,36 @@ fn instrumented_runtime() -> String {
 fn f08_recoverable_cleanup() {
     let project = Project::new();
     failures(&project, "a");
-    let shim = if cfg!(windows) { "driver.exe" } else { "driver" };
-    let runtime = if cfg!(windows) { "runtime.obj" } else { "runtime.o" };
+    let shim = if cfg!(windows) {
+        "driver.exe"
+    } else {
+        "driver"
+    };
+    let runtime = if cfg!(windows) {
+        "runtime.obj"
+    } else {
+        "runtime.o"
+    };
     compile(&project.0, "driver.c", LINKER, shim, true);
-    compile(&project.0, "runtime.c", &instrumented_runtime(), runtime, false);
-    let mut text = format!("import a\n{OBSERVE}\nfn relay() -> Result[bool, a.NativeFailure]:\n    return a.probe(14)\nfn propagate() -> Result[bool, a.NativeFailure]:\n    let ok = a.probe(14)?\n    return Result.Ok(ok)\nfn main():\n");
-    for call in ["a.probe(14)", "a.probe(13)", "a.probe(10)", "a.version()", "a.flush()", "relay()", "propagate()"] {
+    compile(
+        &project.0,
+        "runtime.c",
+        &instrumented_runtime(),
+        runtime,
+        false,
+    );
+    let mut text = format!(
+        "import a\n{OBSERVE}\nfn relay() -> Result[bool, a.NativeFailure]:\n    return a.probe(14)\nfn propagate() -> Result[bool, a.NativeFailure]:\n    let ok = a.probe(14)?\n    return Result.Ok(ok)\nfn main():\n"
+    );
+    for call in [
+        "a.probe(14)",
+        "a.probe(13)",
+        "a.probe(10)",
+        "a.version()",
+        "a.flush()",
+        "relay()",
+        "propagate()",
+    ] {
         text.push_str(&observe_call(call, call == "a.flush()"));
     }
     text.push_str("    var i = 0\n    while i < 2:\n");
@@ -337,25 +404,51 @@ fn f08_recoverable_cleanup() {
     project.source("app", &["a"], &text);
     let status = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "f08_instrumented_link_child", "--nocapture"])
-        .env("F08_TEST_ROOT", &project.0).env("YOM_CC", project.0.join(shim))
-        .env("F08_TEST_RUNTIME", project.0.join(runtime)).status().unwrap();
+        .env("F08_TEST_ROOT", &project.0)
+        .env("YOM_CC", project.0.join(shim))
+        .env("F08_TEST_RUNTIME", project.0.join(runtime))
+        .status()
+        .unwrap();
     assert!(status.success());
     let protocol = "P\n0\nN\n";
     let domain = "D\n987\n2\n";
     for (reject, expected, trace) in [
         ("S", protocol.repeat(9), "SCs".repeat(9)),
-        ("A", format!("{}D\n987\nN\n7\n7\n{}", protocol.repeat(2), protocol.repeat(4)),
-            format!("{}SCSCSC{}sss", "SCAas".repeat(2), "SCAas".repeat(4))),
-        ("", format!("{domain}D\n987\n0\nD\n987\nN\n7\n7\n{}",domain.repeat(4)),
-            "SCATaSCATaSCSCSCSCATsaSCATsaSCATasSCATassssss".to_owned()),
+        (
+            "A",
+            format!(
+                "{}D\n987\nN\n7\n7\n{}",
+                protocol.repeat(2),
+                protocol.repeat(4)
+            ),
+            format!("{}SCSCSC{}sss", "SCAas".repeat(2), "SCAas".repeat(4)),
+        ),
+        (
+            "",
+            format!("{domain}D\n987\n0\nD\n987\nN\n7\n7\n{}", domain.repeat(4)),
+            "SCATaSCATaSCSCSCSCATsaSCATsaSCATasSCATassssss".to_owned(),
+        ),
     ] {
         let mut command = Command::new(project.0.join(BIN));
-        command.env_remove("F08_REJECT_S").env_remove("F08_REJECT_A");
-        if !reject.is_empty() { command.env(format!("F08_REJECT_{reject}"), "1"); }
+        command
+            .env_remove("F08_REJECT_S")
+            .env_remove("F08_REJECT_A");
+        if !reject.is_empty() {
+            command.env(format!("F08_REJECT_{reject}"), "1");
+        }
         let result = command.output().unwrap();
         assert!(result.status.success(), "{result:?}");
-        assert_eq!(String::from_utf8(result.stdout).unwrap().replace("\r\n", "\n"), expected);
-        assert_eq!(String::from_utf8(result.stderr).unwrap(), trace, "reject {reject}");
+        assert_eq!(
+            String::from_utf8(result.stdout)
+                .unwrap()
+                .replace("\r\n", "\n"),
+            expected
+        );
+        assert_eq!(
+            String::from_utf8(result.stderr).unwrap(),
+            trace,
+            "reject {reject}"
+        );
     }
 }
 
@@ -366,11 +459,16 @@ fn f08_all_scalar_return_widths_and_signed_zero() {
     let mut c = String::new();
     let mut source = String::from("import widths\nfn main():\n");
     for (ty, cty, value) in [
-        ("i8", "int8_t", "-128"), ("i16", "int16_t", "-32768"),
-        ("i32", "int32_t", "-2147483648"), ("i64", "int64_t", "-9000000000"),
-        ("u8", "uint8_t", "255"), ("u16", "uint16_t", "65535"),
-        ("u32", "uint32_t", "4294967295"), ("u64", "uint64_t", "18446744073709551615"),
-        ("f32", "float", "-0.0"), ("f64", "double", "-0.0"),
+        ("i8", "int8_t", "-128"),
+        ("i16", "int16_t", "-32768"),
+        ("i32", "int32_t", "-2147483648"),
+        ("i64", "int64_t", "-9000000000"),
+        ("u8", "uint8_t", "255"),
+        ("u16", "uint16_t", "65535"),
+        ("u32", "uint32_t", "4294967295"),
+        ("u64", "uint64_t", "18446744073709551615"),
+        ("f32", "float", "-0.0"),
+        ("f64", "double", "-0.0"),
     ] {
         let name = format!("read_{ty}");
         let symbol = format!("yni4_widths_v1_{name}");
@@ -404,5 +502,12 @@ fn f08_wrong_plan_rejected_even_with_matching_artifact_hash() {
     fs::write(path, descriptor.to_string()).unwrap();
     let check = check_file(&source);
     assert!(check.has_errors() && !check.internal);
-    assert!(check.diagnostics.iter().any(|d| d.message.contains("YNI4-PLAN")), "{:?}", check.diagnostics);
+    assert!(
+        check
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("YNI4-PLAN")),
+        "{:?}",
+        check.diagnostics
+    );
 }
