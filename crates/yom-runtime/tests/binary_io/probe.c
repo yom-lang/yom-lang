@@ -91,6 +91,24 @@ static int real_roundtrips(void) {
     if (rc != 0) return 10 + rc;
     rc = check_read_bytes("bin-empty.dat", 3, -1, g_sample, 0);
     if (rc != 0) return 20 + rc;
+    {
+        char *path = yom_string_new("bin-empty.dat", 13, 0, 0);
+        int64_t live = yom_live_allocations();
+        int grow;
+        for (grow = 0; grow <= 1; ++grow) {
+            YomBuffer *buffer = NULL;
+            if (yom_fs_read_bytes_string(path, 0, &buffer, 0, 0) != -1 ||
+                !buffer || !buffer->data || buffer->length || buffer->capacity ||
+                yom_live_allocations() != live + 2) return 81;
+            if (grow) {
+                yom_buffer_push(buffer, 255, 0, 0);
+                if (yom_buffer_get(buffer, 0, 0, 0) != 255) return 82;
+            }
+            yom_buffer_drop(buffer);
+            if (yom_live_allocations() != live) return 83;
+        }
+        yom_string_drop(path);
+    }
     if (remove("bin-empty.dat") != 0) return 29;
 
     rc = check_write_bytes("bin-sample.dat", g_sample, 3, -1);

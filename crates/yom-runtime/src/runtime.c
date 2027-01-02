@@ -1291,6 +1291,51 @@ void *yom_foreign_copy(const uint8_t *data, uint64_t length, uint64_t capacity,
     return yom_copy_bytes(data, length, line, column);
 }
 
+static void yom_buffer_check_range(const YomBuffer *buffer, int64_t start,
+                                   int64_t count, int64_t line, int64_t column) {
+    if (!buffer || buffer->length > INT64_MAX || buffer->length > buffer->capacity ||
+        (buffer->capacity && !buffer->data) || start < 0 || count < 0 ||
+        (uint64_t)start > buffer->length ||
+        (uint64_t)count > buffer->length - (uint64_t)start) {
+        yom_trap(5, line, column);
+    }
+}
+
+void yom_buffer_store(YomBuffer *buffer, int64_t index, uint64_t value,
+                      int64_t line, int64_t column) {
+    yom_buffer_check_range(buffer, index, 1, line, column);
+    if (value > UINT8_MAX) yom_trap(5, line, column);
+    buffer->data[index] = (uint8_t)value;
+}
+
+void yom_buffer_reserve_additional(YomBuffer *buffer, int64_t additional,
+                                   int64_t line, int64_t column) {
+    yom_buffer_check_range(buffer, 0, 0, line, column);
+    if (additional < 0 || (uint64_t)additional > INT64_MAX - buffer->length) {
+        yom_trap(6, line, column);
+    }
+    yom_buffer_reserve(buffer, buffer->length + (uint64_t)additional, line, column);
+}
+
+void yom_buffer_append_range(YomBuffer *buffer, const YomBuffer *source,
+                             int64_t start, int64_t count, int64_t line,
+                             int64_t column) {
+    if (buffer == source) yom_trap(5, line, column);
+    yom_buffer_check_range(source, start, count, line, column);
+    yom_buffer_reserve_additional(buffer, count, line, column);
+    if (!count) return;
+    memcpy(buffer->data + buffer->length, source->data + start, (size_t)count);
+    buffer->length += (uint64_t)count;
+}
+
+void yom_buffer_copy_within(YomBuffer *buffer, int64_t source, int64_t destination,
+                            int64_t count, int64_t line, int64_t column) {
+    yom_buffer_check_range(buffer, source, count, line, column);
+    yom_buffer_check_range(buffer, destination, count, line, column);
+    if (!count) return;
+    memmove(buffer->data + destination, buffer->data + source, (size_t)count);
+}
+
 void yom_buffer_push(YomBuffer *buffer, uint64_t value, int64_t line,
                      int64_t column) {
     if (buffer == NULL) {
@@ -7926,6 +7971,36 @@ int32_t yom_process_spawn(const char *executable, const YomArguments *args,
  * OS functions above pass ordinary terminated names, without a prefix. */
 int64_t yom_env_get_string(const char *name, char **out, int64_t line, int64_t column) {
     return yom_env_get(yom_os_name(name), out, line, column);
+}
+
+int64_t yom_fs_read_bytes_string(const char *path, int64_t limit, YomBuffer **out,
+                                 int64_t line, int64_t column) {
+    unsigned char *data = NULL;
+    uint64_t length = 0;
+    int64_t status;
+    YomBuffer *buffer;
+    if (!out) return 5;
+    *out = NULL;
+    if (limit < 0) return 4;
+    path = yom_os_name(path);
+    if (!path || !*path || !yom_os_valid_borrowed(path)) return 0;
+    status = yom_os_read_bytes(path, limit, &data, &length, line, column);
+    if (status != -1) return status;
+    /* The engine transfers one allocation even on empty success. Expose
+     * only initialized bytes, never the probe slot or allocation slack. */
+    buffer = yom_buffer_new(line, column);
+    buffer->data = data;
+    buffer->length = buffer->capacity = length;
+    *out = buffer;
+    return -1;
+}
+
+int64_t yom_fs_write_bytes_string(const char *path, const YomBuffer *data,
+                                  int64_t line, int64_t column) {
+    path = yom_os_name(path);
+    if (!path || !*path || !yom_os_valid_borrowed(path)) return 0;
+    yom_buffer_check_range(data, 0, 0, line, column);
+    return yom_os_write_bytes(path, data->data, data->length, line, column);
 }
 
 int64_t yom_fs_read_text_string(const char *path, char **out, int64_t line, int64_t column) {
