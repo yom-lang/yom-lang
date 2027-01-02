@@ -1,6 +1,7 @@
 //! Cranelift lowering for verified MIR.
 
 mod float_conversion;
+mod foreign;
 
 use std::collections::{HashMap, HashSet};
 
@@ -59,6 +60,7 @@ pub(crate) struct CodegenContext<'a> {
     /// Validated native-package foreign symbols declared so far in
     /// this module (ADR-034), so repeated calls share one import.
     foreign_symbols: HashMap<String, FuncId>,
+    frame_slots: HashMap<LocalId, StackSlot>,
     test_ids: Vec<FuncId>,
     target_config: TargetFrontendConfig,
 }
@@ -91,6 +93,14 @@ impl<'a> CodegenContext<'a> {
         sources: &'a SourceMap,
         target: Target,
     ) -> Result<Self, CodegenError> {
+        if verified
+            .foreign_target()
+            .is_some_and(|triple| triple != target.triple())
+        {
+            return Err(CodegenError::Unsupported(
+                "native operation target mismatch".into(),
+            ));
+        }
         let mir = verified.module();
         let runtime = RuntimeSymbols::declare(&mut module, target)?;
         let target_config = module.target_config();
@@ -224,6 +234,7 @@ impl<'a> CodegenContext<'a> {
             callback_order,
             function_ids,
             foreign_symbols: HashMap::new(),
+            frame_slots: HashMap::new(),
             test_ids,
             target_config,
         })
@@ -238,11 +249,11 @@ impl<'a> CodegenContext<'a> {
         for (index, function) in mir.functions.iter().enumerate() {
             let func_id = self.function_ids[index];
             let name_data = self.function_names[index];
-            self.emit_function(function, func_id, Some(name_data))?;
+            self.emit_function(function, func_id, Some(name_data), index)?;
         }
         for (index, test) in mir.tests.iter().enumerate() {
             let func_id = self.test_ids[index];
-            self.emit_function(&test.function, func_id, None)?;
+            self.emit_function(&test.function, func_id, None, mir.functions.len() + index)?;
         }
         match entry {
             EntryPoint::Main => {
@@ -459,6 +470,7 @@ impl<'a> CodegenContext<'a> {
         function: &MirFunction,
         func_id: FuncId,
         function_name_data: Option<DataId>,
+        body_index: usize,
     ) -> Result<(), CodegenError> {
         let signature = signature_for_function(self.target, &self.module, function)?;
         let mut context = self.module.make_context();
@@ -503,6 +515,30 @@ impl<'a> CodegenContext<'a> {
                 builder.ins().stack_store(types::I64, zero, *slot, 0);
             }
 
+            self.frame_slots.clear();
+            let mut frame_order = Vec::new();
+            for instruction in function.blocks.iter().flat_map(|b| &b.instructions) {
+                if let InstructionKind::Call {
+                    target: CallTarget::Foreign(id),
+                    dest: Some(dest),
+                    ..
+                } = &instruction.kind
+                    && self
+                        .verified
+                        .foreign_signature(*id)
+                        .and_then(|s| s.detail_capacity())
+                        .is_some()
+                {
+                    let (slot, _) = env_out_slot(&mut builder);
+                    self.frame_slots.insert(*dest, slot);
+                    frame_order.push(*dest);
+                }
+            }
+            let mut releases = HashMap::<(usize, usize), Vec<LocalId>>::new();
+            for &(block, gap, slot) in self.verified.frame_releases(body_index) {
+                releases.entry((block, gap)).or_default().push(slot);
+            }
+
             // `mut` parameters arrive as pointers to the caller's
             // local slot: copy the pointed-to value in now, remember
             // the pointer, and store back on every normal return (in
@@ -545,8 +581,20 @@ impl<'a> CodegenContext<'a> {
                 if block_index != 0 {
                     builder.switch_to_block(block_map[block_index]);
                 }
-                for instruction in &block.instructions {
-                    self.emit_instruction(&mut builder, function, instruction, &slots)?;
+                for gap in 0..=block.instructions.len() {
+                    if let Some(frames) = releases.get(&(block_index, gap)) {
+                        for &dest in frames {
+                            self.release_frame(&mut builder, dest)?;
+                        }
+                    }
+                    if let Some(instruction) = block.instructions.get(gap) {
+                        self.emit_instruction(&mut builder, function, instruction, &slots)?;
+                    }
+                }
+                if matches!(block.terminator.kind, TerminatorKind::Return { .. }) {
+                    for &dest in frame_order.iter().rev() {
+                        self.release_frame(&mut builder, dest)?;
+                    }
                 }
                 self.emit_terminator(
                     &mut builder,
@@ -1688,11 +1736,11 @@ impl<'a> CodegenContext<'a> {
                 }
                 Ok(())
             }
-            CallTarget::Foreign(foreign_span) => {
+            CallTarget::Foreign(operation) => {
                 // ABI flavor comes only from the verified grant, not the operands.
                 let signature = self
                     .verified
-                    .foreign_signature(foreign_span)
+                    .foreign_signature(operation)
                     .ok_or_else(|| CodegenError::Unsupported("missing foreign grant".into()))?;
                 let legacy = signature == yom_mir::ForeignSignature::LegacyCount;
                 if args.len() != signature.params().len() {
@@ -1707,12 +1755,10 @@ impl<'a> CodegenContext<'a> {
                         "foreign call has no destination".to_owned(),
                     ));
                 };
-                let symbol = foreign_symbol_text(self.sources, foreign_span, signature)?;
-                let shell = resolve_foreign_result_shell(
-                    self.mir,
-                    local_type(function, dest_local)?,
-                    signature,
-                )?;
+                let symbol = self.verified.foreign_symbol(operation).ok_or_else(|| {
+                    CodegenError::Unsupported("missing foreign operation symbol".into())
+                })?;
+                let symbol = foreign_symbol_text(symbol, signature)?;
                 let mut words = Vec::with_capacity(2 * args.len() + 3);
                 for (arg, &param) in args.iter().zip(signature.params()) {
                     let value =
@@ -1722,9 +1768,16 @@ impl<'a> CodegenContext<'a> {
                             .module
                             .declare_func_in_func(self.runtime.buffer_data, builder.func);
                         let call = builder.ins().call(data, &[value]);
-                        words.push(*builder.inst_results(call).first().ok_or_else(|| {
+                        let data = *builder.inst_results(call).first().ok_or_else(|| {
                             CodegenError::Unsupported("missing buffer data".into())
-                        })?);
+                        })?;
+                        if signature.detail_capacity().is_some() {
+                            let (_, dummy) = env_out_slot(builder);
+                            let empty = builder.ins().icmp_imm_s(IntCC::Equal, data, 0);
+                            words.push(builder.ins().select(empty, dummy, data));
+                        } else {
+                            words.push(data);
+                        }
                     } else {
                         words.push(value);
                     }
@@ -1741,6 +1794,16 @@ impl<'a> CodegenContext<'a> {
                         })?);
                     }
                 }
+                if signature.detail_capacity().is_some() {
+                    return self.emit_frame_call(
+                        builder, signature, &symbol, dest_local, words, slots, span,
+                    );
+                }
+                let shell = resolve_foreign_result_shell(
+                    self.mir,
+                    local_type(function, dest_local)?,
+                    signature,
+                )?;
                 let out_slot = builder.func.create_sized_stack_slot(
                     cranelift_codegen::ir::StackSlotData::new(
                         cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
@@ -6837,22 +6900,15 @@ fn is_valid_foreign_symbol(symbol: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
-/// Resolves and validates the foreign symbol text from its virtual
-/// source span (`sources.file(span.file()).text()[span.start..end]`),
-/// rejecting out-of-range or non-symbol text as unsupported.
+/// Defense in depth for trusted Rust callers of the verifier.
 fn foreign_symbol_text(
-    sources: &SourceMap,
-    span: SourceSpan,
+    symbol: &str,
     signature: yom_mir::ForeignSignature,
 ) -> Result<String, CodegenError> {
-    let file = sources.file(span.file()).ok_or_else(|| {
-        CodegenError::Unsupported("foreign symbol span has no source file".to_owned())
-    })?;
-    let symbol = file.text().get(span.start()..span.end()).ok_or_else(|| {
-        CodegenError::Unsupported("foreign symbol span is out of range".to_owned())
-    })?;
     if signature != yom_mir::ForeignSignature::LegacyCount {
-        let prefix = if signature.capacity().is_some() {
+        let prefix = if signature.detail_capacity().is_some() {
+            "yni4_"
+        } else if signature.capacity().is_some() {
             "yni3_"
         } else {
             "yni_"

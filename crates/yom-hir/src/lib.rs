@@ -633,6 +633,11 @@ pub struct HirExpr {
     pub span: SourceSpan,
 }
 
+/// Content identity of an operation within a resolved native package.
+/// The digest is an index, not authority: verification requires driver facts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct OperationId(pub [u8; 32]);
+
 /// The direct call target of a HIR call expression.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallTarget {
@@ -640,12 +645,8 @@ pub enum CallTarget {
     Convert(yom_types::IntegerConversion),
     /// A module function or flattened method by resolved symbol.
     Function(SymbolId),
-    /// A validated native-package export (ADR-034): the span is the
-    /// compiler-private virtual symbol span whose source text is the
-    /// provider's exact C symbol. Only driver-constructed grants may
-    /// let this reach verification/codegen; ordinary lowering never
-    /// produces it.
-    Foreign(SourceSpan),
+    /// A checked native operation; no source text participates in dispatch.
+    Foreign(OperationId),
     /// The `print` builtin.
     Print,
     /// Deep-copy builtin `clone(x)`.

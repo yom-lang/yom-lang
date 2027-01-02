@@ -1,6 +1,6 @@
 //! Native foreign-call emission (ADR-034): a granted foreign call
-//! emits a reachable import for the exact virtual symbol text and
-//! calls `yom_string_len`; invalid virtual symbol text is rejected
+//! emits a reachable import for the exact granted symbol text and
+//! calls `yom_string_len`; invalid granted symbol text is rejected
 //! as unsupported before any object is produced.
 
 use std::collections::HashMap;
@@ -46,14 +46,23 @@ fn instr(kind: InstructionKind) -> Instruction {
 /// LegacyCount grant bound to the fixed trusted canonical symbol
 /// 77 for `Result[int, int]`, stated independently of the module
 /// under test.
-fn bound_grants(target: SourceSpan) -> ForeignGrants {
-    ForeignGrants::new([target]).with_result_symbols(HashMap::from([(
+fn bound_grants(target: yom_mir::OperationId) -> ForeignGrants {
+    grants_for(target, SYMBOL)
+}
+
+fn grants_for(target: yom_mir::OperationId, symbol: &str) -> ForeignGrants {
+    ForeignGrants::operations([(
+        target,
+        yom_mir::ForeignSignature::LegacyCount,
+        symbol.into(),
+    )])
+    .with_result_symbols(HashMap::from([(
         Primitive::Int,
         SymbolId::from_index(RESULT_SYM),
     )]))
 }
 
-fn foreign_module(target: SourceSpan) -> MirModule {
+fn foreign_module(target: yom_mir::OperationId) -> MirModule {
     MirModule {
         structs: Vec::new(),
         enums: vec![MirEnum {
@@ -132,9 +141,8 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
 
 #[test]
 fn granted_foreign_call_emits_symbol_and_string_len() {
-    let mut sources = SourceMap::new();
-    let file = sources.add_file("virtual.yom", SYMBOL);
-    let target = SourceSpan::from_bounds(file, 0, SYMBOL.len()).expect("valid span");
+    let sources = SourceMap::new();
+    let target = yom_mir::OperationId([1; 32]);
     let verified = verify_module_with_grants(&foreign_module(target), None, &bound_grants(target))
         .expect("granted foreign call verifies");
     let artifact = emit_object(&verified, EntryPoint::None, &sources).expect("foreign call emits");
@@ -149,14 +157,12 @@ fn granted_foreign_call_emits_symbol_and_string_len() {
 }
 
 #[test]
-fn invalid_virtual_symbol_text_is_rejected_at_emission() {
-    let mut sources = SourceMap::new();
-    let file = sources.add_file("virtual.yom", "bad-symbol!");
-    let target = SourceSpan::from_bounds(file, 0, "bad-symbol!".len()).expect("valid span");
-    // The verifier grants by span only; symbol-text validation is
-    // codegen's job (ADR-034), so emission must reject it.
-    let verified = verify_module_with_grants(&foreign_module(target), None, &bound_grants(target))
-        .expect("span-granted call verifies");
+fn invalid_granted_symbol_text_is_rejected_at_emission() {
+    let sources = SourceMap::new();
+    let target = yom_mir::OperationId([1; 32]);
+    let grants = grants_for(target, "bad-symbol!");
+    let verified = verify_module_with_grants(&foreign_module(target), None, &grants)
+        .expect("granted call verifies");
     let error = emit_object(&verified, EntryPoint::None, &sources)
         .expect_err("invalid symbol text must be rejected");
     assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
@@ -168,11 +174,7 @@ fn invalid_virtual_symbol_text_is_rejected_at_emission() {
 
 #[test]
 fn missing_binding_and_impostor_destination_never_reach_emission() {
-    let target = {
-        let mut sources = SourceMap::new();
-        let file = sources.add_file("virtual.yom", SYMBOL);
-        SourceSpan::from_bounds(file, 0, SYMBOL.len()).expect("valid span")
-    };
+    let target = yom_mir::OperationId([1; 32]);
     let mut impostor_module = foreign_module(target);
     let mut impostor = impostor_module.enums[0].clone();
     impostor.symbol = SymbolId::from_index(78);

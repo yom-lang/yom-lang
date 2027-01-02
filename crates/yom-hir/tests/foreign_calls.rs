@@ -1,6 +1,6 @@
 //! Native foreign-call HIR mapping (ADR-034): a module-member call
 //! whose resolved placeholder is present in the driver-supplied
-//! `foreign_targets` map lowers to `CallTarget::Foreign(span)`;
+//! `foreign_targets` map lowers to `CallTarget::Foreign(id)`;
 //! the same program through plain `lower_module` keeps ordinary
 //! `CallTarget::Function` dispatch.
 
@@ -14,10 +14,10 @@ use yom_parser::parse;
 use yom_resolve::{
     ImportedModule, ModuleExport, ModuleExportKind, resolve_module, resolve_module_with_imports,
 };
-use yom_source::{SourceId, SourceMap, SourceSpan};
+use yom_source::SourceMap;
 use yom_types::{FunctionInfo, check_module, check_module_with_external};
 
-fn lower_case(foreign_span: Option<SourceSpan>) -> (HirModule, yom_resolve::SymbolId) {
+fn lower_case(operation: Option<yom_hir::OperationId>) -> (HirModule, yom_resolve::SymbolId) {
     let mut module_sources = SourceMap::new();
     let module_id = module_sources.add_file(
         "bytecount.yom",
@@ -80,10 +80,10 @@ fn lower_case(foreign_span: Option<SourceSpan>) -> (HirModule, yom_resolve::Symb
         .first()
         .expect("placeholder")
         .symbol;
-    let hir = match foreign_span {
-        Some(span) => {
+    let hir = match operation {
+        Some(id) => {
             let mut foreign_targets = HashMap::new();
-            foreign_targets.insert(placeholder, span);
+            foreign_targets.insert(placeholder, id);
             lower_module_with_foreign(
                 &parsed.module,
                 &resolved.resolution,
@@ -222,12 +222,12 @@ fn main_calls(hir: &HirModule) -> Vec<(CallTarget, usize)> {
 
 #[test]
 fn foreign_mapping_replaces_function_dispatch() {
-    let span = SourceSpan::from_bounds(SourceId::from_index(999), 0, 22).expect("valid span");
-    let (hir, _placeholder) = lower_case(Some(span));
+    let id = yom_hir::OperationId([7; 32]);
+    let (hir, _placeholder) = lower_case(Some(id));
     let calls = main_calls(&hir);
     assert!(
-        calls.contains(&(CallTarget::Foreign(span), 1)),
-        "mapped placeholder must lower to Foreign(span): {calls:?}"
+        calls.contains(&(CallTarget::Foreign(id), 1)),
+        "mapped placeholder must lower to Foreign(id): {calls:?}"
     );
     assert!(
         !calls

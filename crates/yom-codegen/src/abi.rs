@@ -211,7 +211,7 @@ pub(crate) struct RuntimeSymbols {
     pub(crate) child_drop: FuncId,
 }
 
-fn declare_import(
+pub(crate) fn declare_import(
     module: &mut ObjectModule,
     target: Target,
     name: &str,
@@ -293,6 +293,35 @@ pub(crate) fn declare_startup_release(
     target: Target,
 ) -> Result<FuncId, CodegenError> {
     declare_import(module, target, "yom_startup_release", &[], None)
+}
+
+/// ADR-048 uses actual C classes, including SysV narrow argument extension.
+pub(crate) fn declare_frame_import(
+    module: &mut ObjectModule,
+    target: Target,
+    name: &str,
+    params: &[Primitive],
+) -> Result<FuncId, CodegenError> {
+    let mut signature = module.make_signature();
+    signature.call_conv = crate::call_conv_for_target(target);
+    for &ty in params {
+        let machine = machine_type_for_target(target, Type::Primitive(ty))
+            .ok_or_else(|| CodegenError::Unsupported("invalid frame input type".into()))?;
+        let param = AbiParam::new(machine);
+        signature.params.push(match ty {
+            Primitive::I8 | Primitive::I16 => param.sext(),
+            Primitive::U8 | Primitive::U16 | Primitive::Bool => param.uext(),
+            _ => param,
+        });
+        if matches!(ty, Primitive::String | Primitive::Buffer) {
+            signature.params.push(AbiParam::new(types::I64));
+        }
+    }
+    signature.params.push(AbiParam::new(types::I64));
+    signature.returns.push(AbiParam::new(types::I32));
+    module
+        .declare_function(name, Linkage::Import, &signature)
+        .map_err(|error| CodegenError::Module(error.to_string()))
 }
 
 /// Declares one validated native-package foreign symbol import

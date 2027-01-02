@@ -23,6 +23,8 @@ mod borrow_lifetimes;
 mod collections;
 mod conversions;
 mod env_calls;
+mod foreign;
+pub use foreign::FrameResult;
 mod iteration;
 mod nominal;
 mod observations;
@@ -36,7 +38,7 @@ pub use observations::ObservationFacts;
 pub use signatures::{SignatureFacts, SignatureRow};
 
 /// Grants for validated native-package foreign calls (ADR-034):
-/// the exact virtual symbol spans built from
+/// the operation identities built from
 /// descriptor/target/ABI/digest-validated native exports.
 ///
 /// Trust boundary: the boundary is at the Yom-source level. Rust
@@ -57,7 +59,11 @@ pub use signatures::{SignatureFacts, SignatureRow};
 /// has the same layout as the canonical result.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ForeignGrants {
-    signatures: HashMap<SourceSpan, ForeignSignature>,
+    signatures: HashMap<crate::OperationId, ForeignSignature>,
+    symbols: HashMap<crate::OperationId, String>,
+    frames: HashMap<crate::OperationId, FrameResult>,
+    target: Option<String>,
+    invalid: bool,
     result_symbols: HashMap<Primitive, SymbolId>,
 }
 
@@ -70,6 +76,16 @@ pub enum ForeignSignature {
     Signed(SignedParams),
     /// Schema 3: one bounded, caller-owned output.
     Owned(OwnedSignature),
+    /// Schema 4: scalar or unit result with caller-owned frame.
+    Frame(FrameSignature),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameSignature {
+    params: [Primitive; 31],
+    len: usize,
+    result: Primitive,
+    detail: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,10 +142,53 @@ impl ForeignSignature {
         })
     }
 
+    /// Validate both source types and the expanded C ABI before granting.
+    pub fn frame(params: &[Primitive], result: Primitive, detail: u32) -> Option<Self> {
+        let scalar = |p| {
+            !matches!(
+                p,
+                Primitive::String
+                    | Primitive::Buffer
+                    | Primitive::Void
+                    | Primitive::Int
+                    | Primitive::Float
+                    | Primitive::Usize
+            )
+        };
+        if params.len() > 31 || detail > 65_536 || !(scalar(result) || result == Primitive::Void) {
+            return None;
+        }
+        let mut words = 1;
+        let mut slots = [Primitive::Void; 31];
+        for (i, &ty) in params.iter().enumerate() {
+            words += match ty {
+                Primitive::String | Primitive::Buffer => 2,
+                _ if scalar(ty) => 1,
+                _ => return None,
+            };
+            slots[i] = ty;
+        }
+        (words <= 32).then_some(Self::Frame(FrameSignature {
+            params: slots,
+            len: params.len(),
+            result,
+            detail,
+        }))
+    }
+
+    /// Only schema 4 has an inline detail capacity, including zero.
+    pub fn detail_capacity(self) -> Option<u32> {
+        match self {
+            Self::Frame(frame) => Some(frame.detail),
+            _ => None,
+        }
+    }
+
     /// Exact type of the successful Result payload.
     pub fn result(self) -> Primitive {
         match self {
             Self::Owned(p) => p.result,
+            Self::Frame(p) => p.result,
             _ => Primitive::Int,
         }
     }
@@ -147,28 +206,56 @@ impl ForeignSignature {
         match self {
             Self::LegacyCount => &[Primitive::String],
             Self::Signed(p) => &p.params[..p.len],
+            Self::Frame(p) => &p.params[..p.len],
             Self::Owned(p) => &p.inputs.params[..p.inputs.len],
         }
     }
 }
 
 impl ForeignGrants {
-    /// Builds the grant set from the driver's validated virtual
-    /// symbol spans.
-    pub fn new(spans: impl IntoIterator<Item = SourceSpan>) -> Self {
+    /// Legacy ABI grants for synthetic verifier fixtures (no linkage).
+    pub fn new(ids: impl IntoIterator<Item = crate::OperationId>) -> Self {
         Self::typed(
-            spans
-                .into_iter()
-                .map(|span| (span, ForeignSignature::LegacyCount)),
+            ids.into_iter()
+                .map(|id| (id, ForeignSignature::LegacyCount)),
         )
     }
 
-    /// Binds each driver-created virtual symbol to its declared ABI.
-    pub fn typed(exports: impl IntoIterator<Item = (SourceSpan, ForeignSignature)>) -> Self {
-        Self {
-            signatures: exports.into_iter().collect(),
-            result_symbols: HashMap::new(),
+    /// Signature-only fixtures cannot supply a linker symbol to codegen.
+    pub fn typed(
+        exports: impl IntoIterator<Item = (crate::OperationId, ForeignSignature)>,
+    ) -> Self {
+        let mut grants = Self::default();
+        for (id, signature) in exports {
+            grants.invalid |= grants
+                .signatures
+                .insert(id, signature)
+                .is_some_and(|s| s != signature);
         }
+        grants
+    }
+
+    /// Bind descriptor-validated operations. Neither duplicate definitions
+    /// nor a later matching entry can repair a conflicting plan.
+    pub fn operations(
+        exports: impl IntoIterator<Item = (crate::OperationId, ForeignSignature, String)>,
+    ) -> Self {
+        let mut grants = Self::default();
+        let mut owners = HashMap::new();
+        for (id, signature, symbol) in exports {
+            grants.invalid |= grants
+                .signatures
+                .insert(id, signature)
+                .is_some_and(|s| s != signature);
+            grants.invalid |= owners
+                .insert(symbol.clone(), id)
+                .is_some_and(|old| old != id);
+            grants.invalid |= grants
+                .symbols
+                .insert(id, symbol.clone())
+                .is_some_and(|s| s != symbol);
+        }
+        grants
     }
 
     /// Binds each successful primitive to the trusted canonical
@@ -183,9 +270,16 @@ impl ForeignGrants {
         self
     }
 
-    /// Whether `span` is exactly a granted foreign symbol span.
-    pub fn allows(&self, span: SourceSpan) -> bool {
-        self.signatures.contains_key(&span)
+    /// Restrict linkage to the target checked at import.
+    pub fn with_target(mut self, target: &str) -> Self {
+        self.invalid |= self.target.as_deref().is_some_and(|old| old != target);
+        self.target = Some(target.to_owned());
+        self
+    }
+
+    /// Whether this exact operation has a grant.
+    pub fn allows(&self, id: crate::OperationId) -> bool {
+        !self.invalid && self.signatures.contains_key(&id)
     }
 }
 
@@ -197,12 +291,29 @@ impl ForeignGrants {
 pub struct VerifiedMir {
     module: MirModule,
     foreign: ForeignGrants,
+    releases: Vec<Vec<(usize, usize, LocalId)>>,
 }
 
 impl VerifiedMir {
     /// Returns the exact signature used to verify this foreign call target.
-    pub fn foreign_signature(&self, span: SourceSpan) -> Option<ForeignSignature> {
-        self.foreign.signatures.get(&span).copied()
+    pub fn foreign_signature(&self, id: crate::OperationId) -> Option<ForeignSignature> {
+        self.foreign.signatures.get(&id).copied()
+    }
+
+    /// Exact linker name from the verified operation, never from source text.
+    pub fn foreign_symbol(&self, id: crate::OperationId) -> Option<&str> {
+        self.foreign.symbols.get(&id).map(String::as_str)
+    }
+
+    /// Descriptor target, when a native provider is involved.
+    pub fn foreign_target(&self) -> Option<&str> {
+        self.foreign.target.as_deref()
+    }
+
+    /// Scoped scratch releases in lowering order: (block, instruction gap,
+    /// call destination). The destination is only a key, never a pointer.
+    pub fn frame_releases(&self, body: usize) -> &[(usize, usize, LocalId)] {
+        self.releases.get(body).map_or(&[], Vec::as_slice)
     }
 
     /// Returns the verified MIR module.
@@ -273,12 +384,12 @@ pub fn verify_module_with_env(
 /// production caller; the trust boundary is the Yom-source level
 /// (see [`ForeignGrants`]).
 ///
-/// A `CallTarget::Foreign(span)` instruction is accepted only when
-/// `span` is exactly granted, initialized arguments match its
+/// A `CallTarget::Foreign(id)` instruction is accepted only when
+/// `id` is exactly granted, initialized arguments match its
 /// declared signature, and its destination is the trusted bound
 /// canonical `Result[T, int]` symbol for its granted T while
 /// retaining that canonical shape. Other targets — including
-/// a forged span in an otherwise well-shaped call — is `E9000`.
+/// a forged operation in an otherwise well-shaped call — are `E9000`.
 /// [`verify_module`] and [`verify_module_with_env`] pass empty
 /// foreign grants, so they reject every foreign call.
 pub fn verify_module_with_grants(
@@ -361,6 +472,12 @@ pub fn verify_module_with_observation_facts(
     signatures: &SignatureFacts,
     observations: &ObservationFacts,
 ) -> Result<VerifiedMir, Vec<Diagnostic>> {
+    if foreign.invalid {
+        return Err(vec![Diagnostic::error(
+            DiagnosticCode::INVALID_MIR,
+            "conflicting foreign operation plans",
+        )]);
+    }
     if collections.invalid {
         return Err(vec![Diagnostic::error(
             DiagnosticCode::INVALID_MIR,
@@ -396,6 +513,7 @@ pub fn verify_module_with_observation_facts(
         Ok(VerifiedMir {
             module: module.clone(),
             foreign: verifier.foreign_grants,
+            releases: signatures.releases.clone(),
         })
     } else {
         Err(verifier.diagnostics)
@@ -1675,19 +1793,19 @@ impl crate::ir::MirEnum {
 }
 
 impl Verifier {
-    /// Verifies one native foreign call: the virtual symbol
-    /// span and signature must be driver-granted, and the destination must have
+    /// Verifies one native foreign call: the operation
+    /// identity and signature must be driver-granted, and the destination must have
     /// the granted `Result[T, int]` shape. Every defect is E9000.
     fn verify_foreign_call(
         &mut self,
         function: &MirFunction,
         dest: &Option<LocalId>,
-        foreign_span: SourceSpan,
+        operation: crate::OperationId,
         args: &[Operand],
         initialized: Option<&[LocalFlow]>,
         span: SourceSpan,
     ) {
-        let Some(signature) = self.foreign_grants.signatures.get(&foreign_span).copied() else {
+        let Some(signature) = self.foreign_grants.signatures.get(&operation).copied() else {
             self.error(span, "ungranted foreign call target");
             return;
         };
@@ -1715,7 +1833,14 @@ impl Verifier {
         }
         let dest_ty =
             dest.and_then(|local| function.locals.get(local.index()).map(|entry| entry.ty));
-        if !self.is_canonical_result(dest_ty, signature) {
+        if signature.detail_capacity().is_some() {
+            if !self.frame_result_matches(operation, dest_ty, signature.result()) {
+                self.error(
+                    span,
+                    "foreign call destination does not match package-local frame result",
+                );
+            }
+        } else if !self.is_canonical_result(dest_ty, signature) {
             self.error(
                 span,
                 format!(
@@ -2897,15 +3022,8 @@ impl Verifier {
                         self.error(span, "`print` returns void but call has a destination");
                     }
                 }
-                CallTarget::Foreign(foreign_span) => {
-                    self.verify_foreign_call(
-                        function,
-                        dest,
-                        *foreign_span,
-                        args,
-                        initialized,
-                        span,
-                    );
+                CallTarget::Foreign(operation) => {
+                    self.verify_foreign_call(function, dest, *operation, args, initialized, span);
                 }
                 CallTarget::Function(symbol) => {
                     // ADR-021: a destruction hook may be invoked only
@@ -4257,14 +4375,14 @@ impl Verifier {
                 ..
             } => {
                 let params = self.foreign_grants.signatures.get(target)?.params();
-                let mut types = [Type::int(); ForeignSignature::MAX_PARAMS];
+                let mut types = [Type::int(); 31];
                 for (ty, &param) in types.iter_mut().zip(params) {
                     *ty = Type::primitive(param);
                 }
                 Some(expected_borrows(
                     args,
                     &types[..params.len()],
-                    &[ParamMode::Read; ForeignSignature::MAX_PARAMS][..params.len()],
+                    &[ParamMode::Read; 31][..params.len()],
                 ))
             }
             InstructionKind::Call {

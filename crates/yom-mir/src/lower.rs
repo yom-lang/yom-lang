@@ -342,7 +342,7 @@ fn lower_function(
         lowerer.emit_take_drops(function.span);
     }
     lowerer.bind_declarations(Some(function.symbol), types, facts);
-    let lowered = lowerer.finish()?;
+    let lowered = lowerer.finish(facts)?;
     Ok(MirFunction {
         symbol: Some(function.symbol),
         name: function.name.clone(),
@@ -366,7 +366,7 @@ fn lower_test(
     let mut lowerer = FunctionLowerer::new(module, Type::void(), test.span, Vec::new(), None);
     lowerer.lower_block(&test.body)?;
     lowerer.bind_declarations(None, types, facts);
-    let lowered = lowerer.finish()?;
+    let lowered = lowerer.finish(facts)?;
     let function = MirFunction {
         symbol: None,
         name: format!("test #{index}"),
@@ -554,6 +554,10 @@ impl LocalFlags {
 struct FunctionLowerer<'a> {
     module: &'a HirModule,
     declarations: Vec<(SymbolId, LocalId)>,
+    // Captured at HIR dispatch, before constructing the candidate instruction.
+    foreign_sites: Vec<(usize, usize, crate::OperationId, LocalId)>,
+    frame_scopes: Vec<(usize, LocalId)>,
+    frame_releases: Vec<(usize, usize, LocalId)>,
     locals: Vec<MirLocal>,
     blocks: Vec<OpenBlock>,
     current: usize,
@@ -599,6 +603,9 @@ impl<'a> FunctionLowerer<'a> {
         Self {
             module,
             declarations: Vec::new(),
+            foreign_sites: Vec::new(),
+            frame_scopes: Vec::new(),
+            frame_releases: Vec::new(),
             locals: Vec::new(),
             blocks: vec![OpenBlock::new(entry_span, Vec::new())],
             current: 0,
@@ -960,6 +967,14 @@ impl<'a> FunctionLowerer<'a> {
             .flat_map(|scope| scope.iter().copied())
             .collect();
         self.emit_drop_list(&locals, span);
+        // Return paths drain the remaining slots after exit contracts and
+        // take-parameter cleanup. Break/continue instead end nested scopes.
+        if depth != 0 {
+            let mark = self
+                .frame_scopes
+                .partition_point(|(level, _)| *level <= depth);
+            self.release_frames_since(mark);
+        }
     }
 
     fn lower_contract_check(
@@ -1644,7 +1659,10 @@ impl<'a> FunctionLowerer<'a> {
         Ok(())
     }
 
-    fn finish(mut self) -> Result<LoweredFunction, Box<Diagnostic>> {
+    fn finish(
+        mut self,
+        facts: &mut crate::SignatureFacts,
+    ) -> Result<LoweredFunction, Box<Diagnostic>> {
         let return_void = self.return_type.is_void();
         let exit_entry = self.exit_entry;
         let exit_index = exit_entry.map(BlockId::index);
@@ -1743,6 +1761,18 @@ impl<'a> FunctionLowerer<'a> {
                 span: self.blocks[0].span,
             })
             .collect();
+        // The entry prologue shifts every entry-block instruction equally.
+        for (block, index, _, _) in &mut self.foreign_sites {
+            if *block == 0 {
+                *index += flag_init_instructions.len();
+            }
+        }
+        self.foreign_sites.sort_by_key(|site| (site.0, site.1));
+        for (block, index, _) in &mut self.frame_releases {
+            if *block == 0 {
+                *index += flag_init_instructions.len();
+            }
+        }
         if !flag_init_instructions.is_empty() {
             let mut existing = std::mem::take(&mut self.blocks[0].instructions);
             let mut combined = flag_init_instructions;
@@ -1771,6 +1801,7 @@ impl<'a> FunctionLowerer<'a> {
                 span: open.span,
             });
         }
+        facts.bind_foreign_sites(self.foreign_sites, self.frame_releases, &blocks);
         Ok(LoweredFunction {
             locals: self.locals,
             blocks,
@@ -1778,7 +1809,17 @@ impl<'a> FunctionLowerer<'a> {
         })
     }
 
+    // A scratch cleanup has no Yom operand. Keep its lexical lifetime in
+    // trusted lowering facts, inaccessible to code that can edit MIR locals.
+    fn release_frames_since(&mut self, mark: usize) {
+        let gap = self.blocks[self.current].instructions.len();
+        for &(_, slot) in self.frame_scopes[mark..].iter().rev() {
+            self.frame_releases.push((self.current, gap, slot));
+        }
+    }
+
     fn lower_block(&mut self, block: &HirBlock) -> Result<(), Box<Diagnostic>> {
+        let mark = self.frame_scopes.len();
         self.scopes.push(Vec::new());
         for statement in &block.statements {
             self.ensure_open(statement.span);
@@ -1794,7 +1835,11 @@ impl<'a> FunctionLowerer<'a> {
         } else {
             let scope = self.scopes.pop().unwrap_or_default();
             self.emit_drop_list(&scope, block.span);
+            if !self.scopes.is_empty() {
+                self.release_frames_since(mark);
+            }
         }
+        self.frame_scopes.truncate(mark);
         Ok(())
     }
 
@@ -1947,10 +1992,13 @@ impl<'a> FunctionLowerer<'a> {
                 let exit_id = self.new_block(statement.span);
                 self.terminate(TerminatorKind::Goto { target: cond_id }, statement.span);
                 self.set_current(cond_id);
+                let condition_mark = self.frame_scopes.len();
                 let Some(condition) = self.lower_expr(condition)? else {
                     return Err(self.internal(statement.span, "void while condition"));
                 };
                 self.emit_drop_temps(statement.span);
+                self.release_frames_since(condition_mark);
+                self.frame_scopes.truncate(condition_mark);
                 self.terminate(
                     TerminatorKind::Branch {
                         condition,
@@ -4070,6 +4118,15 @@ impl<'a> FunctionLowerer<'a> {
             None
         } else {
             let dest = self.temp_local(result_ty, span, "call");
+            if let CallTarget::Foreign(id) = target {
+                self.frame_scopes.push((self.scopes.len(), dest));
+                self.foreign_sites.push((
+                    self.current,
+                    self.blocks[self.current].instructions.len(),
+                    id,
+                    dest,
+                ));
+            }
             self.emit(
                 InstructionKind::Call {
                     dest: Some(dest),

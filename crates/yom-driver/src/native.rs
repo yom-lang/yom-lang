@@ -11,6 +11,8 @@
 //! field-specific `String` error that the loader reports as `E2024`
 //! at the importer's `import` span.
 
+pub(crate) mod schema4;
+
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -53,6 +55,9 @@ pub(crate) enum NativeArtifactKind {
 /// compiler-private virtual symbol span.
 #[derive(Clone, Debug)]
 pub(crate) struct NativeExport {
+    pub operation: yom_hir::OperationId,
+    pub input_names: Vec<String>,
+    pub symbol: String,
     pub signature: yom_mir::ForeignSignature,
     /// Yom export name (`[a-z][a-z0-9_]*`).
     pub name: String,
@@ -64,18 +69,27 @@ pub(crate) struct NativeExport {
 /// export spans minted for codegen.
 #[derive(Clone, Debug)]
 pub(crate) struct NativePackage {
+    pub declarations: Option<std::sync::Arc<NativeDeclarations>>,
     /// Package name (equal to `[package] name`).
     pub package: String,
     /// Strictly resolved artifact file inside the package root.
     pub artifact_file: PathBuf,
     /// Recorded (and verified) artifact SHA-256, lowercase hex.
     pub artifact_sha256: String,
+    /// SDK plan digest, absent on legacy packages.
+    pub plan_digest: Option<String>,
     /// Physical artifact kind for linker staging.
     pub artifact_kind: NativeArtifactKind,
     /// Declared host system libraries in descriptor order (ADR-035).
     pub system_libraries: Vec<String>,
     /// Exports in sorted public-name order.
     pub exports: Vec<NativeExport>,
+}
+
+#[derive(Debug)]
+pub(crate) struct NativeDeclarations {
+    pub module: yom_parser::yom_ast::Module,
+    pub resolution: yom_resolve::Resolution,
 }
 
 /// One immutable normalized operation plan for a validated
@@ -102,6 +116,8 @@ pub(crate) struct NativeLinkInput {
     pub path: PathBuf,
     /// Expected SHA-256, lowercase hex.
     pub sha256: String,
+    /// Rechecked against the digest-verified bytes at staging.
+    pub plan_digest: Option<String>,
     /// Physical artifact kind.
     pub kind: NativeArtifactKind,
     /// Declared host system libraries in descriptor order (ADR-035).
@@ -872,17 +888,28 @@ pub(crate) fn validate_native_package(
     }
     let text = fs::read_to_string(&canonical_descriptor)
         .map_err(|error| format!("cannot read native descriptor: {error}"))?;
-    let raw = parse_descriptor(&text)?;
+    // Dispatch only; both readers validate the original bytes with duplicate
+    // detection. Never use a last-key-wins projection for validation.
+    let (raw, schema4_exports) = if schema4::selected(&text) {
+        let (raw, exports) = schema4::read(&text)?;
+        (raw, Some(exports))
+    } else {
+        (parse_descriptor(&text)?, None)
+    };
 
     let schema = expect_integer(&raw.schema, "schema")?;
-    if !(1..=3).contains(&schema) {
-        return Err("field `schema` must be integer 1, 2 or 3".to_owned());
+    if !(1..=4).contains(&schema) {
+        return Err("field `schema` must be integer 1, 2, 3 or 4".to_owned());
     }
     if expect_integer(&raw.abi_major, "abi_major")? != 1 {
         return Err("field `abi_major` must be integer 1".to_owned());
     }
     let package = expect_string(&raw.package, "package")?;
-    check_callable_name("package", package, "package")?;
+    if schema == 4 {
+        schema4::identifier(package, "package", true)?;
+    } else {
+        check_callable_name("package", package, "package")?;
+    }
     if package != expected_package {
         return Err(format!(
             "field `package` must equal the manifest package name `{expected_package}`, got `{package}`"
@@ -914,22 +941,97 @@ pub(crate) fn validate_native_package(
         ));
     }
 
-    if raw.exports.0.is_empty() {
-        return Err("field `exports` must be a nonempty object".to_owned());
+    let mut names = std::collections::BTreeMap::new();
+    let (plans, plan_digest) = if schema == 4 {
+        let exports = schema4_exports.ok_or("schema: invalid schema 4 envelope")?;
+        let (operations, digest) = schema4::plan(package, &exports)?;
+        schema4::marker(&artifact_bytes, &digest)?;
+        let mut plans = Vec::new();
+        for operation in operations {
+            let (params, types): (Vec<_>, Vec<_>) = operation.inputs.into_iter().unzip();
+            let signature = yom_mir::ForeignSignature::frame(
+                &types,
+                operation.result,
+                operation.detail_capacity,
+            )
+            .ok_or_else(|| format!("exports.{}: invalid frame signature", operation.name))?;
+            names.insert(operation.name.clone(), params);
+            plans.push(NativePlan {
+                name: operation.name,
+                symbol: operation.symbol,
+                signature,
+            });
+        }
+        (plans, Some(digest))
+    } else {
+        if raw.exports.0.is_empty() {
+            return Err("field `exports` must be a nonempty object".to_owned());
+        }
+        (build_native_plans(schema, package, &raw.exports.0)?, None)
+    };
+    // Parse only fixed compiler declarations. No provider or descriptor text
+    // is spliced into Yom. The ordinary registry supplies package/ordinal keys.
+    let declarations = if schema == 4 {
+        let id = sources.add_file(format!("__native_{package}_types"), concat!(
+            "pub enum NativeFailureKind:\n    Transport\n    Protocol\n    Domain\n",
+            "pub struct NativeFailure:\n    kind: NativeFailureKind\n    code: i32\n    detail: Option[buffer]\n",
+        ));
+        let tokens = yom_lexer::lex(sources.file(id).expect("new native type source"));
+        let parsed = yom_parser::parse(&tokens.tokens);
+        let resolved = yom_resolve::resolve_module(&parsed.module);
+        if !tokens.diagnostics.is_empty() || !parsed.diagnostics.is_empty() || resolved.has_errors()
+        {
+            return Err("cannot resolve native failure declarations".into());
+        }
+        Some(std::sync::Arc::new(NativeDeclarations {
+            module: parsed.module,
+            resolution: resolved.resolution,
+        }))
+    } else {
+        None
+    };
+    // Length framing keeps native paths (including non-UTF8 paths) distinct.
+    // Hash only validated facts in canonical order, not JSON whitespace,
+    // source identifiers, key order or local symbol allocation order.
+    let mut identity = Sha256::new();
+    for path in [&canonical_root, &canonical_descriptor] {
+        let bytes = path.as_os_str().as_encoded_bytes();
+        identity.update(bytes.len().to_le_bytes());
+        identity.update(bytes);
     }
-    // Semantic validation and the accepted projection follow sorted
-    // export names, so descriptor key order cannot change the first
-    // error, the projection, or any span. Profile arrays keep their
-    // order. Every plan is built before any virtual source is
-    // minted, so a semantic rejection publishes nothing.
-    let plans = build_native_plans(schema, package, &raw.exports.0)?;
+    if let Some(digest) = &plan_digest {
+        identity.update(digest.as_bytes());
+    }
+    identity.update(schema.to_le_bytes());
+    identity.update(1_u32.to_le_bytes()); // ABI major
+    for token in [package, target, artifact_sha256] {
+        identity.update(token.as_bytes());
+        identity.update([0]);
+    }
+    for plan in &plans {
+        identity.update(plan.symbol.as_bytes());
+        identity.update([0]);
+        for ty in plan.signature.params() {
+            identity.update(ty.name().as_bytes());
+            identity.update([0]);
+        }
+        identity.update([0]);
+        identity.update(plan.signature.result().name().as_bytes());
+        identity.update([0]);
+        identity.update(plan.signature.capacity().unwrap_or_default().to_le_bytes());
+    }
     let mut exports = Vec::with_capacity(plans.len());
     for (index, plan) in plans.iter().enumerate() {
         let virtual_name = format!("__native_{package}_{}_{index}", plan.name);
         let file_id: SourceId = sources.add_file(virtual_name, plan.symbol.clone());
         let symbol_span = SourceSpan::from_bounds(file_id, 0, plan.symbol.len())
             .ok_or_else(|| "virtual native symbol span is out of range".to_owned())?;
+        let mut operation = identity.clone();
+        operation.update(plan.symbol.as_bytes());
         exports.push(NativeExport {
+            operation: yom_hir::OperationId(operation.finalize().into()),
+            input_names: names.remove(&plan.name).unwrap_or_default(),
+            symbol: plan.symbol.clone(),
             signature: plan.signature,
             name: plan.name.clone(),
             symbol_span,
@@ -940,6 +1042,8 @@ pub(crate) fn validate_native_package(
         package: package.to_owned(),
         artifact_file,
         artifact_sha256: artifact_sha256.to_owned(),
+        plan_digest,
+        declarations,
         artifact_kind,
         system_libraries: raw.system_libraries.0.clone(),
         exports,
@@ -952,6 +1056,7 @@ pub(crate) fn native_link_input(package: &NativePackage) -> NativeLinkInput {
         package: package.package.clone(),
         path: package.artifact_file.clone(),
         sha256: package.artifact_sha256.clone(),
+        plan_digest: package.plan_digest.clone(),
         kind: package.artifact_kind,
         system_libraries: package.system_libraries.clone(),
     }
@@ -1580,20 +1685,44 @@ mod tests {
     }
 
     #[test]
+    fn f08_native_plan_wrong_marker_valid_artifact_digest_is_atomic() {
+        let root = native_validator_root("wrong-plan-marker");
+        let bytes = format!("YNI4-PLAN:{}\0", "0".repeat(64));
+        let exports = serde_json::json!({"ok": {
+            "symbol": "yni4_bytecount_v1_ok", "inputs": [],
+            "result": "i32", "detail_capacity": 0
+        }});
+        let path = write_native_plan_descriptor(
+            &root,
+            4,
+            &sha256_hex(bytes.as_bytes()),
+            &exports.to_string(),
+        );
+        fs::write(root.join("artifact.a"), bytes).unwrap();
+        let mut sources = SourceMap::new();
+        sources.add_file("existing.yom", "fn main():\n    print(1)\n");
+        let before = native_plan_snapshot(&sources);
+        let error = validate_native_package(&root, &path, "bytecount", &mut sources).unwrap_err();
+        let _ = fs::remove_dir_all(&root);
+        assert!(error.starts_with("artifact.path:"), "{error}");
+        assert_eq!(native_plan_snapshot(&sources), before);
+    }
+
+    #[test]
     fn native_plan_rejects_invalid_schema() {
         let digest = sha256_hex(b"native artifact");
-        let root = native_validator_root("plan-schema4");
+        let root = native_validator_root("plan-schema5");
         let exports_object =
             "{\"count\":{\"symbol\":\"yni_bytecount_v1_count\",\"profile\":[\"string\"]}}";
-        let descriptor_path = write_native_plan_descriptor(&root, 4, &digest, exports_object);
+        let descriptor_path = write_native_plan_descriptor(&root, 5, &digest, exports_object);
         let mut sources = SourceMap::new();
         sources.add_file("preseeded.yom", "fn preseeded():\n");
         let before = native_plan_snapshot(&sources);
         let error = validate_native_package(&root, &descriptor_path, "bytecount", &mut sources)
-            .expect_err("schema 4 must reject");
+            .expect_err("schema 5 must reject");
         let after = native_plan_snapshot(&sources);
         let _ = fs::remove_dir_all(&root);
-        assert_eq!(error, "field `schema` must be integer 1, 2 or 3");
+        assert_eq!(error, "field `schema` must be integer 1, 2, 3 or 4");
         assert_eq!(after, before);
     }
 
@@ -1848,9 +1977,11 @@ mod tests {
     #[test]
     fn native_link_input_copies_system_libraries() {
         let package = NativePackage {
+            declarations: None,
             package: "bytecount".to_owned(),
             artifact_file: PathBuf::from("bytecount/lib/libbytecount.a"),
             artifact_sha256: "00".to_owned(),
+            plan_digest: None,
             artifact_kind: NativeArtifactKind::Staticlib,
             system_libraries: vec!["ws2_32".to_owned(), "bcrypt".to_owned()],
             exports: Vec::new(),

@@ -40,14 +40,14 @@ pub fn lower_module(
 
 /// Lowers a type-checked module into typed HIR, mapping each external
 /// placeholder symbol present in `foreign_targets` to
-/// [`CallTarget::Foreign`] with the mapped virtual symbol span instead
+/// [`CallTarget::Foreign`] with the mapped operation identity instead
 /// of an ordinary function/testing-assert dispatch (ADR-034). All
 /// other lowering is identical to [`lower_module`].
 pub fn lower_module_with_foreign(
     module: &Module,
     resolution: &Resolution,
     type_info: &TypeInfo,
-    foreign_targets: &std::collections::HashMap<SymbolId, SourceSpan>,
+    foreign_targets: &std::collections::HashMap<SymbolId, crate::OperationId>,
 ) -> Result<HirModule, Box<Diagnostic>> {
     let mut lowerer = Lowerer {
         module,
@@ -436,7 +436,7 @@ struct Lowerer<'a> {
     module: &'a Module,
     resolution: &'a Resolution,
     type_info: &'a TypeInfo,
-    foreign_targets: &'a std::collections::HashMap<SymbolId, SourceSpan>,
+    foreign_targets: &'a std::collections::HashMap<SymbolId, crate::OperationId>,
     /// Checked return type of the function body currently being
     /// lowered (P3.10): `?` propagation needs the enclosing
     /// `Result[U, E]` specialization, which only the function context
@@ -1840,7 +1840,7 @@ impl Lowerer<'_> {
                     // caller-location assertion targets below while
                     // keeping the written arguments and call span.
                     let target = match self.foreign_targets.get(&target) {
-                        Some(span) => CallTarget::Foreign(*span),
+                        Some(id) => CallTarget::Foreign(*id),
                         None => self
                             .testing_assert_target(target)
                             .unwrap_or(CallTarget::Function(target)),
